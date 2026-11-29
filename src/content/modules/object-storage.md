@@ -21,6 +21,11 @@ sources:
     url: https://en.wikipedia.org/wiki/Erasure_code
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: How is an object addressed in object storage?
     options:
@@ -150,7 +155,7 @@ A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. E
 
 ## In the real world
 
-- **Amazon S3.** Designed for eleven nines of durability across at least three availability zones (for most classes). Request rates scale per *prefix*: at least 3,500 `PUT`/`POST`/`DELETE` and 5,500 `GET` requests a second per prefix, so very hot workloads spread keys across prefixes. Single `PUT` up to 5 GB, multipart up to 5 TB per object with up to 10,000 parts. Pre-signed URLs last up to 7 days when signed with long-term credentials. Block Public Access is on by default for new buckets.
+- **Amazon S3.** Designed for eleven nines of durability across at least three availability zones (for most classes). Request rates scale per *prefix*: at least 3,500 `PUT`/`POST`/`DELETE` and 11,000 `GET` requests a second per prefix, so very hot workloads spread keys across prefixes. Single `PUT` up to 5 GB, multipart up to 5 TB per object with up to 10,000 parts. Pre-signed URLs last up to 7 days when signed with long-term credentials. Block Public Access is on by default for new buckets. <Src id="aws-s3-prefix" />
 - **Google Cloud Storage.** Classes Standard, Nearline (30-day minimum), Coldline (90 days) and Archive (365 days), all with millisecond access, unlike Glacier's slower tiers; the colder classes charge more per retrieval instead. Signed URLs last up to 7 days. Dual-region and multi-region buckets replicate across regions.
 - **Azure Blob Storage.** Hot, cool, cold and archive tiers; archive blobs must be "rehydrated", taking up to 15 hours at standard priority. Redundancy is chosen per account: LRS (3 copies in one data centre), ZRS (across zones) or GRS (to a second region). Shared Access Signatures play the role of pre-signed URLs.
 - **MinIO and Ceph.** Self-hosted object storage with an S3-compatible API. MinIO uses erasure coding across drives with a configurable parity setting, so you choose how many drives can fail; it is common on-premises and in Kubernetes.

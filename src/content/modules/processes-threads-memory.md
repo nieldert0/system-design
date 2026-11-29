@@ -20,6 +20,31 @@ sources:
     url: https://en.wikipedia.org/wiki/Virtual_memory
     license: CC BY-SA 4.0
     use: reworded
+  - id: pthread-create
+    title: pthread_create(3), Linux man-pages
+    url: https://man7.org/linux/man-pages/man3/pthread_create.3.html
+    license: cited
+    use: reworded
+  - id: gunicorn-design
+    title: Design (how many workers?), Gunicorn
+    url: https://raw.githubusercontent.com/benoitc/gunicorn/23.0.0/docs/source/design.rst
+    license: cited
+    use: reworded
+  - id: nginx-core
+    title: Core functionality, NGINX
+    url: https://nginx.org/en/docs/ngx_core_module.html
+    license: cited
+    use: reworded
+  - id: node-cli
+    title: Command-line API, Node.js
+    url: https://nodejs.org/api/cli.html
+    license: cited
+    use: reworded
+  - id: linux-sysctl-vm
+    title: Documentation for /proc/sys/vm, The Linux Kernel
+    url: https://docs.kernel.org/admin-guide/sysctl/vm.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the key difference between a process and a thread?
     options:
@@ -123,7 +148,7 @@ Processes do not share memory by default, so a crash in one worker leaves the ot
 
 ### Memory: resident, virtual and swapped
 
-Because addresses are virtual, two numbers describe a process's memory. **Virtual size** (VSZ in `ps`) is everything it has reserved, which can be huge and mostly means nothing. **Resident set size** (RSS) is how much is actually in RAM right now, and is the number to watch. A thread's stack is a good example: Linux reserves 8 MB of virtual space per thread by default, but only the pages the thread actually touches become resident.
+Because addresses are virtual, two numbers describe a process's memory. **Virtual size** (VSZ in `ps`) is everything it has reserved, which can be huge and mostly means nothing. **Resident set size** (RSS) is how much is actually in RAM right now, and is the number to watch. A thread's stack is a good example: Linux reserves 8 MB of virtual space per thread by default, but only the pages the thread actually touches become resident. <Src id="pthread-create" />
 
 When a process touches a page that is not in RAM, the CPU raises a **<Term id="page-fault">page fault</Term>** and the kernel fills it in. A minor fault (the page just needs mapping) is cheap. A major fault (the page has to come back from disk) costs milliseconds. When RAM runs out, the kernel pushes pages to swap on disk. Disk is thousands of times slower than RAM, so a swapping server can look hung while its CPU sits idle and its disk is pinned. <Src id="wiki-vm" />
 
@@ -155,10 +180,10 @@ The lesson: count memory per connection and CPU per request separately, because 
 
 ## In the real world
 
-- **Gunicorn.** Python's common app server forks worker processes. The docs suggest `workers = (2 x cores) + 1` as a starting point; `--max-requests` recycles a worker after N requests to contain memory leaks, and `--worker-class gthread` or `gevent` adds threads or green threads per worker for I/O-bound apps.
-- **NGINX.** `worker_processes auto` starts one event-loop process per core, and `worker_connections` (default 512) caps connections per worker, so total capacity is roughly the product. It is the textbook event-loop server.
-- **Node.js.** One event loop per process, plus a libuv thread pool for file and DNS work sized by `UV_THREADPOOL_SIZE` (default 4). CPU-heavy JavaScript goes to `worker_threads`, and `--max-old-space-size` sets the heap ceiling.
-- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. Postgres docs, for example, recommend protecting the postmaster this way.
+- **Gunicorn.** Python's common app server forks worker processes. The docs suggest `workers = (2 x cores) + 1` as a starting point; `--max-requests` recycles a worker after N requests to contain memory leaks, and `--worker-class gthread` or `gevent` adds threads or green threads per worker for I/O-bound apps. <Src id="gunicorn-design" />
+- **NGINX.** `worker_processes auto` starts one event-loop process per core, and `worker_connections` (default 512) caps connections per worker, so total capacity is roughly the product. It is the textbook event-loop server. <Src id="nginx-core" />
+- **Node.js.** One event loop per process, plus a libuv thread pool for file and DNS work sized by `UV_THREADPOOL_SIZE` (default 4). CPU-heavy JavaScript goes to `worker_threads`, and `--max-old-space-size` sets the heap ceiling. <Src id="node-cli" />
+- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. Postgres docs, for example, recommend protecting the postmaster this way. <Src id="linux-sysctl-vm" />
 
 ## Trade-offs
 

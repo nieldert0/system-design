@@ -11,6 +11,21 @@ sources:
     url: https://github.com/donnemartin/system-design-primer#cache
     license: CC BY 4.0
     use: reworded
+  - id: varnish-params
+    title: varnishd run-time parameters, Varnish Cache
+    url: https://www.varnish.org/docs/reference/varnishd/
+    license: cited
+    use: reworded
+  - id: pg-runtime-resource
+    title: Resource Consumption, PostgreSQL documentation
+    url: https://www.postgresql.org/docs/current/runtime-config-resource.html
+    license: cited
+    use: reworded
+  - id: mysql-memory-use
+    title: How MySQL Uses Memory, MySQL Reference Manual
+    url: https://dev.mysql.com/doc/refman/9.2/en/memory-use.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: How can a cache help a database with a few very popular items?
     options:
@@ -140,9 +155,9 @@ The lesson: every layer you add multiplies the load savings and also multiplies 
 ## In the real world
 
 - **Browsers and HTTP.** `Cache-Control: max-age=31536000, immutable` on fingerprinted file names such as `app.3f9a2c.js` is the standard for static assets: the file name changes when the content does, so a year-long lifetime is safe. HTML usually gets `no-cache` (store it, but check the ETag before reuse) or a short `max-age`.
-- **Varnish.** A reverse-proxy cache configured in its own language, VCL. Its default TTL for responses without caching headers is 120 seconds (the `default_ttl` parameter), and by default it will not cache requests that carry cookies, which is the most common reason people see a 0% hit rate. Purges and bans remove objects on demand.
+- **Varnish.** A reverse-proxy cache configured in its own language, VCL. Its default TTL for responses without caching headers is 120 seconds (the `default_ttl` parameter), and by default it will not cache requests that carry cookies, which is the most common reason people see a 0% hit rate. Purges and bans remove objects on demand. <Src id="varnish-params" />
 - **Redis and Memcached.** The usual shared application cache. Set `maxmemory` and a `maxmemory-policy` such as `allkeys-lru` in Redis, because the default `noeviction` rejects writes when full. Memcached is memory-only and multi-threaded; Redis adds data structures (lists, sorted sets) that suit feeds and leaderboards.
-- **PostgreSQL and MySQL.** PostgreSQL's `shared_buffers` defaults to a small 128 MB; a common starting point is about 25% of the machine's RAM, with the operating system's file cache doing the rest. MySQL InnoDB's `innodb_buffer_pool_size` is often set to 50-75% of RAM on a dedicated server. MySQL's old query cache was removed in 8.0 precisely because invalidating it under writes became a bottleneck.
+- **PostgreSQL and MySQL.** PostgreSQL's `shared_buffers` defaults to a small 128 MB; a common starting point is about 25% of the machine's RAM, with the operating system's file cache doing the rest. MySQL InnoDB's `innodb_buffer_pool_size` is often set to 50-75% of RAM on a dedicated server. MySQL's old query cache was removed in 8.0 precisely because invalidating it under writes became a bottleneck. <Src id="pg-runtime-resource" /> <Src id="mysql-memory-use" />
 
 ## Trade-offs
 

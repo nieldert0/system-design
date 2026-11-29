@@ -66,6 +66,11 @@ sources:
     url: https://datatracker.ietf.org/doc/html/rfc9700
     license: IETF Trust
     use: reworded
+  - id: aws-cognito-tokens
+    title: "Amazon Cognito user pool token lifetimes"
+    url: https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-with-identity-providers.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the difference between authentication and authorization?
     options:
@@ -213,7 +218,7 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 ## In the real world
 
 - **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML, RBAC and fine-grained authorization policies.
-- **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token.
+- **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token. <Src id="aws-cognito-tokens" />
 - **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them.
 - **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA.
 

@@ -20,6 +20,16 @@ sources:
     url: https://en.wikipedia.org/wiki/QUIC
     license: CC BY-SA 4.0
     use: reworded
+  - id: linux-ip-sysctl
+    title: IP Sysctl, The Linux Kernel documentation
+    url: https://docs.kernel.org/networking/ip-sysctl.html
+    license: cited
+    use: reworded
+  - id: pgbouncer-config
+    title: Configuration, PgBouncer
+    url: https://www.pgbouncer.org/config.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: Which protocol guarantees that data arrives intact and in order?
     options:
@@ -117,7 +127,7 @@ Because TCP hands bytes to the application strictly in order, one missing packet
 Two different brakes limit how much unacknowledged data the sender may have in flight.
 
 - **Flow control** protects the receiver. The receiver advertises a window, how much buffer space it has left, and the sender never exceeds it.
-- **<Term id="congestion-control">Congestion control</Term>** protects the network. The sender keeps a congestion window that starts small (Linux defaults to 10 packets, about 14 KB), roughly doubles every round trip during **slow start**, and cuts back sharply when it detects loss, since loss usually means a router queue overflowed.
+- **<Term id="congestion-control">Congestion control</Term>** protects the network. The sender keeps a congestion window that starts small (Linux defaults to 10 packets, about 14 KB), roughly doubles every round trip during **slow start**, and cuts back sharply when it detects loss, since loss usually means a router queue overflowed. <Src id="linux-ip-sysctl" />
 
 The amount in flight is capped by the smaller of the two windows, so throughput is at most window ÷ RTT. A 64 KB window over a 100 ms path can never exceed 640 KB/s, however fat the link. <Src id="wiki-tcp" />
 
@@ -149,8 +159,8 @@ The lesson: on short paths, the cost of TCP is the handshakes, so reuse connecti
 
 ## In the real world
 
-- **Linux TCP defaults.** The initial congestion window is 10 packets, the default congestion control is CUBIC (`net.ipv4.tcp_congestion_control`), and BBR is available and used by Google and many CDNs. The ephemeral port range is set by `net.ipv4.ip_local_port_range` (default 32768 to 60999). `net.core.somaxconn` caps the queue of connections waiting to be accepted.
-- **PgBouncer.** A connection pooler for PostgreSQL. In `pool_mode = transaction` it lends a server connection to a client only for the duration of a transaction, so thousands of app connections share a few dozen database ones. `default_pool_size` (default 20) sets connections per database and user.
+- **Linux TCP defaults.** The initial congestion window is 10 packets, the default congestion control is CUBIC (`net.ipv4.tcp_congestion_control`), and BBR is available and used by Google and many CDNs. The ephemeral port range is set by `net.ipv4.ip_local_port_range` (default 32768 to 60999). `net.core.somaxconn` caps the queue of connections waiting to be accepted. <Src id="linux-ip-sysctl" />
+- **PgBouncer.** A connection pooler for PostgreSQL. In `pool_mode = transaction` it lends a server connection to a client only for the duration of a transaction, so thousands of app connections share a few dozen database ones. `default_pool_size` (default 20) sets connections per database and user. <Src id="pgbouncer-config" />
 - **HTTP/3 and QUIC at Google and Cloudflare.** Chrome, YouTube and Cloudflare serve a large share of traffic over QUIC on UDP port 443. Clients fall back to TCP when a network blocks UDP, so you always run both.
 - **Memcached and Facebook.** Facebook's memcache paper describes using UDP for cache gets, to cut per-connection overhead across thousands of servers, while keeping TCP for sets and deletes where loss would matter.
 

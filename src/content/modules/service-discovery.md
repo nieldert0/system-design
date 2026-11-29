@@ -27,6 +27,21 @@ sources:
     url: https://en.wikipedia.org/wiki/SRV_record
     license: CC BY-SA 4.0
     use: reworded
+  - id: k8s-endpoint-slices
+    title: EndpointSlices, Kubernetes documentation
+    url: https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/
+    license: cited
+    use: reworded
+  - id: consul-ports
+    title: Consul ports reference, HashiCorp
+    url: https://developer.hashicorp.com/consul/docs/reference/architecture/ports
+    license: cited
+    use: reworded
+  - id: eureka-glance
+    title: Eureka at a glance, Netflix
+    url: https://github.com/Netflix/eureka/wiki/Eureka-at-a-glance
+    license: cited
+    use: reworded
 quiz:
   - prompt: What problem does service discovery solve?
     options:
@@ -146,9 +161,9 @@ The orders service runs **40 instances** behind client-side discovery and receiv
 
 ## In the real world
 
-- **Kubernetes.** A *Service* gives a set of <Term id="pod">pods</Term> a stable name (`orders.shop.svc.cluster.local`, resolved by CoreDNS) and a virtual IP. The control plane keeps EndpointSlices (up to 100 endpoints each by default) listing the ready pods, and kube-proxy on every node programs iptables or IPVS rules so the virtual IP reaches one of them. A pod is only added once its *readiness probe* passes; the defaults are a check every 10 seconds (`periodSeconds`) with `failureThreshold: 3`, the same 30-second window as the worked example.
-- **HashiCorp Consul.** A Raft-replicated server cluster, with an agent on each host running health checks and spreading membership by gossip. Services can be found over an HTTP API or Consul's DNS interface on port 8600 (`orders.service.consul`). `deregister_critical_service_after` removes instances that stay failing for that long.
-- **Netflix Eureka.** An AP registry: clients renew a lease every 30 seconds and are evicted after 90 seconds without renewal, and clients fetch the registry every 30 seconds. With those defaults, a crashed instance can be called for a couple of minutes, which is why Netflix pairs Eureka with client-side retries. Its *self-preservation mode* stops evictions if too many renewals go missing at once, on the assumption that the network, not the instances, has failed.
+- **Kubernetes.** A *Service* gives a set of <Term id="pod">pods</Term> a stable name (`orders.shop.svc.cluster.local`, resolved by CoreDNS) and a virtual IP. The control plane keeps EndpointSlices (up to 100 endpoints each by default) listing the ready pods, and kube-proxy on every node programs iptables or IPVS rules so the virtual IP reaches one of them. A pod is only added once its *readiness probe* passes; the defaults are a check every 10 seconds (`periodSeconds`) with `failureThreshold: 3`, the same 30-second window as the worked example. <Src id="k8s-endpoint-slices" />
+- **HashiCorp Consul.** A Raft-replicated server cluster, with an agent on each host running health checks and spreading membership by gossip. Services can be found over an HTTP API or Consul's DNS interface on port 8600 (`orders.service.consul`). `deregister_critical_service_after` removes instances that stay failing for that long. <Src id="consul-ports" />
+- **Netflix Eureka.** An AP registry: clients renew a lease every 30 seconds and are evicted after 90 seconds without renewal, and clients fetch the registry every 30 seconds. With those defaults, a crashed instance can be called for a couple of minutes, which is why Netflix pairs Eureka with client-side retries. Its *self-preservation mode* stops evictions if too many renewals go missing at once, on the assumption that the network, not the instances, has failed. <Src id="eureka-glance" />
 - **Envoy and Istio.** Envoy receives instance lists from a control plane over its EDS (endpoint discovery) API. Istio is a service mesh that runs Envoy as a sidecar in each pod and feeds it from Kubernetes, adding retries, outlier detection and mTLS without application changes.
 
 ## Trade-offs

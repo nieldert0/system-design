@@ -25,6 +25,21 @@ sources:
     url: https://en.wikipedia.org/wiki/Network_throughput
     license: CC BY-SA 4.0
     use: reworded
+  - id: tail-at-scale
+    title: The Tail at Scale (Dean and Barroso, CACM 2013), Google
+    url: https://research.google/pubs/the-tail-at-scale/
+    license: cited
+    use: reworded
+  - id: kafka-producer-configs
+    title: Producer Configs, Apache Kafka
+    url: https://kafka.apache.org/40/generated/producer_config.html
+    license: cited
+    use: reworded
+  - id: nginx-http-core
+    title: Module ngx_http_core_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_core_module.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: A service handles 2,000 requests per second, and each request takes 50 ms. What is 2,000 requests per second?
     options:
@@ -171,9 +186,9 @@ From 50% to 90% busy, throughput rose by 80% but average latency rose by 400%. T
 
 ## In the real world
 
-- **Google's "The Tail at Scale".** Dean and Barroso's paper showed that in a service fanning out to 100 servers, a 1-in-100 slow server makes 63% of user requests slow, and described hedged and tied requests as fixes. Google's search and Bigtable use these to cut tail latency at the cost of a few percent more load.
-- **Kafka producer batching.** Kafka trades latency for throughput through two settings: `linger.ms` (how long the producer waits to fill a batch; it has long defaulted to 0 and is 5 ms in recent versions) and `batch.size` (default 16 KB). Raising `linger.ms` to 10 to 50 ms often multiplies throughput, and adds that much latency to each message.
-- **Nginx and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. Nginx enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency.
+- **Google's "The Tail at Scale".** Dean and Barroso's paper showed that in a service fanning out to 100 servers, a 1-in-100 slow server makes 63% of user requests slow, and described hedged and tied requests as fixes. Google's search and Bigtable use these to cut tail latency at the cost of a few percent more load. <Src id="tail-at-scale" />
+- **Kafka producer batching.** Kafka trades latency for throughput through two settings: `linger.ms` (how long the producer waits to fill a batch; it has long defaulted to 0 and is 5 ms in recent versions) and `batch.size` (default 16 KB). Raising `linger.ms` to 10 to 50 ms often multiplies throughput, and adds that much latency to each message. <Src id="kafka-producer-configs" />
+- **Nginx and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. Nginx enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency. <Src id="nginx-http-core" />
 - **Service level objectives.** Google's SRE practice writes latency targets as percentiles with a throughput context, such as "99% of requests under 300 ms, measured over 28 days", and alerts when the error budget burns too fast. Prometheus histograms and the `histogram_quantile` function are the common way to compute those percentiles.
 
 ## Trade-offs

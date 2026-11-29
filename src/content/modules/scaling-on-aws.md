@@ -17,6 +17,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Autoscaling
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
+  - id: aws-alb-health
+    title: "Application Load Balancers, Amazon Web Services"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the first thing to split off a single server as traffic grows?
     options:
@@ -233,9 +243,9 @@ An availability zone is one or more data centres with independent power and netw
 ## In the real world
 
 - **EC2 Auto Scaling** target tracking keeps a metric such as `ASGAverageCPUUtilization` at a target value you choose (50% is common), scaling out quickly and in slowly. A default instance warmup (often set to a few minutes) stops new instances from skewing the metric before they serve traffic.
-- **Application Load Balancer** checks targets on a health check path (default interval 30 seconds), has cross-zone load balancing on by default, a default idle timeout of 60 seconds, and a deregistration delay of 300 seconds that lets in-flight requests finish during scale-in and deploys.
+- **Application Load Balancer** checks targets on a health check path (default interval 30 seconds), has cross-zone load balancing on by default, a default idle timeout of 60 seconds, and a deregistration delay of 300 seconds that lets in-flight requests finish during scale-in and deploys. <Src id="aws-alb-health" />
 - **Amazon RDS** supports up to 15 read replicas for MySQL and PostgreSQL, and Multi-AZ deployments keep a synchronous standby in another zone. Aurora shares storage across replicas, so replica lag is usually tens of milliseconds and failover is faster.
-- **CloudFront** caches objects for a default TTL of 24 hours unless `Cache-Control` says otherwise, and S3 supports at least 3,500 writes and 5,500 reads a second per key prefix, so a bucket scales by spreading keys across prefixes.
+- **CloudFront** caches objects for a default TTL of 24 hours unless `Cache-Control` says otherwise, and S3 supports at least 3,500 writes and 11,000 reads a second per prefix, so a bucket scales by spreading keys across prefixes. <Src id="aws-s3-prefix" />
 
 ## Trade-offs
 
