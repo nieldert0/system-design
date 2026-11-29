@@ -51,10 +51,10 @@ quiz:
     explanation: The WAL makes it durable, the memtable makes it readable; SSTables come later, on flush.
   - prompt: Why are SSTables immutable?
     options:
-      - So they can be written sequentially once and merged later, instead of being updated in place
-      - Because disks cannot overwrite data
-      - To make Bloom filters unnecessary
-      - So they can be encrypted
+      - So each file is written once, sequentially, and merged later instead of being updated in place
+      - Because block devices cannot overwrite the same bytes twice
+      - So compaction never has to sort the keys again
+      - Because immutable files make Bloom filters unnecessary
     correct: 0
     explanation: Never updating in place turns random writes into sequential ones; compaction reclaims space later.
   - prompt: Which compaction strategy usually has the lowest space amplification?
@@ -129,7 +129,7 @@ The cost is that the disk's unit of work is the page. Changing one 100-byte row 
 An LSM-tree never updates a file. The write path, shown below, has four stages. <Src id="lsm-paper" /> <Src id="ddia" />
 
 1. **Log.** Append the write to the WAL. This is a sequential append, so it is fast even on spinning disks.
-2. **<Term id="memtable">Memtable</Term>.** Insert it into a sorted in-memory structure, usually a skip list. The write is now acknowledged.
+2. **<Term id="memtable">Memtable</Term>.** Insert it into a sorted in-memory structure, usually a *skip list* (a stack of linked lists over the sorted keys, each higher list skipping more entries, so an insert finds its place without shifting an array). The write is now acknowledged.
 3. **Flush.** When the memtable reaches its size limit, freeze it, start a new one, and write the frozen one to disk as a **<Term id="sstable">sorted string table (SSTable)</Term>**: an immutable file of key-value pairs sorted by key, with a small index of block offsets and a Bloom filter. Once flushed, the WAL segment for it can be deleted.
 4. **<Term id="compaction">Compaction</Term>.** In the background, merge several SSTables into new, larger ones. Because inputs are sorted, this is a merge sort that reads and writes sequentially. Where the same key appears in several files, only the newest version is kept; deletes are written as **<Term id="tombstone">tombstones</Term>** (markers that say "this key is deleted"), and compaction drops the key and eventually the tombstone.
 
@@ -164,7 +164,7 @@ A metrics service stores **100 GB** of live data as **100 million keys** of abou
 
 **Step 2, the level sizes.** L1's target is 256 MB (`max_bytes_for_level_base`) and each level is 10 times the last (`max_bytes_for_level_multiplier`): L1 256 MB, L2 2.56 GB, L3 25.6 GB, L4 256 GB. 100 GB fits by L4, so the data lives in L0 plus four levels.
 
-**Step 3, write amplification.** Each byte is written once to the WAL, once on flush, and once when L0 merges into L1. Each move from L1 to L2, L2 to L3, and L3 to L4 can rewrite up to about 10 bytes of the next level per byte moved. Worst case: 1 + 1 + 1 + 3 × 10 = **33**. In practice it is usually 10 to 30, because files do not overlap the whole next level. Take **20**: the SSD absorbs 50 MB/s × 20 = **1 GB/s** of writes. At that rate it writes about 86 TB a day, so an SSD rated for, say, 10 PB of writes lasts under four months. This is why write-heavy LSM deployments watch write amplification first.
+**Step 3, write amplification.** Each byte is written once to the WAL, once on flush, and once when L0 merges into L1. Each move from L1 to L2, L2 to L3, and L3 to L4 can rewrite up to about 10 bytes of the next level per byte moved. Worst case: 1 + 1 + 1 + 3 × 10 = **33**. In practice it is usually 10 to 30, because files do not overlap the whole next level. Take **20**: the SSD absorbs 50 MB/s × 20 = **1 GB/s** of writes. At 1 GB/s it writes 86,400 GB ≈ **86 TB** a day, so an SSD rated for, say, 10 PB of writes lasts 10,000 TB ÷ 86 TB ≈ 116 days, under four months. This is why write-heavy LSM deployments watch write amplification first.
 
 **Step 4, the B-tree alternative.** In InnoDB, each 1 KB update dirties a 16 KB page. If updates are random across 100 GB, few land on the same page before it is flushed, so each costs roughly 16 KB of page write, doubled by the doublewrite buffer, plus about 1 KB of log: about 33 KB per 1 KB, a write amplification near **33**, and *random* writes. A large buffer pool that absorbs several updates per page brings that down, which is why B-trees do well when the hot set fits in memory.
 
@@ -180,7 +180,7 @@ A metrics service stores **100 GB** of live data as **100 million keys** of abou
 
 - **MySQL InnoDB and PostgreSQL** are B-tree engines. InnoDB stores each table as a B-tree clustered on the primary key, with 16 KB pages by default (`innodb_page_size`), a redo log, and the doublewrite buffer (`innodb_doublewrite`). PostgreSQL keeps rows in an unordered heap of 8 KB pages and builds B-tree indexes beside it; with <Term id="mvcc">MVCC</Term>, an update writes a new row version and `VACUUM` reclaims old ones, which is its own form of deferred clean-up. <Src id="innodb-page" />
 - **RocksDB** is Meta's LSM library, embedded in MyRocks, CockroachDB's predecessor storage, Kafka Streams state stores and many others. Defaults worth knowing: `write_buffer_size` 64 MB, `level0_file_num_compaction_trigger` 4, `max_bytes_for_level_base` 256 MB, multiplier 10. Bloom filters are configured per table with a bits-per-key setting; 10 is the common choice. Meta moved MySQL from InnoDB to MyRocks for some workloads mainly to cut space and write amplification. <Src id="rocksdb-compaction" /> <Src id="rocksdb-tuning" />
-- **Apache Cassandra** is LSM-based throughout: commit log, memtables, SSTables. Size-tiered compaction (`SizeTieredCompactionStrategy`) was the long-standing default and suits write-heavy tables; `LeveledCompactionStrategy` suits read-heavy ones; `TimeWindowCompactionStrategy` suits time series with TTLs, because whole files expire together. Tombstones linger for `gc_grace_seconds` (10 days by default) so replicas that missed a delete can learn it during repair. <Src id="cassandra-compaction" />
+- **Apache Cassandra** is LSM-based throughout: commit log, memtables, SSTables. Size-tiered compaction (`SizeTieredCompactionStrategy`) was the long-standing default and suits write-heavy tables; `LeveledCompactionStrategy` suits read-heavy ones; `TimeWindowCompactionStrategy` suits time series with <Term id="ttl">TTLs</Term>, because whole files expire together. Tombstones linger for `gc_grace_seconds` (10 days by default) so replicas that missed a delete can learn it during repair. <Src id="cassandra-compaction" />
 - **LevelDB**, from Google, is the small library that introduced leveled compaction in its current form, and RocksDB began as a fork of it. Its design notes are short and are the clearest description of the levels.
 
 ## Trade-offs

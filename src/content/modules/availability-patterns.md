@@ -161,7 +161,7 @@ A request usually passes through several components. How their availability comb
 
 <AvailabilitySeriesParallel />
 
-The parallel formula assumes the copies fail independently. Two servers in the same rack, on the same power feed, running the same buggy release, are not independent, which is why real systems spread replicas across availability zones (separate data centres in one region) and roll deployments out gradually.
+The parallel formula assumes the copies fail independently. Two servers in the same rack, on the same power feed, running the same buggy release, are not independent, which is why real systems spread replicas across <Term id="availability-zone">availability zones</Term> (separate data centres in one region) and roll deployments out gradually.
 
 ## Worked example
 
@@ -173,7 +173,7 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 
 **Step 3, make every tier redundant.** Use a managed load balancer that runs across two zones (about 99.99%), keep two app servers (99.9999%), and add a hot-standby database with automatic fail-over. The database pair is not a perfect parallel pair, because each fail-over itself causes a short outage. Say the database fails over **4 times a year**. Detection is 3 missed heartbeats at 2-second intervals, so **6 s**, and promotion takes **20 s**: about **26 s per fail-over**, or **104 s a year**. Add the small chance that both database nodes are down together, and the database tier is roughly 99.99%. Total: 0.9999 × 0.999999 × 0.9999 ≈ **99.98%**, about 1 hour 45 minutes a year. Under budget.
 
-**Step 4, check what the budget is really spent on.** In practice, most downtime comes from bad deploys and configuration changes, not hardware. If the team ships 3 times a day and 1 deploy in 200 causes a 10-minute outage before rollback, that is about 5 bad deploys a year, or **50 minutes**, half the remaining budget. That is why availability work includes [canary releases](/modules/ci-cd-and-deployment) and fast rollback as much as redundant servers.
+**Step 4, check what the budget is really spent on.** In practice, most downtime comes from bad deploys and configuration changes, not hardware. If the team ships 3 times a day and 1 deploy in 200 causes a 10-minute outage before rollback, that is about 5 bad deploys a year, or **50 minutes**, about a third of the roughly 158 minutes the redundant design left unspent. That is why availability work includes [canary releases](/modules/ci-cd-and-deployment) and fast rollback as much as redundant servers.
 
 **Step 5, the data cost.** The standby database receives changes asynchronously, typically 100 ms behind. At 300 writes/s, a primary that dies abruptly takes roughly 300 × 0.1 = **30 acknowledged writes** with it. If checkout cannot lose an order, make the replication synchronous for that table, accepting a few extra milliseconds per write, or write orders through a durable [queue](/modules/queues-and-back-pressure) that is replayed after fail-over.
 
@@ -203,7 +203,7 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 - Ask for the availability target, convert it to a downtime budget, then remove single points of failure until the math reaches it.
 - Count the chain: every service a request passes through in sequence lowers the total, including third-party APIs you call.
 - Say how fail-over is detected (heartbeats or health checks), how long it takes, and how split-brain is avoided (majority vote or fencing).
-- Mention that capacity must survive a failure: N + 1 nodes, each running below the level where the others can absorb its load.
+- Mention that capacity must survive a failure: N + 1 nodes, one more than peak load needs, each running below the level where the others can absorb its load.
 
 **Common mistakes:**
 

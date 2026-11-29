@@ -178,7 +178,7 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 - **etcd.** A Raft-based key-value store and the brain of [Kubernetes](/modules/kubernetes): every object in a cluster lives there. Defaults are a 100 ms heartbeat (`--heartbeat-interval`) and a 1,000 ms election timeout (`--election-timeout`); the docs recommend an odd number of members, note that 5 tolerates two failures and is enough in most cases, and warn that a cluster should have no more than seven nodes because larger clusters slow writes. <Src id="etcd-faq" />
 - **ZooKeeper.** Uses Zab. Applications build leader election and locks on its ephemeral sequential nodes: each candidate creates a node that disappears when its session ends, and the one with the lowest sequence number is leader. Kafka relied on it for controller election until KRaft, Kafka's own Raft, replaced it in Kafka 4.0.
 - **Kubernetes Lease objects.** Controllers such as kube-scheduler run several replicas and elect one with a Lease in the API server (backed by etcd), with defaults of a 15 s lease duration, 10 s renew deadline and 2 s retry period.
-- **CockroachDB and TiKV.** Split data into ranges of a few hundred megabytes, and each range is its own Raft group of usually 3 replicas. One cluster runs thousands of small Raft groups, which spreads leadership and load across the nodes.
+- **CockroachDB and TiKV.** Split data into ranges of typically a few hundred megabytes, and each range is its own Raft group of usually 3 replicas. One cluster runs thousands of small Raft groups, which spreads leadership and load across the nodes.
 
 ## Trade-offs
 
@@ -189,7 +189,7 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 | Behaviour in a partition | Minority side stops accepting writes | Can keep writing, risks split-brain |
 | Cost | 3 or 5 nodes minimum | 2 nodes can work |
 
-- **Latency against safety.** Every committed write waits for a majority to fsync. Inside one data centre that is a millisecond or two; across regions 50 to 100 ms apart, every write pays a cross-region round trip.
+- **Latency against safety.** Every committed write waits for a majority to fsync (flush the entry to disk, so it survives a power cut). Inside one data centre that is a millisecond or two; across regions 50 to 100 ms apart, every write pays a cross-region round trip.
 - **Election speed against false elections.** Shorter election timeouts recover faster, but a network blip or a long pause triggers needless elections, each a short write outage. Set the timeout well above the round-trip time; etcd's tuning guide suggests a heartbeat close to the RTT between members and an election timeout of about 10 times the heartbeat.
 - **Throughput ceiling.** All writes for one group go through one leader. To scale, split the data into many groups (as CockroachDB does), rather than adding nodes to one group.
 

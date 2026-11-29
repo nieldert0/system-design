@@ -151,7 +151,7 @@ A shop produces **5,000 order events per second** at peak, about 1 KB each. Thre
 
 ## Trade-offs
 
-- **Loose coupling against visibility.** Adding consumers is easy, but nobody can see the whole flow by reading one service's code. You need [distributed tracing](/modules/observability) and a schema registry to know who publishes what.
+- **Loose coupling against visibility.** Adding consumers is easy, but nobody can see the whole flow by reading one service's code. You need [distributed tracing](/modules/observability) and a schema registry (a service that stores each event's schema and rejects producers who publish an incompatible change) to know who publishes what.
 - **<Term id="eventual-consistency">Eventual consistency</Term>.** Consumers update after the event, not with it, so for a moment the search index or the dashboard is behind the order database.
 - **Ordering is local.** Only within a partition or ordering key. If you need two events in order, they need the same key.
 - **Retention costs storage.** Replay is worth it for business events; for a high-volume, low-value stream, short retention or a plain queue may be cheaper.

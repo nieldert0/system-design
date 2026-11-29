@@ -142,7 +142,7 @@ An online shop serves **20,000 product-page requests a second** at peak. A full 
 
 **Step 1, no cache.** Every request hits the database: 20,000 reads/s against a 1,500 capacity. That would need roughly 14 times the database, and the home-page products would still overload the partition that holds them.
 
-**Step 2, add a CDN.** Product pages are the same for every anonymous visitor, so the CDN caches the HTML for 60 seconds, the staleness budget for prices. Suppose 90% of requests are anonymous and the CDN hits on most of those, so only **2,000 requests/s** reach the origin: logged-in users plus CDN misses. Load fell by 90% with no code change beyond a header.
+**Step 2, add a CDN.** Product pages are the same for every anonymous visitor, so the CDN caches the HTML for 60 seconds, the staleness budget for prices. Suppose the CDN answers 90% of all requests, so only **2,000 requests/s** reach the origin: logged-in users plus CDN misses. Load fell by 90% with no code change beyond a header.
 
 **Step 3, add Redis for objects.** The 2,000 origin requests read `product:{id}` objects from Redis. With a 90% hit ratio, **200 reads/s** go to the database, about 13% of its capacity. When a price changes, the writer updates the database, deletes `product:{id}` in Redis, and purges that page's URL from the CDN.
 

@@ -95,7 +95,7 @@ Object storage keeps files as whole objects under a key, in a service that scale
 
 ## What it is
 
-Here is the problem. Users upload photos to your app. If you save them on the web server's disk, the next request may hit a different server that does not have the file, the disk fills up, and when the server dies the photos die with it. If you store them as `BLOB` columns in the database, a 3 MB photo makes a row thousands of times bigger than normal rows, backups and replicas balloon, and the database's memory, which should be holding hot rows, fills with image bytes. The Primer's advice is to avoid storing large BLOBs and store *where to get the object* instead. <Src id="primer" />
+Here is the problem. Users upload photos to your app. If you save them on the web server's disk, the next request may hit a different server that does not have the file, the disk fills up, and when the server dies the photos die with it. If you store them as `BLOB` columns in the database (a binary large object, an opaque pile of bytes the database stores and returns but cannot index or query by field), a 3 MB photo makes a row thousands of times bigger than normal rows, backups and replicas balloon, and the database's memory, which should be holding hot rows, fills with image bytes. The Primer's advice is to avoid storing large BLOBs and store *where to get the object* instead. <Src id="primer" />
 
 **<Term id="object-storage">Object storage</Term>** is that place. It keeps data as **objects**: the bytes, some metadata (content type, size, custom tags), and a unique **key**. Objects live in a **bucket**, a flat namespace rather than a folder tree. A key like `photos/2026/11/abc.jpg` looks like a path, but the slashes are just characters; the service shows them as folders for convenience. Amazon S3, Google Cloud Storage and Azure Blob Storage are the common services, and MinIO and Ceph provide the same model on your own hardware. <Src id="wiki-obj" />
 
@@ -147,7 +147,7 @@ A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. E
 
 **Step 2, upload traffic.** 2 million a day is 23 per second on average, perhaps **100 per second** at peak. Through the API servers, that is 100 × 3 MB = 300 MB/s of uploads, with each upload holding a worker for several seconds on a slow phone connection. With pre-signed URLs, the API only handles 100 small JSON requests a second, and the bytes go straight to the bucket.
 
-**Step 3, read traffic.** 100 million × 200 KB = **20 TB a day** downloaded. Served directly from S3, internet egress is around $0.09 per GB for the first tiers, so about **$1,800 a day**. With a CDN in front and a 95% <Term id="hit-ratio">hit ratio</Term>, only 1 TB a day goes from the bucket to the CDN, and transfer from S3 to CloudFront is free. Most of the 20 TB is served by the CDN at lower per-GB prices for this volume, and users get images from a nearby edge in tens of milliseconds instead of a cross-continent fetch.
+**Step 3, read traffic.** 100 million × 200 KB = **20 TB a day** downloaded. Served directly from S3, internet *egress*, the traffic leaving the cloud provider for the open internet, is around $0.09 per GB for the first tiers, so about **$1,800 a day**. With a CDN in front and a 95% <Term id="hit-ratio">hit ratio</Term>, only 1 TB a day goes from the bucket to the CDN, and transfer from S3 to CloudFront is free. Most of the 20 TB is served by the CDN at lower per-GB prices for this volume, and users get images from a nearby edge in tens of milliseconds instead of a cross-continent fetch.
 
 **Step 4, cooling data.** Analytics show photos older than 90 days get under 1% of views. A lifecycle rule moves them to Standard-IA, roughly halving their storage cost. Archive classes would be cheaper still, but a user scrolling back to a 2-year-old photo would wait hours, so archive is only for raw originals nobody views, and backups.
 
@@ -186,7 +186,7 @@ A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. E
 
 ### How do you serve private files, like invoices, through a CDN?
 
-Keep the bucket private and let only the CDN read it (CloudFront origin access control, for example). Then give users either a short-lived signed URL or signed cookie for the CDN, issued by your API after it checks they own the file. The CDN still caches the bytes, but nobody can fetch them without a valid signature.
+Keep the bucket private and let only the CDN read it (CloudFront origin access control, for example). Then give users either a short-lived signed URL or a signed cookie for the CDN, issued by your API after it checks they own the file; the cookie carries the same signature in a header the browser sends automatically on every request, which lets a page load many private images without minting a URL per image. The CDN still caches the bytes, but nobody can fetch them without a valid signature.
 
 ### How would you build object storage yourself?
 

@@ -25,12 +25,12 @@ sources:
 quiz:
   - prompt: What is the URL frontier?
     options:
-      - The list of URLs still to be crawled
-      - The fastest server in the crawler
-      - The search results page
-      - The robots.txt file
+      - The queue of URLs waiting to be fetched next
+      - The set of URLs already fetched and stored
+      - The page where search results are listed
+      - The file that lists paths a site forbids
     correct: 0
-    explanation: Workers take URLs from the frontier and add newly found links back to it.
+    explanation: Workers take URLs from the frontier and add newly found links back to it. The set of URLs already fetched is a separate structure, the seen set.
   - prompt: Why does a crawler keep a set of URLs it has already seen?
     options:
       - To rank pages
@@ -235,7 +235,7 @@ CREATE TABLE hosts (
 The frontier has two jobs that pull against each other: fetch important pages first, and never hit one host too often. The classic design (from the Mercator crawler) splits it into two layers:
 
 - **Front queues** by priority. A prioritizer scores each URL by importance (links pointing at it, site reputation) and expected change rate, and puts it in one of, say, 10 priority queues.
-- **Back queues** by host. A router pulls from front queues, biased towards higher priorities, and appends each URL to the queue for its host. Each back queue holds one host only.
+- **Back queues** by host. A router pulls from front queues, biased towards higher priorities, and appends each URL to the queue for its host. The bias is probabilistic rather than a strict order (Mercator picks a queue at random, weighted towards the higher ones), so a low-priority page is delayed, not starved: with a strict "always take the top queue" rule, one host with millions of high-priority URLs would block everything else forever.
 - **A heap of next-allowed times.** A min-heap keyed by each host's `next_allowed_at` tells workers which host they may fetch from now. A worker pops the earliest host, fetches one URL from its queue, pushes the host back with `now + crawl_delay`, and repeats.
 
 With tens of thousands of back queues active, the 1,600-pages-a-second target is met while each host sees about one request a second. Partition the whole structure by a hash of the host across frontier machines, so all of a host's state is on one machine and no coordination is needed for politeness.
@@ -305,7 +305,7 @@ The URL was leased, not deleted, from its back queue. If the lease expires witho
 
 ### How would you prioritise which pages to crawl first?
 
-Score URLs by importance (the number and quality of links pointing at them, a PageRank-like signal computed offline), the site's past quality, and the page's change rate. New URLs inherit some score from the page that linked to them. The score picks the front queue.
+Score URLs by importance (the number and quality of links pointing at them, a PageRank-like signal computed offline — a page's score is raised by links from pages that are themselves well linked), the site's past quality, and the page's change rate. New URLs inherit some score from the page that linked to them. The score picks the front queue.
 
 ### How do you stop the crawler from being used to attack a site?
 

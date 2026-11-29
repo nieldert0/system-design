@@ -30,10 +30,10 @@ sources:
 quiz:
   - prompt: Why keep the counters in a shared store like Redis instead of in each server's memory?
     options:
-      - Redis is the only database that can count
-      - With many limiter servers, a shared counter makes the limit global
-      - Memory cannot hold integers
-      - It removes the need for a 429
+      - Redis is cheaper per operation than server memory
+      - A shared counter makes the limit apply across every server
+      - Server memory cannot hold a counter per caller
+      - It removes the need to return a 429
     correct: 1
     explanation: Per-server counters would let a client get N times the limit by spreading requests.
   - prompt: Why must the increment be atomic?
@@ -171,7 +171,7 @@ Content-Type: application/json
 
 `Retry-After` is in seconds; `RateLimit-Reset` is seconds until the quota refills. GitHub and many others send the same idea under `X-RateLimit-*` names.
 
-**Internal check (if the limiter is a sidecar service)**
+**Internal check (if the limiter is a <Term id="sidecar">sidecar</Term> service)**
 
 ```http
 POST /check
@@ -293,8 +293,8 @@ Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard doe
 ## In the real world
 
 - **Stripe** runs four limiters in front of its API: a request rate limiter (a token bucket per user in Redis), a concurrent-requests limiter, and two load shedders that drop low-priority traffic when the fleet or its workers are overloaded. Its engineering post includes the Redis code.
-- **Envoy** proxies support global rate limiting by calling an external rate limit service over gRPC (the reference `envoyproxy/ratelimit` service is Redis-backed). Rules match on descriptors such as a header or route, and the `failure_mode_deny` setting defaults to false, so Envoy fails open if the service is down.
-- **Nginx** offers `limit_req_zone` with a `rate` such as `10r/s` and a `burst` allowance, implemented as a leaky bucket in shared memory. It is per instance, so a fleet of 10 Nginx servers allows roughly 10× the configured rate unless you divide it.
+- **Envoy** proxies support global rate limiting by calling an external rate limit service over <Term id="grpc">gRPC</Term> (the reference `envoyproxy/ratelimit` service is Redis-backed). Rules match on descriptors such as a header or route, and the `failure_mode_deny` setting defaults to false, so Envoy fails open if the service is down.
+- **Nginx** offers `limit_req_zone` with a `rate` such as `10r/s` and a `burst` allowance, implemented as a leaky bucket in shared memory, a queue that drains at a fixed rate so a burst is smoothed to that rate. It is per instance, so a fleet of 10 Nginx servers allows roughly 10× the configured rate unless you divide it.
 - **GitHub's REST API** allows 5,000 requests an hour per authenticated user and 60 for unauthenticated IPs, and returns `x-ratelimit-limit`, `x-ratelimit-remaining`, and `x-ratelimit-reset` on every response.
 
 ## Trade-offs

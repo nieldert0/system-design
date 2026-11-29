@@ -128,7 +128,7 @@ The primer's assumptions, with the arithmetic shown. <Src id="primer-twitter" />
 - **Timeline reads.** 250 billion read requests a month ÷ 2.6 million seconds ≈ **100,000 reads a second**.
 - **Search.** 10 billion searches a month ≈ **4,000 searches a second**.
 - **Tweet storage.** An id (8 bytes), author id (8 bytes), text (280 bytes), and media metadata; media itself goes to [object storage](/modules/object-storage). Including media, the primer's average is about 10 KB a tweet: 15 billion tweets a month × 10 KB ≈ **150 TB a month**, about **5.4 PB** over three years. The tweet store must be sharded.
-- **Timeline cache.** Keep 800 tweet IDs per active user. Each is a 19-byte string member, and a Redis sorted set this size adds roughly 60 bytes of skiplist and hash overhead per entry, so call it 80 bytes an entry and 64 KB a user. 100 million × 64 KB ≈ **6.4 TB** of memory, spread across a cluster of cache nodes.
+- **Timeline cache.** Keep 800 tweet IDs per active user. Each is a 19-byte string member, and a Redis sorted set (a list kept in score order) this size adds roughly 60 bytes of bookkeeping per entry, the skiplist index and hash map Redis keeps behind it, so call it 80 bytes an entry and 64 KB a user. 100 million × 64 KB ≈ **6.4 TB** of memory, spread across a cluster of cache nodes.
 
 Reads outnumber posts about 16 to 1, and about 6 TB of timelines fits in RAM across a hundred or so 64 GB cache nodes. Both point at precomputing timelines in memory.
 
@@ -222,7 +222,7 @@ The read path:
 1. The client calls `GET /api/v1/timelines/home`.
 2. The read API fetches the 50 highest IDs below the cursor from Redis in one call (`ZREVRANGEBYLEX timeline:home:42 (<cursor> - LIMIT 0 50`, with the cursor zero-padded the same way). Selecting by the exact ID, not by position, is what makes the cursor safe: a late-arriving tweet with a higher ID than the cursor was never skipped, it simply shows up at the top on the next refresh.
 3. It fetches the 50 tweets from the tweet cache in one batch (`MGET`), and author profiles from a user cache.
-4. It returns the hydrated tweets. Two or three cache round trips, well under 50 ms.
+4. It returns the tweets with their bodies filled in. Two or three cache round trips, well under 50 ms.
 
 ## How it works
 
@@ -244,7 +244,7 @@ The fix is a **hybrid**:
 - Accounts above it do not fan out. Their tweets go only to their own user timeline.
 - At read time, the read API takes the user's precomputed list, then fetches the recent tweets of each celebrity they follow (usually a handful) from those celebrities' user timelines, and merges by tweet ID.
 
-**Worked example.** Alice follows 300 accounts, 4 of them above the threshold. Her read is: one `ZREVRANGEBYLEX` for the newest 50 IDs of her home timeline, four more for the newest 50 IDs of each celebrity's user timeline (cached, because millions of people read them), then an in-memory merge of about 1,000 IDs by value. Because Snowflake IDs sort by time, the merge is a sort of integers; it takes microseconds. Five small cache reads replace 30 million writes per celebrity tweet. <Src id="primer-twitter" />
+**Worked example.** Alice follows 300 accounts, 4 of them above the threshold. Her read is: one `ZREVRANGEBYLEX` for the newest 50 IDs of her home timeline, four more for the newest 50 IDs of each celebrity's user timeline (cached, because millions of people read them), then an in-memory merge of about 250 IDs by value. Because Snowflake IDs sort by time, the merge is a sort of integers; it takes microseconds. Five small cache reads replace 30 million writes per celebrity tweet. <Src id="primer-twitter" />
 
 ### 2. Keeping the timeline cache affordable
 
@@ -260,7 +260,7 @@ Replicate each Redis shard so a node failure does not force millions of rebuilds
 
 The tweets table cannot answer `WHERE text LIKE '%timeline%'`; that scans everything. The search service keeps its own inverted index:
 
-- **Indexing.** The indexer consumes "tweet created" events, tokenizes the text (lowercase, split on spaces and punctuation, keep hashtags and mentions as tokens), and appends the tweet ID to each token's posting list.
+- **Indexing.** The indexer consumes "tweet created" events, tokenizes the text (lowercase, split on spaces and punctuation, keep hashtags and mentions as tokens), and appends the tweet ID to each token's <Term id="posting-list">posting list</Term>, the ordered list of tweets containing that token.
 - **Sharding.** The index is split by time (recent tweets in an in-memory tier, older ones on disk) and, within each tier, by tweet ID across many shards. Recent tweets get most queries, so the recent tier is small and fast.
 - **Querying.** The search API sends the query to every shard in the relevant tier in parallel (<Term id="scatter-gather">scatter-gather</Term>), each shard returns its top results, and the API merges and ranks them by recency and engagement. With 4,000 queries a second, add replicas of each shard to spread reads. <Src id="wiki-inverted-index" />
 

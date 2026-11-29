@@ -177,16 +177,16 @@ A photo app has **10 million daily active users**. Each uploads **2 photos a day
 
 **Step 2, read rate.** 10^7 × 50 = 5 × 10^8 views a day, or **about 5,000 per second** on average and **25,000 to 50,000 at peak**. The read to write ratio is 25:1, so read paths deserve caching.
 
-**Step 3, storage.** 2 × 10^7 uploads × 5 × 10^5 bytes = 10^13 bytes, **10 TB a day**. Over a year, 10 TB × 365 ≈ 3.6 PB, and with three copies about **11 PB a year**. Add thumbnails (10% of original size, so roughly another 1 PB) and metadata: 2 × 10^7 rows a day × 500 bytes = 10 GB a day, about **3.6 TB a year** of metadata.
+**Step 3, storage.** 2 × 10^7 uploads × 5 × 10^5 bytes = 10^13 bytes, **10 TB a day**. Over a year, 10 TB × 365 ≈ 3.6 PB, and with three copies about **11 PB a year**. Add thumbnails (10% of original size, stored with the same three copies, so roughly another 1 PB) and metadata: 2 × 10^7 rows a day × 500 bytes = 10 GB a day, about **3.6 TB a year** of metadata.
 
-**Step 4, bandwidth.** At the 50,000-per-second peak, 5 × 10^4 views × 5 × 10^4 bytes = 2.5 × 10^9 bytes per second, which × 8 is about **20 Gbps** of egress. Uploads at peak add 1,000 × 500 KB = 500 MB/s, about 4 Gbps of ingress.
+**Step 4, bandwidth.** At the 50,000-per-second peak, 5 × 10^4 views × 5 × 10^4 bytes = 2.5 × 10^9 bytes per second, which × 8 is about **20 Gbps** of egress (outbound traffic). Uploads at peak add 1,000 × 500 KB = 500 MB/s, about 4 Gbps of ingress (inbound traffic).
 
 **Step 5, what it means for the design.**
 
 - Petabytes of photos belong in <Term id="object-storage">object storage</Term> (such as Amazon S3), never in a relational database.
 - 20 Gbps of thumbnails should come from a CDN, so the origin only serves cache misses. At a 95% CDN hit ratio the origin sees about 1 Gbps.
 - Metadata at a few terabytes a year and a couple of thousand writes per second fits one database primary with replicas for a year or two, with sharding by user as the planned next step.
-- Uploads should go straight from the client to object storage with a pre-signed URL, so app servers never carry the 4 Gbps of upload bytes.
+- Uploads should go straight from the client to object storage with a pre-signed URL (a time-limited URL the server signs so the client can upload directly), so app servers never carry the 4 Gbps of upload bytes.
 
 The conclusion matters more than the digits: storage and egress, not request rate, are the hard parts. That single sentence is what the interviewer is listening for.
 

@@ -33,18 +33,18 @@ sources:
 quiz:
   - prompt: Is a reverse proxy useful with only one backend server?
     options:
-      - No, it needs several
-      - Yes, for TLS termination, caching, compression, static files, and hiding the backend
-      - Only for databases
-      - Only with UDP
+      - No, it needs several backend servers to be useful at all
+      - "Yes: for TLS termination, caching, compression, static files, and hiding the backend"
+      - Only as a way to speed up database query traffic
+      - Only when the traffic is carried over UDP instead of TCP
     correct: 1
     explanation: Load balancing needs several servers; the other reverse proxy jobs help even with one.
   - prompt: What does an API gateway typically add on top of a reverse proxy?
     options:
-      - Disk storage
+      - Extra disk storage that the services share between them
       - API concerns such as authentication, rate limiting, and routing to many services
-      - DNS resolution
-      - Database sharding
+      - DNS resolution that replaces the need for any load balancer
+      - Database sharding across the services it sits in front of
     correct: 1
     explanation: A gateway is a reverse proxy specialised for APIs.
   - prompt: Which tool can act as both a layer 7 reverse proxy and a load balancer?
@@ -57,34 +57,34 @@ quiz:
     explanation: Both route HTTP requests and spread them across a pool of servers.
   - prompt: What is the difference between a forward proxy and a reverse proxy?
     options:
-      - There is none
+      - There is none; the two names mean exactly the same thing
       - A forward proxy acts for clients reaching the internet; a reverse proxy acts for servers receiving requests
-      - A forward proxy only handles UDP
-      - A reverse proxy runs on the client
+      - A forward proxy only handles UDP traffic, while a reverse proxy handles TCP
+      - A reverse proxy runs on each client machine and a forward proxy runs on the server
     correct: 1
     explanation: The direction is about whom the proxy represents. A reverse proxy hides the servers; a forward proxy hides the clients.
   - prompt: In the worked example, the gateway validates JWTs locally instead of calling the auth service. Why does that matter at 5,000 requests/s?
     options:
-      - It doesn't; both cost the same
+      - It doesn't; both approaches send the same traffic to the auth service
       - It removes 5,000 network calls per second and the auth service as a dependency of every request, at the cost of not seeing revocations until the token expires
-      - JWTs cannot be checked locally
-      - It makes requests unauthenticated
+      - JWTs cannot be checked locally, so the gateway still has to call auth
+      - It makes the request unauthenticated so the backend must verify the user itself
     correct: 1
     explanation: A signature check is CPU-only, around microseconds. The trade is that a revoked token stays valid until expiry, so keep token lifetimes short.
   - prompt: Slow mobile clients take 2 s to upload a request. Why does putting NGINX in front of the app servers help?
     options:
-      - It makes the network faster
-      - NGINX buffers the slow upload and hands the app a complete request in milliseconds, so app workers are not held for 2 s each
-      - It compresses the upload
-      - It retries the upload
+      - It makes the underlying mobile network faster for the client
+      - NGINX buffers the slow upload and hands the app a complete request in milliseconds, so workers are not held for 2 s each
+      - It compresses the upload so the app worker receives fewer bytes
+      - It retries the upload until the app server is free to accept it
     correct: 1
     explanation: Buffering lets a cheap event loop absorb slow clients, while the expensive app worker only sees fast, complete requests.
   - prompt: A team adds per-customer pricing logic to the gateway. What is the main risk?
     options:
-      - None, the gateway is the right place
+      - None, the gateway is the right place for any per-customer logic
       - The gateway becomes a shared bottleneck and coupling point every team must change and deploy through
-      - Gateways cannot run code
-      - It disables TLS
+      - Gateways cannot run custom code, so the change would fail to deploy
+      - It disables TLS termination for that customer's requests
     correct: 1
     explanation: Keep cross-cutting concerns at the gateway and business logic in services.
 ---
@@ -129,6 +129,8 @@ A [load balancer](/modules/load-balancers) exists to spread traffic across a poo
 
 <GatewayFlow />
 
+The walkthrough shows that chain in action: the client only ever knows the gateway's address, so the request arrives there first; TLS is terminated and credentials and the rate limit are checked; `/users` is routed to the users service and back; and the response is kept in a cache, so the next identical request is answered without calling the service again.
+
 The gateway runs a chain of steps (often called filters, plugins, or policies) on every request before routing it: <Src id="wiki-gw" />
 
 1. **Authenticate.** Check an API key, or validate a <Term id="jwt">JWT</Term> or an <Term id="oauth">OAuth</Term> access token, and reject the request with 401 if it fails. The gateway can pass the verified user id to the backend in a header so services do not repeat the check.
@@ -155,15 +157,15 @@ A shopping app gets **5,000 requests/s** at peak through a gateway to four servi
 
 ## In the real world
 
-- **NGINX.** The most common reverse proxy. `proxy_pass` forwards a location to an upstream, `proxy_buffering on` (the default) buffers backend responses, `client_max_body_size` defaults to 1 MB, and `proxy_cache` adds caching. Many API gateways (Kong, for example) are built on NGINX with OpenResty. <Src id="nginx-proxy-module" />
-- **Envoy.** A proxy built for service-to-service traffic with configuration that can change at runtime through its xDS APIs. It ships circuit breaking (by default at most 1,024 connections and 1,024 pending requests per upstream cluster), retries, outlier detection, and rich metrics. It is the data plane in Istio and the base of gateways such as Envoy Gateway. <Src id="envoy-circuit-breaker" />
+- **NGINX.** The most common reverse proxy. `proxy_pass` forwards a location to an upstream, `proxy_buffering on` (the default) buffers backend responses, `client_max_body_size` defaults to 1 MB, and `proxy_cache` adds caching. Many API gateways (Kong, for example) are built on NGINX with OpenResty, a bundle that adds a Lua scripting layer so plugins can run inside NGINX's event loop. <Src id="nginx-proxy-module" />
+- **Envoy.** A proxy built for service-to-service traffic with configuration that can change at runtime through its xDS APIs, a set of APIs that let a separate control plane push routing, health, and cluster changes to every proxy without restarts. It ships circuit breaking (by default at most 1,024 connections and 1,024 pending requests per upstream cluster), retries, outlier detection, and rich metrics. It is the data plane in Istio and the base of gateways such as Envoy Gateway. <Src id="envoy-circuit-breaker" />
 - **Kong.** An API gateway with plugins for `key-auth`, `jwt`, `rate-limiting` (with `local`, `cluster`, or `redis` counting policies), request transformation, and logging. Plugins can be applied globally, per service, per route, or per consumer.
 - **AWS API Gateway.** A managed gateway. Default account throttling is 10,000 requests/s with a burst of 5,000, it can verify JWTs from an identity provider before invoking a backend, and REST APIs default to a 29 s integration timeout. Regional and private REST APIs can raise it with a quota increase, which may lower your account's throttle, but edge-optimized APIs stay capped at 29 s, so long-running requests usually belong elsewhere. <Src id="aws-apigw-limits" />
 
 ## Trade-offs
 
 - **Another hop and another system.** Every request passes through it, adding a little latency and one more component to run, configure, and monitor. <Src id="primer" />
-- **Single point of failure.** One proxy taking all traffic is exactly the failure it was meant to remove, so you run several behind a load balancer or anycast, which adds complexity. <Src id="primer" />
+- **Single point of failure.** One proxy taking all traffic is exactly the failure it was meant to remove, so you run several behind a load balancer or <Term id="anycast">anycast</Term>, which adds complexity. <Src id="primer" />
 - **Centralised control against coupling.** Putting auth and limits in one place makes them consistent, but a gateway that also holds business logic or heavy transforms becomes a bottleneck every team must deploy through.
 - **Buy against build.** A managed gateway saves operations work but sets limits (timeouts, payload sizes, price per million requests) that a self-hosted Envoy or Kong does not.
 
@@ -185,7 +187,7 @@ A shopping app gets **5,000 requests/s** at peak through a gateway to four servi
 
 ### Do services still need to check authentication if the gateway does?
 
-They should at least check that the request came from the gateway, for example with mutual TLS inside the network, because anything that bypasses the gateway would otherwise be trusted. Authorization (can this user see this order?) usually stays in the service, since only it knows who owns the data. See [Authentication and authorization](/modules/authentication-and-authorization).
+They should at least check that the request came from the gateway, for example with <Term id="mtls">mutual TLS</Term> inside the network, because anything that bypasses the gateway would otherwise be trusted. Authorization (can this user see this order?) usually stays in the service, since only it knows who owns the data. See [Authentication and authorization](/modules/authentication-and-authorization).
 
 ### API gateway or service mesh?
 

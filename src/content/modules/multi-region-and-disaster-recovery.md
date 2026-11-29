@@ -87,7 +87,7 @@ Multi-region design runs a system in more than one geographic region, so a disas
 
 ## What it is
 
-Here is the problem. Your service runs in one cloud region, spread across three [availability zones](/modules/scaling-on-aws). That survives a single data centre losing power. But whole-region incidents happen: a bad configuration push to a regional control plane, a networking failure, a storm. And some disasters are not about hardware at all: an engineer runs a migration that drops a table, and the replicas faithfully drop it too. If the only copy of your system and data lives in one region, or every copy shares one mistake, you are down until it is fixed.
+Here is the problem. Your service runs in one cloud region, spread across three [availability zones](/modules/scaling-on-aws). That survives a single data centre losing power. But whole-region incidents happen: a bad configuration push to a regional control plane (the management API that provisions and configures that region's infrastructure), a networking failure, a storm. And some disasters are not about hardware at all: an engineer runs a migration that drops a table, and the replicas faithfully drop it too. If the only copy of your system and data lives in one region, or every copy shares one mistake, you are down until it is fixed.
 
 **Disaster recovery (DR)** is deciding, ahead of time, how you will recover, and paying for it. Two targets drive every decision: <Src id="wiki-dr" />
 
@@ -140,7 +140,7 @@ The database is the obvious part. A failover also fails if the second region is 
 
 ### Backups still matter
 
-Replication copies mistakes. A dropped table or a bug that corrupts rows is replicated to every region within a second. Protection from that comes from **point-in-time backups** kept apart from production, and from testing restores. Google's SRE book makes the point bluntly: nobody really wants backups, they want restores, and an untested backup is a hope, not a plan. <Src id="google-sre" />
+Replication copies mistakes. A dropped table or a bug that corrupts rows is replicated to every region within a second. Protection from that comes from **point-in-time backups** (continuous snapshots you can restore to any moment, kept apart from production), and from testing restores. Google's SRE book makes the point bluntly: nobody really wants backups, they want restores, and an untested backup is a hope, not a plan. <Src id="google-sre" />
 
 ## Worked example
 
@@ -154,7 +154,7 @@ A ticketing service runs warm standby: primary in **us-east-1**, standby in **us
 
 **Step 4, promotion and fencing.** At 14:05 the engineer runs the failover runbook. It first fences the old primary (revoking its write credentials so it cannot accept writes if it comes back), then promotes the us-west-2 replica. Promotion takes about **1 minute**.
 
-**Step 5, scaling and traffic.** The standby fleet is at 20% size. Autoscaling to 100% takes about **6 minutes**, since new instances must boot and pass health checks. Meanwhile DNS is switched to us-west-2. The record has a **60 s TTL**, so most clients follow within a minute, though some resolvers and long-lived connections take longer. Load shedding protects the small fleet while it grows.
+**Step 5, scaling and traffic.** The standby fleet is at 20% size. Autoscaling to 100% takes about **6 minutes**, since new instances must boot and pass health checks. Meanwhile DNS is switched to us-west-2. The record has a **60 s TTL**, so most clients follow within a minute, though some resolvers and long-lived connections take longer. Load shedding (rejecting a share of requests outright so the ones you do accept stay fast) protects the small fleet while it grows.
 
 **Step 6, the total.** Detection 1.5 min + decision 3.5 min + promotion 1 min + scale-up 6 min + DNS about 1 min ≈ **13 minutes**, inside the 15-minute RTO, but with only 2 minutes of margin. The biggest single item is scale-up. Running the standby at 50% would cut it to a couple of minutes and cost more. That is the RTO-versus-cost dial in one number.
 
@@ -162,7 +162,7 @@ A ticketing service runs warm standby: primary in **us-east-1**, standby in **us
 
 ## In the real world
 
-- **AWS Route 53.** Health checks run from several AWS locations, and failover routing points a record at a secondary target when the primary's health check fails. A short TTL (for example 60 s) keeps the switch fast. AWS Global Accelerator and Route 53 Application Recovery Controller give anycast addresses and controlled, pre-checked failover.
+- **AWS Route 53.** Health checks run from several AWS locations, and failover routing points a record at a secondary target when the primary's health check fails. A short TTL (for example 60 s) keeps the switch fast. AWS Global Accelerator and Route 53 Application Recovery Controller give anycast addresses (one IP announced from many locations, so each user reaches the nearest) and controlled, pre-checked failover.
 - **Amazon Aurora Global Database.** One primary region and up to several read-only secondary regions, with storage-level replication that typically lags under a second, and a managed failover that promotes a secondary.
 - **DynamoDB global tables.** Multi-region, multi-writer tables replicated asynchronously, with last-writer-wins conflict resolution. AWS has also added a multi-region strong-consistency mode for tables that need an RPO of zero. <Src id="aws-ddb-global" />
 - **Google Spanner and CockroachDB.** Consensus across regions (Paxos in Spanner, Raft in CockroachDB) for consistent multi-region writes, with placement settings that keep a user's data near them to reduce latency.
@@ -193,7 +193,7 @@ A ticketing service runs warm standby: primary in **us-east-1**, standby in **us
 
 ### How do you test disaster recovery?
 
-Regularly and for real. Restore a backup into a fresh account and check the data, run game days that fail over a staging environment, and eventually do controlled production evacuations. Measure the achieved RPO and RTO each time and compare them to the targets.
+Regularly and for real. Restore a backup into a fresh account and check the data, run game days (planned exercises where you break something on purpose) that fail over a staging environment, and eventually do controlled production evacuations. Measure the achieved RPO and RTO each time and compare them to the targets.
 
 ### Should failover be automatic?
 
@@ -209,7 +209,7 @@ Some data must stay in a country or region, such as personal data under EU rules
 
 ### How do you fail over a stateful cache or queue?
 
-Usually you do not replicate caches; the new region starts cold and you shed load while it warms. Queues and logs (Kafka with MirrorMaker, for example) can be mirrored, but consumers must map their offsets to the new cluster and tolerate replays.
+Usually you do not replicate caches; the new region starts cold and you shed load while it warms. Queues and logs (Kafka with MirrorMaker, for example) can be mirrored, but consumers must map their offsets (each consumer's position in the log) to the new cluster and tolerate replays.
 
 ## Go deeper
 

@@ -140,7 +140,7 @@ The catch is **<Term id="metric-cardinality">cardinality</Term>**. Every unique 
 
 ### Logs
 
-**Logs** are timestamped records of events. **Structured logs**, JSON with fields such as `level`, `user_id`, `order_id` and `trace_id`, can be searched and filtered by field and joined to traces, unlike free-text lines you have to grep. Logs carry the detail metrics leave out, so per-user and per-request facts belong here. They are also the most expensive signal at volume: a service doing 10,000 requests/s with one 1 KB log line per request writes about 860 GB a day. <Src id="otel-obs" />
+**Logs** are timestamped records of events. **Structured logs**, JSON with fields such as `level`, `user_id`, `order_id` and `trace_id`, can be searched and filtered by field and joined to traces, unlike free-text lines you have to grep. Logs carry the detail metrics leave out, so per-user and per-request facts belong here. They are also the most expensive signal at volume: a service doing 10,000 requests/s with one 1 KB log line per request writes 10,000 × 86,400 × 1 KB ≈ 860 GB a day. <Src id="otel-obs" />
 
 ### Traces
 
@@ -150,7 +150,7 @@ The trace ID travels with the request in headers, which is **context propagation
 
 <TraceFlow />
 
-Tracing every request is expensive, so traces are **sampled**. **Head-based sampling** decides at the start of the request (keep 1%), which is cheap but drops 99% of the rare slow ones too. **<Term id="tail-based-sampling">Tail-based sampling</Term>** buffers spans until the trace finishes and then keeps every slow or failed trace plus a small share of normal ones. <Src id="otel-traces" />
+Tracing every request is expensive because every span is shipped to a collector and stored: at 1,000 requests/s with 5 spans each that is 5,000 spans a second, and at roughly 1 KB per span it is 5,000 × 86,400 × 1 KB ≈ 430 GB a day before any indexing. So traces are **sampled**. **Head-based sampling** decides at the start of the request (keep 1%), which is cheap but drops 99% of the rare slow ones too. **<Term id="tail-based-sampling">Tail-based sampling</Term>** buffers spans until the trace finishes and then keeps every slow or failed trace plus a small share of normal ones. <Src id="otel-traces" />
 
 ### Alerting on what users feel
 

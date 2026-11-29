@@ -70,10 +70,10 @@ quiz:
     explanation: Per-member copies cost group-size writes per message; a shared conversation log plus a lightweight notification scales far better.
   - prompt: A gateway holding 10,000 live connections crashes. What makes recovery possible without losing messages?
     options:
-      - The clients retry the connection and re-fetch anything after their last known sequence number
-      - The server has no state
-      - Messages are stored in the browser
-      - The crash never happens
+      - Clients retry and re-fetch anything after their last known sequence
+      - The gateway persists every open socket to disk before it dies
+      - Messages are buffered in the browser until the gateway returns
+      - The load balancer replays the lost frames to a new gateway
     correct: 0
     explanation: Durable messages live in the store, not the gateway; on reconnect the client re-subscribes and catches up from its last sequence, so only connections are lost.
 ---
@@ -124,7 +124,7 @@ Show the arithmetic; the numbers drive the design. See [Back-of-the-envelope num
 - **Connections.** 10 million concurrent WebSocket connections. A gateway process holding 50,000 connections with roughly 50 KB of per-connection state (buffers, TLS) uses about 2.5 GB, so the fleet needs around **200 gateway processes**, with headroom for failover.
 - **Storage.** A message row of about 500 bytes (ids, text, timestamps, indexes) × 2 billion a day ≈ **1 TB a day**. Keeping 30 days hot is **30 TB**; older history moves to object storage.
 - **Receipts.** If every message produced two receipt rows, that would add 4 billion writes a day. A monotonic watermark per user per conversation instead costs about one write per conversation-activity, orders of magnitude less (see the deep dives).
-- **Presence.** 10 million clients sending a heartbeat every 30 s is about **333,000 heartbeats a second**, so presence must be a write-cheap structure such as a TTL key in Redis, never a row in the message store.
+- **Presence.** 10 million clients sending a <Term id="heartbeat">heartbeat</Term> every 30 s is about **333,000 heartbeats a second**, so presence must be a write-cheap structure such as a TTL key in Redis, never a row in the message store.
 - **Fan-out.** A group of 5,000 that is active writes **one** message row and notifies 5,000 members, but those members read the shared log rather than receiving 5,000 copies.
 
 ## API
@@ -244,7 +244,7 @@ The reconnect path, which matters as much as the send path:
 
 ### 1. Ordering, idempotency, and gap detection
 
-*Why a sequence, not a timestamp.* Client clocks disagree, and even server clocks can step backwards. Ordering by `created_at` would let two members see different orders. Instead, the conversation's owner assigns `seq = previous + 1` inside a single write, so every member sees the same total order for that conversation.
+*Why a sequence, not a timestamp.* Client clocks disagree, and even server clocks can step backwards. Ordering by `created_at` would let two members see different orders. Instead, the conversation's owner assigns `seq = previous + 1` inside a single write. Because the owner is the only writer for that conversation, two sends arriving at the same instant are serialised one after another — neither can read the same previous value — so every member sees the same total order.
 
 *Idempotency.* A client that sends `send` and loses the connection may retry. The server deduplicates on `(conversation_id, client_msg_id)`, so a retry returns the original `message_id` and `seq` instead of creating a duplicate. This is an [idempotency key](/modules/handling-failure) at the message level.
 
@@ -275,7 +275,7 @@ The reconnect path, which matters as much as the send path:
 - **Message write throughput.** At 70,000 writes a second at peak, partition by conversation so each partition is a local write. Add shards by hashing the conversation id; a single conversation stays on one shard.
 - **Receipt fan-out.** Receipts from a large group to every member are cheap as watermarks but can still be frequent. Batch watermark updates and send them on a short interval rather than per keystroke of reading.
 - **History reads.** Backwards pagination by `seq` is a range scan, which is fast; the risk is clients requesting huge ranges. Cap the page size at 50 or 100 and use `before_seq` cursors.
-- **Availability.** Gateways and chat service are horizontally scaled across zones. The store is replicated, and a conversation stays writable as long as its owner and a quorum of replicas are up.
+- **Availability.** Gateways and chat service are horizontally scaled across zones. The store is replicated, and a conversation stays writable as long as its owner and a <Term id="quorum">quorum</Term> of replicas are up.
 
 ## Trade-offs
 
@@ -317,7 +317,7 @@ Ship each message to a search index, keyed by conversation and with per-member a
 
 ### How do you handle editing and deleting a message?
 
-Store an edit as a new version of the message with the same `message_id`, or emit an edit event that clients apply to the original. A delete tombstones the message: sequencer and ids stay stable, the body is cleared, and clients remove it. Keeping the id stable preserves ordering and receipts.
+Store an edit as a new version of the message with the same `message_id`, or emit an edit event that clients apply to the original. A delete <Term id="tombstone">tombstones</Term> the message: sequencer and ids stay stable, the body is cleared, and clients remove it. Keeping the id stable preserves ordering and receipts.
 
 ### Can one conversation be too large for a single partition?
 

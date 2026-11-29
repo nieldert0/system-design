@@ -30,10 +30,10 @@ sources:
 quiz:
   - prompt: Why is a notification system usually built around queues rather than direct calls to providers?
     options:
-      - Queues make messages arrive faster
-      - Providers are slow and rate-limited, so work must be buffered, retried, and moved off the request path
-      - Queues encrypt messages
-      - Providers require a database
+      - Queues make each message arrive faster
+      - Providers are slow and rate-limited, so work is buffered and retried
+      - Queues encrypt each message in transit
+      - Providers require a queue to accept traffic
     correct: 1
     explanation: A provider call can take hundreds of milliseconds and fail; a queue lets the producer return at once and gives each channel an independent, retryable pipeline.
   - prompt: A user has push enabled but has muted the "marketing" category and set quiet hours at night. Which component decides not to send?
@@ -62,18 +62,18 @@ quiz:
     explanation: A network timeout makes a producer retry; deduplicating on a key the producer chooses means the recipient still sees one message.
   - prompt: A marketing campaign must reach 10 million users at once. Why not write 10 million notification rows before sending?
     options:
-      - It is cheaper to store nothing
-      - The write burst and fan-out would spike the database and queue, so senders enqueue a batch and workers page through recipients instead
-      - Rows cannot have 10 million values
-      - Providers reject batches
+      - It is cheaper to store nothing at all
+      - The write burst would spike the database and queue, so workers page through recipients
+      - Rows cannot hold ten million values each
+      - Providers reject pre-written batches outright
     correct: 1
     explanation: A broadcast is a stream over a segment, not a materialised row per user; paging keeps the write rate and queue depth bounded.
   - prompt: Why send to a dead-letter queue after repeated retries fail?
     options:
-      - To retry forever
-      - To stop one poison message from blocking a partition while keeping it for inspection and later replay
-      - To delete the message
-      - To make the provider faster
+      - To retry the same message until it succeeds
+      - To set a poison message aside so its partition keeps flowing
+      - To delete the message and free its partition
+      - To route the message to a faster provider
     correct: 1
     explanation: Retries handle transient errors; after a bounded number the message moves aside so healthy traffic keeps flowing and the failure can be examined.
 ---
@@ -107,7 +107,7 @@ Functional requirements:
 Non-functional requirements:
 
 - **High throughput.** A service can burst: a marketing campaign is millions of messages in minutes.
-- **Reliable delivery of important messages.** "Your payment failed" must not be silently dropped; at-least-once delivery with deduplication is the right target.
+- **Reliable delivery of important messages.** "Your payment failed" must not be silently dropped; <Term id="at-least-once-delivery">at-least-once delivery</Term> with deduplication is the right target.
 - **Low latency for transactional messages.** "Your driver is 2 minutes away" should arrive in under a few seconds.
 - **Providers are external and rate-limited.** The design must respect their limits and survive their outages.
 - **Preferences are honoured always**, because a notification sent against a user's wishes is worse than none.
@@ -236,7 +236,7 @@ The send path:
 2. The notification id goes onto a routing queue.
 3. The **preference service** loads the user's settings, drops channels they disabled or that fall in quiet hours (unless the message is marked urgent), applies frequency caps, and writes one `deliveries` row per surviving channel.
 4. Each delivery goes onto its channel's queue: `push-queue`, `email-queue`, `sms-queue`.
-5. A per-channel **worker** renders the template, calls the provider (APNs, FCM, SES, Twilio), and records the result.
+5. A per-channel **worker** renders the template, calls the provider (APNs for iOS, FCM for Android, SES for email, Twilio for SMS), and records the result.
 6. The provider's delivery receipt arrives later at a callback endpoint and updates `deliveries.status`.
 
 The broadcast path differs only at the front: a campaign enqueues a batch job that pages through the segment in chunks and produces one notification job per user, so the write rate and queue depth stay bounded.
@@ -273,13 +273,13 @@ Provider calls fail in three flavours: a transient error (a 503, a timeout), a p
 
 ### 2. Broadcast fan-out without a thundering herd
 
-A campaign to 10 million users is the hardest load pattern, because it arrives at once and targets a segment that spans many database rows.
+A campaign to 10 million users is the hardest load pattern, because it arrives at once and targets a segment that spans many database rows. Millions of sends landing in the same instant is a <Term id="thundering-herd">thundering herd</Term>: many workers waking together and stampeding the same database and the same provider, so the fixes below all work by spreading the load out in time.
 
 *Page the segment.* The campaign job reads recipients in pages of, say, 10,000 using a cursor, and for each page produces per-user notification jobs. The database sees a steady read rate, and the queue grows in controlled steps rather than one cliff.
 
 *Throttle to provider quota.* Each channel queue has a consumer rate limit matching the provider's limit. If the queue grows faster than workers can drain it, that is expected during a campaign; the backlog is bounded by the campaign size and drains over minutes.
 
-*Shard the queues.* Partition channel queues by user id so a hot partition, such as a very large segment, spreads across workers. Each partition is an independent consumer group, so one slow consumer does not stall the rest.
+*Shard the queues.* Partition channel queues by user id so a hot partition, such as a very large segment, spreads across workers. Each partition is read by its own <Term id="consumer-group">consumer group</Term>, so one slow consumer does not stall the rest.
 
 *Protect transactional traffic.* Marketing and transactional share providers but not queues. Give transactional messages a separate high-priority queue and a reserved share of provider quota, so a campaign can never delay "your ride is here".
 
@@ -299,7 +299,7 @@ A campaign to 10 million users is the hardest load pattern, because it arrives a
 
 - **Provider rate limits.** The hard ceiling is not your servers but the provider's quota. Run one token bucket per provider, keep a reserved slice for transactional traffic, and consider a second vendor for the channel that matters most so a quota exhaustion or outage can fail over.
 - **Queue backlog during a campaign.** Backlog is expected; the risk is letting it grow unbounded and delaying later messages. Bound each queue, shed or defer low-priority messages when it is full, and never let marketing crowd out transactional.
-- **Database write throughput.** 1 billion notification rows and about 1.3 billion delivery rows a day is roughly 25,000 inserts a second at peak. Partition both tables by time, write through a queue so ingest is not blocked on the database, and move old partitions to object storage.
+- **Database write throughput.** 1 billion notification rows plus about 1.3 billion delivery rows a day is roughly 26,600 inserts a second on average (2.3 billion ÷ 86,400), and several times that at peak. Partition both tables by time, write through a queue so ingest is not blocked on the database, and move old partitions to object storage.
 - **Status updates.** Every provider receipt is an update to a `deliveries` row, which is a random write. Batch updates in a short window and keep only recent status hot; older status is for analytics, not for the user.
 - **Device token churn.** Tokens expire and change. On every permanent push error, delete the token; periodically re-validate. A stale token set wastes quota and produces silent failures.
 - **Availability.** Because every stage is a queue, each can fail and recover independently. The ingest path should stay up to accept work even when providers are down; the backlog drains when they return.

@@ -68,11 +68,11 @@ quiz:
   - prompt: In the worked example, the 2 km by 2 km box around the user is covered with precision-6 cells (about 1.22 km by 0.61 km). Why are up to 3 columns and 5 rows needed?
     options:
       - Because 2 / 1.22 is about 1.6 and 2 / 0.61 is about 3.3, and a box that does not line up with the grid can touch one extra cell in each direction
-      - Because geohash always uses 15 cells
-      - Because the user is at the equator
-      - Because precision 6 has 15 bits
+      - Because the 2 km radius needs 4 km² of cells and each cell is 0.74 km², so 4 cells suffice
+      - Because Singapore is near the equator, where precision-6 cells are 1.22 km wide and 0.61 km tall
+      - Because precision 6 has 30 bits and each bit needs its own cell
     correct: 0
-    explanation: A span of 1.6 cells can touch 3 columns, and a span of 3.3 cells can touch 5 rows.
+    explanation: A span of 1.6 cells can touch 3 columns, and a span of 3.3 cells can touch 5 rows; the equator fact sets the cell size but does not explain the 3 by 5 count.
   - prompt: In the worked example, the 15 cells hold about 1,390 restaurants but only about 393 are within 1 km. What should the service do?
     options:
       - Return all 1,390; they are close enough
@@ -186,10 +186,10 @@ A food app in Singapore, close to the equator so the precision table applies alm
 
 ## In the real world
 
-- **Redis GEO.** `GEOADD key lng lat member` stores each member in a sorted set with a 52-bit geohash as its score, and `GEOSEARCH key FROMLONLAT lng lat BYRADIUS 1 km ASC COUNT 20` scans the covering cells and filters by distance. Note the argument order is longitude first, and latitudes are limited to about ±85.05° because of the Web Mercator projection it shares. Because it is just a sorted set, you can also use `ZREM` and the usual sorted-set commands. <Src id="redis-geo" /> See [where to cache](/modules/where-to-cache) for running it next to a primary database.
+- **Redis GEO.** `GEOADD key lng lat member` stores each member in a sorted set with a 52-bit geohash as its score, and `GEOSEARCH key FROMLONLAT lng lat BYRADIUS 1 km ASC COUNT 20` scans the covering cells and filters by distance. Note the argument order is longitude first, and latitudes are limited to about ±85.05° because of the Web Mercator projection it shares, which flattens the globe onto a rectangle by stretching the map and so has no way to place the poles. Because it is just a sorted set, you can also use `ZREM` and the usual sorted-set commands. <Src id="redis-geo" /> See [where to cache](/modules/where-to-cache) for running it next to a primary database.
 - **PostGIS.** A GiST index on a `geometry` or `geography` column, queried with `ST_DWithin(geom, point, 1000)` on a geography column (distance in metres), or ordered with the `<->` distance operator for "nearest N". <Src id="postgis" />
 - **Uber H3 and Google S2.** Uber built H3 for pricing and dispatch on hexagon grids; S2 underlies Google Maps and is used by MongoDB's `2dsphere` index and by Foursquare and others for region covering. <Src id="s2" /> <Src id="h3" />
-- **Elasticsearch and MongoDB.** Elasticsearch `geo_point` fields are indexed with BKD trees (a disk-friendly k-d tree) and offer `geo_distance` queries and geohash grid aggregations. MongoDB offers `2dsphere` indexes and the `$near` and `$geoWithin` operators.
+- **Elasticsearch and MongoDB.** Elasticsearch `geo_point` fields are indexed with BKD trees, a k-d tree (a tree that splits space alternately by each dimension, so a range search descends only into the blocks it needs) arranged on disk for cheap reads, and offer `geo_distance` queries and geohash grid aggregations. MongoDB offers `2dsphere` indexes and the `$near` and `$geoWithin` operators.
 
 ## Trade-offs
 

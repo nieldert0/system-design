@@ -23,10 +23,10 @@ sources:
 quiz:
   - prompt: REST is focused on exposing what?
     options:
-      - Behaviours
+      - Actions, such as signup and transfer
       - Data, as resources identified by URIs
-      - Database tables directly
-      - Binary streams only
+      - Database rows, exactly as stored
+      - Binary streams, with no named fields
     correct: 1
     explanation: RPC exposes behaviours (verbs like signup or transfer); REST exposes resources (nouns like /persons/1234).
   - prompt: Why is gRPC popular for internal service-to-service calls?
@@ -176,7 +176,7 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 |---|---|---|---|
 | Best for | Public APIs, simple CRUD | Internal service calls | Many clients, nested data |
 | Payload | JSON, human-readable | Binary protobuf, compact | JSON, exact shape |
-| Contract | OpenAPI, optional | `.proto`, required and generated | Typed schema, required |
+| Contract | OpenAPI (a machine-readable endpoint spec), optional | `.proto`, required and generated | Typed schema, required |
 | HTTP caching | Easy, by URL | Hard | Hard (one POST endpoint) |
 | Browser support | Native | Needs gRPC-Web or a gateway | Native |
 | Main risk | Chatty clients, over-fetching | Tight coupling, hard to debug by eye | Expensive queries, N+1 |
@@ -207,7 +207,7 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 
 ### How do you implement idempotency keys on the server?
 
-Store a row keyed by client and idempotency key, with a status and the final response. On a request, insert the row first under a unique constraint. If the insert fails because the key exists and is finished, return the stored response; if it exists and is still in progress, return 409 so the client waits and retries. Record the response in the same database transaction as the side effect where possible, so a crash cannot leave a charge with no record, and expire keys after a day or so.
+Store a row keyed by client and idempotency key, with a status and the final response. On a request, insert the row first under a unique constraint. If the insert fails because the key exists and is finished, return the stored response; if it exists and is still in progress, return 409 so the client waits and retries. Record the response in the same database transaction as the side effect where possible, so a crash cannot leave a charge with no record, and expire keys after a day or so. Also store a fingerprint of the request body and reject a repeat of the same key with a different body (422), so a client bug that reuses a key cannot silently receive another request's response.
 
 ### PUT or PATCH?
 

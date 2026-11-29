@@ -132,7 +132,7 @@ It matters most once you have [split a system into services](/modules/monolith-v
 
 There are two places the lookup can happen. <Src id="wiki-sd" />
 
-- **Client-side discovery.** The calling service queries the registry, caches the list, and does its own load balancing, for example round-robin or least-requests. There is no extra hop and the client can be smart (retry on another instance, prefer the same zone), but every service needs a discovery library, in every language you use.
+- **Client-side discovery.** The calling service queries the registry, caches the list, and does its own load balancing, for example round-robin (take each instance in turn) or least-requests (send to the instance with the fewest requests in flight). There is no extra hop and the client can be smart (retry on another instance, prefer the same zone), but every service needs a discovery library, in every language you use.
 - **Server-side discovery.** The caller sends every request to a fixed router or [load balancer](/modules/load-balancers), which looks up the registry and forwards it. Clients stay simple and language-neutral; the router is one more hop and one more thing to run and scale.
 
 A **<Term id="service-mesh">service mesh</Term>** is a way to get client-side behaviour without the library: a <Term id="sidecar">sidecar</Term> proxy runs next to each service instance, the service calls `localhost`, and the proxy handles discovery, load balancing, retries and <Term id="mtls">mutual TLS</Term>. A central control plane pushes the instance lists to every sidecar. <Src id="wiki-mesh" />
@@ -204,7 +204,7 @@ Separate *alive* from *ready*. An instance registers or passes its readiness che
 
 ### Client-side or server-side discovery?
 
-Client-side when you control the clients, use few languages and want no extra hop or smarter routing (zone-aware, retries). Server-side or DNS when clients are varied or external. A service mesh is the middle ground most large Kubernetes users land on: client-side behaviour, implemented once in a proxy.
+Client-side when you control the clients, use few languages and want no extra hop or smarter routing (prefer instances in the caller's own availability zone to avoid cross-zone latency, and retry on another instance). Server-side or DNS when clients are varied or external. A service mesh is the middle ground most large Kubernetes users land on: client-side behaviour, implemented once in a proxy.
 
 ### How does discovery work across regions?
 

@@ -126,10 +126,10 @@ Out of scope: live streaming, recommendations, comments, and payments.
 Show the arithmetic; it decides where the cost lives. See [Back-of-the-envelope numbers](/modules/back-of-the-envelope).
 
 - **Uploads.** 100,000 hours of video a day ÷ 86,400 s ≈ **1.16 hours uploaded a second**. At an average source size of 1 GB per hour, that is about **1.2 GB/s of ingest**, or roughly 10 Gbps.
-- **Storage growth.** Encoding a source into six renditions produces about **3 GB per hour of output** (1080p at 5 Mbps is 2.25 GB, 720p at 2.5 Mbps is 1.1 GB, and the smaller rungs add a few hundred MB). 100,000 h/day × 3 GB ≈ **300 TB a day**, about **110 PB a year**. That number is the reason storage classes exist below.
+- **Storage growth.** Encoding a source into six renditions produces about **4.3 GB per hour of output** (1080p at 5 Mbps is 2.25 GB, 720p at 2.5 Mbps is 1.13 GB, and the four smaller rungs from 240p to 480p add about 0.9 GB). 100,000 h/day × 4.3 GB ≈ **430 TB a day**, about **157 PB a year**. That number is the reason storage classes exist below.
 - **Watching.** 100 million daily viewers each watch about an hour: **100 million hours watched a day**, which is 100M × 3,600 ÷ 86,400 ≈ **4.2 million concurrent streams** on average and roughly **8 million at peak**.
-- **Egress.** 8 million streams × 5 Mbps ≈ **40 Tbps**. No origin serves that; a CDN with a few thousand edge locations does. The origin should see well under 1% of it.
-- **Transcoding compute.** Take a 1080p source encoded on a modern server at about **1× real time** with x264 at its medium preset, using 8 cores. Six renditions cost roughly **8 core-hours per hour of source**: 100,000 h/day × 8 = 800,000 core-hours a day, which is about **33,000 cores busy around the clock**. Chunk-parallel encoding and preemptible machines are what make that affordable; a burst of uploads after a creator event is absorbed by spot capacity.
+- **Egress.** 8 million streams × 5 Mbps ≈ **40 Tbps**. No origin serves that; a CDN with a few thousand edge locations does. A 95% edge hit ratio already sends only 5% of that to the origin, and an origin shield collapses thousands of edge misses into one fetch each, so the origin should see well under 1% of it.
+- **Transcoding compute.** Take a 1080p source that encodes at a few times real time on one core with x264 at its medium preset, so roughly 4.5 core-hours per hour of source; each smaller rung is downscaled, so it costs a fraction of that, and the six rungs together come to about **8 core-hours per hour of source**, more than half of it the 1080p pass. 100,000 h/day × 8 = 800,000 core-hours a day, which is about **33,000 cores busy around the clock**. Chunk-parallel encoding and preemptible machines are what make that affordable; a burst of uploads after a creator event is absorbed by spot capacity.
 - **Metadata.** 100,000 videos a day of a few KB each is under a gigabyte a day. Trivial next to the video bytes, and it is the only part that belongs in a relational database.
 
 ## API
@@ -224,7 +224,7 @@ Object storage holds, per video, `source/master.mp4`, and per rendition a playli
 1. **Ingest API** — issues multipart presigned URLs, records the upload session, and on completion writes the `videos` row and enqueues a job. Stateless; the bytes never touch it.
 2. **Transcode queue** — a durable queue (see [queues and back-pressure](/modules/queues-and-back-pressure)) holding one job per video to split, and one per chunk-rendition pair.
 3. **Worker pool** — preemptible machines that run ffmpeg (or an SVT-AV1/x265 equivalent), one chunk at a time, and write results back to object storage.
-4. **Packager** — stitches the encoded chunks into playlists, generates thumbnails and a trick-play sprite, and flips the video to `ready`.
+4. **Packager** — stitches the encoded chunks into playlists, generates thumbnails and a trick-play sprite (a grid of still frames the player shows under the scrub bar), and flips the video to `ready`.
 5. **Origin** — object storage behind a small caching layer that serves manifests and segments to the CDN.
 6. **CDN** — thousands of edge nodes that hold popular segments near viewers and validate playback tokens.
 
@@ -254,7 +254,7 @@ Chunk size trades parallelism against overhead. Ten-second chunks on a 10-minute
 
 Two properties fall out of the DAG. **Retries are per chunk**, so a preemptible instance disappearing costs one 10-second task, not the whole video. And **priority is expressible**: a premium creator's job gets a higher queue weight and its chunks are scheduled first, so a popular upload is playable in minutes while a background backlog drains behind it. Chunk tasks are idempotent because their output keys are deterministic (`vid/1080p/chunk_0007.ts`), so a duplicated message just overwrites the same object with the same bytes.
 
-Bitrate ladders are chosen per title rather than fixed. Netflix's per-title encoding tries a few encodes at different quality targets, measures them with a perceptual metric such as VMAF, and keeps only the points that form the **convex hull** of quality against bitrate. <Src id="netflix-pertitle" /> An animated film with flat colours compresses far better than a concert with strobe lighting, so the same title gets a different ladder, and the platform saves bits on the easy content without hurting the hard content.
+Bitrate ladders are chosen per title rather than fixed. Netflix's per-title encoding tries a few encodes at different quality targets, measures them with VMAF (a perceptual quality score that compares each encode frame by frame against the original, aiming to match what viewers actually notice), and keeps only the points on the **convex hull** of quality against bitrate: a rung is worth adding only if no cheaper rung already reaches that quality, so the useless middles are dropped. <Src id="netflix-pertitle" /> An animated film with flat colours compresses far better than a concert with strobe lighting, so the same title gets a different ladder, and the platform saves bits on the easy content without hurting the hard content.
 
 ### 2. Adaptive bitrate and the manifest
 
@@ -262,7 +262,7 @@ HLS and DASH solve the same problem with the same shape: a **manifest** that lis
 
 Segment duration is a trade-off the service makes once. Shorter segments (2 seconds) switch bitrate faster and cut startup time, but multiply the number of requests and the manifest size, and each request is a round trip that the player cannot overlap as easily. Longer segments (6 seconds) are more efficient and more resilient to request overhead but react slowly to a bandwidth drop. VOD commonly uses **4 to 6 seconds**; low-latency live uses 1 to 2 with chunked transfer.
 
-The player's buffer is the control loop. It downloads the next segment estimated to arrive before the buffer drains: with 30 seconds buffered and 5 Mbps measured, it can afford a 1080p segment; if throughput drops to 1.5 Mbps it steps down to 480p for the next segment and only steps back up after a few good segments, to avoid oscillation. Because the switch happens at a segment boundary, each segment must be independently decodable — the same keyframe rule as the transcoder — and every rendition's segment *n* must start at the same media timestamp in the source. That alignment is called the **segment boundary alignment**, and it is the packaging contract that makes switching invisible.
+The player's buffer is the control loop. It downloads the next segment estimated to arrive before the buffer drains: with 30 seconds buffered and 5 Mbps measured, it can afford a 1080p segment; if throughput drops to 1.5 Mbps it steps down to 480p for the next segment and only steps back up after a few good segments, to avoid oscillation. Because the switch happens at a segment boundary, each segment must be independently decodable — the same keyframe rule as the transcoder — and every rendition's segment *n* must start at the same media timestamp in the source. Holding those two properties together is the packaging contract, and it is what makes a rendition switch invisible: the player swaps the URL for the next segment and the picture continues from the same frame.
 
 ### 3. Delivery: caches, tiers, and the long tail
 
@@ -279,7 +279,7 @@ Range requests matter for the tail and for seeking. A player seeking to 40 minut
 - **Egress.** 40 Tbps at peak cannot come from one place. Solve it with many CDN edges, controls on concurrency, and cache-friendly immutable segments. The origin's capacity is sized to the *miss* rate, not the view rate, which is the single most important number in the design.
 - **A viral new upload.** A video that goes viral minutes after publishing has no warm cache: every edge misses the same fresh segments at once. An origin shield turns thousands of simultaneous misses into a handful of fetches, and the transcode pipeline should prioritise the popular creator so the video exists sooner.
 - **Transcoding bursts.** Uploads arrive unevenly, and a creator event can triple them for an hour. Queue the jobs, scale workers on queue depth, and keep a small on-demand pool to protect publish latency when spot capacity dries up. Long-tail videos can wait; the priority queue is what keeps the promise.
-- **Storage cost.** 110 PB a year is the biggest bill. Erasure coding and deduplication of identical sources help at the margins; lifecycle tiering and deleting refused uploads help more. Also consider storing only the renditions actually watched: a rarely viewed 4K rung is a lot of bytes for a handful of views.
+- **Storage cost.** 157 PB a year is the biggest bill. Erasure coding and deduplication of identical sources help at the margins; lifecycle tiering and deleting refused uploads help more. Also consider storing only the renditions actually watched: a rarely viewed 4K rung is a lot of bytes for a handful of views.
 - **Manifest requests.** Every playback starts with a manifest fetch and a segment or two; at 8 million concurrent streams during a peak premiere, manifest traffic alone is millions of requests a second. Cache the manifest at the edge with a short TTL and keep it small: bundling a video's renditions in one manifest avoids a dozen sub-requests.
 - **Metadata hot spots.** A celebrity's video page and its view counter get heavy writes. Aggregate view counts in a stream and write them periodically; never update one row per view.
 
@@ -317,7 +317,7 @@ Range requests matter for the tail and for seeking. A player seeking to 40 minut
 
 ### How do you support live streaming?
 
-Live swaps the pipeline for a short pipeline. The encoder pushes RTMP or SRT to an ingest point, which segments in real time (1 to 2 second chunks), writes a rolling playlist, and publishes it; the DVR window is the last N minutes of segments. Latency comes from segment length plus player buffer, so a 6-second segment with three buffered segments is 18 seconds behind. For lower latency, use chunked transfer and partial segments, or WebRTC for sub-second interactive use, at much higher cost per viewer.
+Live swaps the pipeline for a short pipeline. The encoder pushes RTMP or SRT (the two common push protocols from encoder software to an ingest server) to an ingest point, which segments in real time (1 to 2 second chunks), writes a rolling playlist, and publishes it; the DVR window is the last N minutes of segments. Latency comes from segment length plus player buffer, so a 6-second segment with three buffered segments is 18 seconds behind. For lower latency, use chunked transfer and partial segments, or WebRTC for sub-second interactive use, at much higher cost per viewer.
 
 ### How does seeking work in the middle of a stream?
 
@@ -329,7 +329,7 @@ Encrypt each rendition with a content key (typically AES-128 for HLS or CENC for
 
 ### What happens if a transcoding worker dies mid-chunk?
 
-The message stays unacknowledged and is redelivered after its visibility timeout, and the chunk task is idempotent because the output key is fixed, so the retry overwrites a partial object. A chunk task that fails repeatedly (corrupt source range, unsupported codec) goes to a dead-letter queue and marks the rendition `failed`, and the video still publishes with the renditions that succeeded.
+The message stays unacknowledged and is redelivered after its visibility timeout — the window the queue waits before assuming the worker died and handing the message to another — and the chunk task is idempotent because the output key is fixed, so the retry overwrites a partial object. A chunk task that fails repeatedly (corrupt source range, unsupported codec) goes to a dead-letter queue and marks the rendition `failed`, and the video still publishes with the renditions that succeeded.
 
 ### How would you cut the cost in half?
 

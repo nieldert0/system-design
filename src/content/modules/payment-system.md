@@ -66,7 +66,7 @@ quiz:
       - Integers are required by the card networks
     correct: 1
     explanation: A cent must be exact; binary floats cannot represent 0.1 exactly, and a million additions drift.
-  - prompt: The psp clearing account is shared by every merchant, so writes queue behind each other. Which fix keeps the ledger correct?
+  - prompt: The processor clearing account is shared by every merchant, so writes queue behind each other. Which fix keeps the ledger correct?
     options:
       - Drop the ledger entries for the clearing account
       - Shard the clearing account by merchant prefix and reconcile the per-shard totals
@@ -94,7 +94,7 @@ A payment system moves money between accounts and never loses or duplicates a ce
 
 ## What it is
 
-The problem: when a customer clicks Pay, several systems fail in ways that are invisible from the outside. The network can drop the response after the card was charged, the processor can time out after taking the money, or the request can be retried by a mobile client that never saw the result. Add refunds, payouts to merchants, fees, chargebacks, and a regulator who wants an auditable trail, and "insert a row with the amount" stops being a design.
+The problem: when a customer clicks Pay, several systems fail in ways that are invisible from the outside. The network can drop the response after the card was charged, the processor can time out after taking the money, or the request can be retried by a mobile client that never saw the result. Add refunds, payouts to merchants, fees, chargebacks (a cardholder dispute that the network pulls back out of our settlement), and a regulator who wants an auditable trail, and "insert a row with the amount" stops being a design.
 
 A payment system is therefore two things at once: an **orchestrator** that talks to external processors and settles outcomes, and a **ledger** that records every movement of money as balanced, immutable, double-entry bookings. [Handling failure](/modules/handling-failure) covers the retries and idempotency primitives; [Distributed transactions](/modules/distributed-transactions) covers sagas and the outbox. This case study assembles both into a system that can survive a timeout and an audit.
 
@@ -104,7 +104,7 @@ A payment system is therefore two things at once: an **orchestrator** that talks
 
 Functional requirements:
 
-- A merchant charges a customer's card (authorise, and capture immediately or later).
+- A merchant charges a customer's card: an **authorisation** holds the amount on the card without moving money, and a **capture** moves it, either at the same moment or later.
 - A merchant refunds a payment, fully or partly.
 - The platform records fees and pays merchants out to their bank account on a schedule.
 - Every payment, refund, fee, and payout is queryable by merchant and by customer.
@@ -118,7 +118,7 @@ Non-functional requirements:
 - **Durability and auditability**: entries are append-only, retained for years, and every state change is attributable.
 - **Regional compliance**: card data never touches our servers (tokenised by the processor), and ledger data may have to stay in a region.
 
-Out of scope: card issuing, lending, multi-currency FX conversion, and fraud scoring beyond a pass-through risk call.
+Out of scope: card issuing, lending, multi-currency FX (foreign exchange) conversion, and fraud scoring beyond a pass-through risk call.
 
 ## Capacity estimates
 
@@ -233,6 +233,7 @@ CREATE TABLE ledger_entries (
   PRIMARY KEY (created_at, id)
 );
 CREATE INDEX ledger_account ON ledger_entries (account_id, created_at);
+CREATE UNIQUE INDEX ledger_dedupe ON ledger_entries (ref, kind, txn_id);  -- replay is a no-op
 ```
 
 An outbox table holds events written in the same transaction as a state change, so publishing to the merchant's webhook is reliable even if the process dies after commit. <Src id="stripe-ledger" />
@@ -245,7 +246,7 @@ An outbox table holds events written in the same transaction as a state change, 
 2. **Idempotency store** — a small key-value table with a unique constraint on the client's key; it is the gate that stops duplicate money movement.
 3. **Ledger** — an append-only, partition-by-time table, plus account snapshots for fast balances.
 4. **Outbox and event publisher** — turns committed state changes into webhooks and reconciliation inputs.
-5. **Processor adapters** — one per card acquirer or local payment method, each with its own retry, timeout, and idempotency semantics.
+5. **Processor adapters** — one per card acquirer (the bank on our side that submits charges into the card networks) or local payment method, each with its own retry, timeout, and idempotency semantics.
 6. **Reconciliation** — a daily job that ingests the processor's settlement file and matches it against the ledger.
 7. **Payouts** — a scheduled saga that moves a merchant's payable balance to its bank account.
 
@@ -303,7 +304,7 @@ Once a day, each processor sends a settlement file: every transaction it process
 2. **Report against ledger**: for each of our entries, did the money actually appear in the report?
 3. **Bank against settlement**: did the net amount reach our bank account?
 
-Each mismatch becomes a typed exception. A charge we recorded but the report never mentions is investigated (was the authorisation voided?). A fee on the report we did not book becomes an adjustment entry. A chargeback arrives as a debit we never initiated, and posts as a reversal against the merchant's payable plus a dispute entry. Everything unmatched has an owner and an age, and the aggregate difference is the number that must go to zero.
+Each mismatch becomes a typed exception. A charge we recorded but the report never mentions is investigated (was the authorisation cancelled before it was ever captured?). A fee on the report we did not book becomes an adjustment entry. A chargeback arrives as a debit we never initiated, and posts as a reversal against the merchant's payable plus a dispute entry. Everything unmatched has an owner and an age, and the aggregate difference is the number that must go to zero.
 
 Reconciliation also fixes the timeouts. A payment left `pending` because of an unknown outcome is resolved from the settlement file rather than guessed, which is far safer than a background job that assumes success.
 

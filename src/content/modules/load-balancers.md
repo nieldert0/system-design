@@ -35,42 +35,42 @@ quiz:
     explanation: Layer 7 reads the HTTP request, so it can route by path, header or cookie.
   - prompt: Why should servers behind a load balancer be stateless?
     options:
-      - Stateless servers are cheaper per CPU
-      - So any server can handle any request; sessions live in a shared store like Redis
-      - Load balancers cannot route stateful traffic
-      - To save disk
+      - It makes each server cheaper to run per CPU core
+      - So any server can answer any request, with sessions kept in a shared store like Redis
+      - Because load balancers are unable to route stateful traffic at all
+      - It saves disk space on every server in the pool
     correct: 1
     explanation: If session data lives on one server, losing or adding servers logs users out.
   - prompt: A single load balancer is a single point of failure. What is the common fix?
     options:
-      - Remove it
+      - Remove it and let clients connect to the servers directly
       - Run a pair or more in active-passive or active-active mode, sharing a floating or anycast IP
-      - Use bigger hardware
-      - Put it behind DNS with a 1-day TTL
+      - Use bigger, faster hardware so one balancer carries the whole load
+      - Put it behind DNS with a 1-day TTL so clients can find it
     correct: 1
     explanation: Redundant load balancers remove the single point of failure, at some extra complexity.
   - prompt: In the worked example, 4 servers each handle 1,000 requests/s and traffic is 3,000 requests/s. One server dies, and health checks run every 5 s with 3 failures needed. Roughly how many requests fail before it is removed?
     options:
-      - None, the load balancer notices instantly
+      - None, because the load balancer notices a dead server instantly
       - About 11,000, the dead server's quarter of traffic for about 15 s
-      - All 45,000 requests in those 15 s
-      - About 750
+      - All 45,000 requests that arrive during those 15 s
+      - About 750, one round of traffic before the next check
     correct: 1
     explanation: The dead server gets 750 requests/s until it is marked down after 3 × 5 s = 15 s, so about 11,000 requests fail unless retries or passive checks catch them sooner.
   - prompt: Requests take anywhere from 5 ms to 2 s depending on the endpoint. Why does least-request (fewest requests in flight) beat round robin here?
     options:
-      - It is cheaper to compute
+      - It costs less CPU to compute than round robin does
       - Round robin keeps handing new requests to a server stuck on slow ones, while least-request steers them to servers with fewer requests in flight
-      - Round robin does not support health checks
-      - Least-request encrypts traffic
+      - Round robin cannot run health checks against slow servers
+      - Least-request encrypts each connection, so slow requests cannot be replayed
     correct: 1
     explanation: Round robin balances request counts, not work. When request cost varies, counting in-flight requests tracks real load much better.
   - prompt: You enable sticky sessions and one server holds 40% of active users after a deploy. What went wrong?
     options:
-      - Nothing, stickiness always balances evenly
-      - Stickiness pins users to the servers that were up when they arrived, so servers that restart or join late stay underloaded while old ones stay hot
-      - The load balancer switched to layer 4
-      - DNS cached the old IPs
+      - Nothing, sticky sessions always balance users evenly across every server
+      - Servers that restart or join late attract few users, so old servers stay hot and new ones sit idle
+      - The load balancer silently switched itself from layer 7 down to layer 4
+      - DNS resolvers cached the old server IPs and bypassed the balancer
     correct: 1
     explanation: Sticky sessions trade balance for affinity. Moving session state to a shared store removes the need for them.
 ---
@@ -94,6 +94,8 @@ Load balancers are what make <Term id="horizontal-scaling">horizontal scaling</T
 ## How it works
 
 <LoadBalancerFlow />
+
+The walkthrough shows the three things a load balancer does in order. It first spreads requests across three identical servers in turn, so each one gets a third of the traffic. Then server B stops answering the load balancer's health check. That server is taken out of rotation, and the same traffic is now shared by A and C instead. The rest of this section takes each of these jobs in turn: how much of the traffic the balancer reads, how it chooses a backend, how it knows a backend is dead, and how the balancer itself avoids becoming the single failure.
 
 ### Layer 4 and layer 7
 
@@ -136,7 +138,7 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 **Step 1, normal load.** Round robin sends 3,000 / 4 = 750 requests/s to each server. By [Little's law](/modules/performance-vs-scalability), each server has about 750 × 0.02 s = **15 requests in flight** on average.
 
-**Step 2, a server dies.** Server 3 kernel-panics. The load balancer does not know yet, so it keeps sending it a quarter of traffic. Detection takes up to 3 checks × 5 s = **15 s**, during which about 750 × 15 ≈ **11,000 requests fail**. Two things shrink that: passive checks eject the server after a handful of connection errors, usually within a second, and the load balancer can retry an idempotent `GET` on another server so the user never sees the failure.
+**Step 2, a server dies.** Server 3 kernel-panics. The load balancer does not know yet, so it keeps sending it a quarter of traffic. Detection takes up to 3 checks × 5 s = **15 s**, during which about 750 × 15 ≈ **11,000 requests fail**. Two things shrink that: passive checks eject the server after a handful of connection errors, usually within a second, and the load balancer can retry a `GET` on another server, which is safe because a `GET` is *idempotent*: sending it twice has the same effect as sending it once, so the retry does not double-charge or double-write anything. The user never sees the failure.
 
 **Step 3, the survivors.** Once server 3 is removed, 3,000 requests/s land on 3 servers: **1,000 each, exactly their limit**. Any spike now pushes latency up and requests start queuing. This is why you plan capacity as N+1: with a 3,000 requests/s peak and 1,000 per server, you need 3 servers for load plus 1 spare, which is what we had, with no headroom left. Running 5 servers keeps each at 750 even with one down.
 

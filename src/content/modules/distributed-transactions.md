@@ -123,7 +123,7 @@ The weak point is the gap between the phases. A participant that voted yes has g
 
 The cost is also steady-state: two round trips, and at least two forced disk writes per participant, while locks are held the whole time. Throughput falls as the number of participants and the latency between them rise.
 
-In practice, 2PC is used **inside** one distributed database, which controls all the participants and makes the coordinator itself fault tolerant by replicating it with [consensus](/modules/consensus-and-leader-election). Spanner and CockroachDB do this across their shards. Across separate services owned by different teams, often with different databases, it is rarely used: the XA standard exists, but few message brokers and almost no HTTP APIs support it.
+In practice, 2PC is used **inside** one distributed database, which controls all the participants and makes the coordinator itself fault tolerant by replicating it with [consensus](/modules/consensus-and-leader-election). Spanner and CockroachDB do this across their shards. Across separate services owned by different teams, often with different databases, it is rarely used: the XA standard exists (X/Open's spec for coordinating 2PC across databases), but few message brokers and almost no HTTP APIs support it.
 
 ### Sagas
 
@@ -152,7 +152,7 @@ The relay can crash after publishing and before marking the row, so it may publi
 
 A shop sells a **$40** item. Placing an order touches three services, each with its own database: orders, payments and inventory. The shop takes **200 orders/s** at peak. Each service is in the same region, about **1 ms** apart, and a forced disk write takes about **2 ms**.
 
-**Step 1, why not 2PC?** With 2PC across the three databases, each order needs a prepare round (1 ms network + 2 ms disk) and a commit round (1 ms + 2 ms), about **6 ms** of lock time on every row it touches, more with a slow participant. The inventory row for a popular item is touched by every order for that item, so only about 1,000 / 6 ≈ **160 orders/s** can go through for that item, below the 200 peak. Worse, if the coordinator crashes, that inventory row stays locked until it recovers. And the payment service calls an external card provider over HTTP, which does not take part in 2PC at all. 2PC is out.
+**Step 1, why not 2PC?** With 2PC across the three databases, each order needs a prepare round (1 ms network + 2 ms disk) and a commit round (1 ms + 2 ms), about **6 ms** of lock time on every row it touches, more with a slow participant. The inventory row for a popular item is touched by every order for that item, and a row lock lets only one order update it at a time, so it takes a new order at most once every 6 ms: about 1,000 ms / 6 ms ≈ **167 orders/s** for that item, below the 200 peak. Worse, if the coordinator crashes, that inventory row stays locked until it recovers. And the payment service calls an external card provider over HTTP, which does not take part in 2PC at all. 2PC is out.
 
 **Step 2, the saga.** An orchestrated saga with three steps:
 
@@ -164,7 +164,7 @@ Then the order is marked **CONFIRMED** and the confirmation email is sent, the s
 
 **Step 3, the happy path.** Each step is one local transaction of about 3 ms, plus the broker hop. The whole saga finishes in roughly **20 to 50 ms**, and no lock is held across services. The user sees "order placed, confirming" for that time.
 
-**Step 4, a failure.** For order 9002, payment succeeds, but inventory finds stock is 0 and publishes ReserveFailed. The orchestrator runs compensations backwards: C2 refunds $40 (key `order-9002-refund`), then C1 marks the order CANCELLED. The customer sees "sorry, that item sold out, you have not been charged". The money was briefly captured, which is visible on the card statement as a charge and a refund. If that is unacceptable, reorder the saga: reserve inventory first (easy to release) and charge last, or authorise the card in T2 and capture it only after T3.
+**Step 4, a failure.** For order 9002, payment succeeds, but inventory finds stock is 0 and publishes ReserveFailed. The orchestrator runs compensations backwards: C2 refunds $40 (key `order-9002-refund`), then C1 marks the order CANCELLED. The customer sees "sorry, that item sold out, you have not been charged". The money was briefly captured, which is visible on the card statement as a charge and a refund. If that is unacceptable, reorder the saga: reserve inventory first (easy to release) and charge last, or authorise the card in T2 and capture it only after T3 (authorise holds the funds, capture actually takes them, so an authorisation can simply be voided).
 
 **Step 5, a crash.** The payment service commits the charge and the outbox row for order 9003, then crashes before the relay publishes it. When it restarts, the relay finds the unsent row and publishes it. The broker delivers it, the payment service's relay crashes again before marking it sent, and on restart it publishes it a second time. The inventory service receives PaymentCaptured for 9003 twice; it has already recorded event ID `evt-77` in its processed-events table, so the second copy is ignored. Stock is decremented once.
 

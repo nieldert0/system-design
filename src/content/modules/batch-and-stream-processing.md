@@ -176,7 +176,7 @@ The shop has **50,000 click events per second**, each about **500 bytes**, in a 
 - **Apache Spark.** The batch workhorse, with `spark.sql.shuffle.partitions` (default 200) controlling how many reduce tasks a shuffle uses, a common tuning knob for large jobs. Structured Streaming runs the same DataFrame code as small micro-batches, with latency usually from a few hundred milliseconds to seconds.
 - **Apache Flink.** Record-at-a-time streaming with event time, watermarks (`WatermarkStrategy.forBoundedOutOfOrderness`), checkpoints (`execution.checkpointing.interval`), and RocksDB as the state backend for large keyed state. Its Kafka sink supports exactly-once through Kafka transactions.
 - **Kafka Streams.** A Java library, not a cluster: your application instances form a [consumer group](/modules/pub-sub-and-event-streaming), and state lives in local RocksDB stores backed up to compacted Kafka topics. Setting `processing.guarantee=exactly_once_v2` makes the read-process-write cycle transactional within Kafka.
-- **Apache Beam and Google Cloud Dataflow.** Beam is the open source version of the Dataflow model: one programming model with windows, watermarks, triggers, and allowed lateness, running on Dataflow, Flink, or Spark. <Src id="dataflow" />
+- **Apache Beam and Google Cloud Dataflow.** Beam is the open source version of the Dataflow model: one programming model with windows, watermarks, triggers (rules for when a window emits a result, possibly more than once as late data corrects it), and allowed lateness, running on Dataflow, Flink, or Spark. <Src id="dataflow" />
 
 ## Trade-offs
 
