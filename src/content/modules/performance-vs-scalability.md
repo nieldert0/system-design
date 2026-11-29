@@ -145,7 +145,7 @@ The order of work was: measure, fix the single-request cost, then scale the tier
 ## In the real world
 
 - **AWS EC2 and RDS.** Vertical scaling is a one-click instance type change (for example from `db.r6g.large` to `db.r6g.4xlarge` on RDS), which needs a short restart. Horizontal scaling for app servers is an Auto Scaling group behind a load balancer, with a target-tracking policy such as "keep average CPU at 50%". RDS adds read replicas (up to 15 for Aurora) for read scaling, but writes still go to one primary.
-- **PostgreSQL.** A single Postgres server scales vertically very well, but each client connection is a separate operating-system process, so thousands of app threads opening connections can exhaust it before CPU does. Teams put a <Term id="connection-pool">connection pooler</Term> such as PgBouncer in front and keep `max_connections` in the low hundreds.
+- **PostgreSQL.** A single PostgreSQL server scales vertically very well, but each client connection is a separate operating-system process, so thousands of app threads opening connections can exhaust it before CPU does. Teams put a <Term id="connection-pool">connection pooler</Term> such as PgBouncer in front and keep `max_connections` in the low hundreds.
 - **Stack Overflow.** For years it famously served one of the busiest sites on the web from a handful of large, carefully tuned SQL Server and web machines, a deliberate choice of performance work and vertical scaling over a large horizontal fleet.
 - **Kubernetes Horizontal Pod Autoscaler.** It adds or removes copies (pods) of a stateless service to keep a metric near a target, by default CPU utilisation. It is horizontal scaling automated, and it only helps if the bottleneck is the pods themselves, not a database they all call.
 
@@ -193,5 +193,5 @@ Usually it does. A slow query is a performance problem at low load and becomes a
 
 - [The System Design Primer, Performance vs scalability](https://github.com/donnemartin/system-design-primer#performance-vs-scalability): the short definition, plus links to Werner Vogels' classic post on what scalability means.
 - [A Word on Scalability, Werner Vogels](https://www.allthingsdistributed.com/2006/03/a_word_on_scalability.html): Amazon's CTO on why scalability is defined by proportional growth and why redundancy is part of it.
-- [PgBouncer documentation](https://www.pgbouncer.org/): how connection pooling stops a horizontally scaled app tier from overwhelming one Postgres server.
+- [PgBouncer documentation](https://www.pgbouncer.org/): how connection pooling stops a horizontally scaled app tier from overwhelming one PostgreSQL server.
 - [Kubernetes Horizontal Pod Autoscaling](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/): the algorithm and defaults behind automated horizontal scaling.

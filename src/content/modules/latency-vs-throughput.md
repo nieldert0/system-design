@@ -160,7 +160,7 @@ Handy metrics, as the Primer lists them: <Src id="primer-numbers" />
 - Read sequentially from SSD at 1 GB/s
 - Read sequentially from main memory at 4 GB/s
 - 6-7 world-wide round trips per second
-- 2,000 round trips per second within a data center
+- 2,000 round trips per second within a data centre
 
 [Back-of-the-envelope numbers](/modules/back-of-the-envelope) has the full table and shows how to use it.
 
@@ -188,7 +188,7 @@ From 50% to 90% busy, throughput rose by 80% but average latency rose by 400%. T
 
 - **Google's "The Tail at Scale".** Dean and Barroso's paper showed that in a service fanning out to 100 servers, a 1-in-100 slow server makes 63% of user requests slow, and described hedged and tied requests as fixes. Google's search and Bigtable use these to cut tail latency at the cost of a few percent more load. <Src id="tail-at-scale" />
 - **Kafka producer batching.** Kafka trades latency for throughput through two settings: `linger.ms` (how long the producer waits to fill a batch; it has long defaulted to 0 and is 5 ms in recent versions) and `batch.size` (default 16 KB). Raising `linger.ms` to 10 to 50 ms often multiplies throughput, and adds that much latency to each message; [batch and stream processing](/modules/batch-and-stream-processing) tunes the same trade-off in pipelines. <Src id="kafka-producer-configs" />
-- **Nginx and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. Nginx enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency. <Src id="nginx-http-core" />
+- **NGINX and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. NGINX enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency. <Src id="nginx-http-core" />
 - **Service level objectives.** Google's SRE practice writes latency targets as percentiles with a throughput context, such as "99% of requests under 300 ms, measured over 28 days", and alerts when the error budget burns too fast. Prometheus histograms and the `histogram_quantile` function are the common way to compute those percentiles.
 
 ## Trade-offs

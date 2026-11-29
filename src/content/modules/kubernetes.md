@@ -248,7 +248,7 @@ A rolling update starts new pods (up to `maxSurge`), waits until they pass readi
 
 ### How do you run a database on Kubernetes?
 
-With a StatefulSet, which gives each replica a stable identity and its own persistent volume that follows it if the pod moves, usually managed by an operator (a controller that knows how to do failover and backups for that database, such as CloudNativePG for Postgres). It works, but you now own the database's failure modes; most teams use a managed database unless they have a strong reason not to.
+With a StatefulSet, which gives each replica a stable identity and its own persistent volume that follows it if the pod moves, usually managed by an operator (a controller that knows how to do failover and backups for that database, such as CloudNativePG for PostgreSQL). It works, but you now own the database's failure modes; most teams use a managed database unless they have a strong reason not to.
 
 ### What is the difference between requests and limits, and what should you set?
 

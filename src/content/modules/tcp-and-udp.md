@@ -143,7 +143,7 @@ UDP sends each datagram on its own. There is no setup, no state on the server pe
 
 ### Connection cost on servers
 
-Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
+Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as Memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
 
 ## Worked example
 

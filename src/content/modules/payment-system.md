@@ -311,7 +311,7 @@ Reconciliation also fixes the timeouts. A payment left `pending` because of an u
 ## Bottlenecks and scaling
 
 - **Hot ledger accounts.** Covered above: shard control accounts, keep one lock per shard, and verify totals, not rows. Without this, peak throughput is one account's write rate.
-- **Database write throughput.** 12,000 ledger appends a second is fine for a sharded Postgres with a fast disk, but the append rate grows with refunds and fees. Partition by month for retention, and consider a purpose-built ledger engine if the write path needs single-digit milliseconds at tens of thousands of appends a second.
+- **Database write throughput.** 12,000 ledger appends a second is fine for a sharded PostgreSQL with a fast disk, but the append rate grows with refunds and fees. Partition by month for retention, and consider a purpose-built ledger engine if the write path needs single-digit milliseconds at tens of thousands of appends a second.
 - **The idempotency table.** It takes one insert per mutating request and grows by hundreds of millions of rows a day. Give it its own store with a TTL, and shard by key hash; it is a write-heavy cache, not an archive.
 - **Processor rate limits and outages.** One acquirer failing should not take down checkout. Route by issuer or by cost across several acquiring accounts, keep per-processor circuit breakers, and fail over to another path where the rules allow.
 - **Payouts.** A payout is a batch of instructions that must be atomic per merchant and idempotent per file. Build a payout file with a stable id, submit it once, and let reconciliation prove each line landed; never resubmit on a timeout without checking the bank's file status.

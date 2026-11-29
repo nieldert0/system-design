@@ -3,14 +3,14 @@
 	import { resolve } from '$app/paths';
 	import * as Popover from '#lib/components/ui/popover/index.js';
 	import { glossary } from '#lib/glossary.js';
-	import { findModule, written } from '#lib/content.js';
+	import { findModule } from '#lib/content.js';
 
 	// A glossary term in module prose. Only the first occurrence per module is marked.
 	let { id, children }: { id: string; children: Snippet } = $props();
 	const claim = getContext<((id: string) => boolean) | undefined>('glossary-claim');
 	const first = claim ? claim(untrack(() => id)) : true; // claimed once, at mount
 	const entry = $derived(glossary.find((e) => e.id === id));
-	const teacher = $derived(entry && written.has(entry.module) ? findModule(entry.module) : undefined);
+	const teacher = $derived(entry ? findModule(entry.module) : undefined);
 	const here = getContext<(() => string) | undefined>('module-slug');
 
 	let open = $state(false);

@@ -126,7 +126,7 @@ The biggest design choice is how much of the traffic the load balancer reads. Th
 
 **Layer 7 (application).** The load balancer terminates the client's connection, reads the full <Term id="http">HTTP</Term> request, decides, and sends the request over its own connection to a backend. Because it sees the path, headers, and cookies, it can route `/video` to video servers and `/billing` to security-hardened servers, retry a failed request on another backend, and balance each HTTP/2 or gRPC request individually even when they share one connection. That request-level forwarding is the same job a [reverse proxy](/modules/reverse-proxies-api-gateways) does, with backend health added. The cost is more CPU per request and the need to hold the <Term id="tls">TLS</Term> certificate, since it must decrypt traffic to read it. On modern hardware the extra latency is usually well under a millisecond. <Src id="primer" />
 
-Decrypting at the load balancer is called TLS termination. It saves backends the cost of encryption and means certificates live in one place instead of on every server. If traffic must stay encrypted inside the data center, the load balancer re-encrypts to the backend.
+Decrypting at the load balancer is called TLS termination. It saves backends the cost of encryption and means certificates live in one place instead of on every server. If traffic must stay encrypted inside the data centre, the load balancer re-encrypts to the backend.
 
 ### Choosing a backend
 

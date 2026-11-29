@@ -62,14 +62,14 @@ quiz:
       - Reads need a join
     correct: 1
     explanation: Adding a time bucket to the partition key, such as (channel_id, day), caps partition size and spreads a busy channel over many partitions.
-  - prompt: With replication factor 3, writes at QUORUM and reads at QUORUM, why does a read always see the latest acknowledged write?
+  - prompt: Why does the messages table use a `timeuuid` clustering key instead of a random UUID?
     options:
-      - Because quorum reads go to the leader
-      - Because 2 replicas acknowledged the write and 2 are read, and with 3 replicas any two sets of 2 overlap in at least one node
-      - Because Cassandra is strongly consistent by default
-      - It does not
+      - A random UUID would repeat across channels
+      - The timestamp baked into a `timeuuid` makes rows sort in time order inside the partition, so "latest 50" is one ordered read
+      - "`timeuuid` takes less space than any other id"
+      - Only `timeuuid` can be a primary key in Cassandra
     correct: 1
-    explanation: R + W > N (2 + 2 > 3) guarantees overlap; the newest timestamp wins.
+    explanation: Cassandra stores rows sorted by clustering key, so the key's type decides the on-disk order; a time-ordered id makes the newest-50 query a single scan from one end.
   - prompt: The team needs "messages in channel X between two dates" and "all messages by user Y". In a wide column store, what is the usual way to support the second query?
     options:
       - A join at read time
@@ -90,7 +90,7 @@ quiz:
 
 ## What it is
 
-Here is the problem. A chat app stores 2 billion messages a day. Writes arrive at about 23,000 a second and peak at 100,000, every read is "the latest 50 messages in this channel", and the service must keep taking writes when a whole data centre goes down. A single relational primary cannot take that write rate, and [sharding](/modules/federation-sharding-denormalization) it by hand means building routing, rebalancing and failover yourself. Most of what relational databases are good at, such as joins and ad hoc queries, this workload never uses.
+Here is the problem. A chat app stores 2 billion messages a day. Writes arrive at about 23,000 a second and peak at 70,000, every read is "the latest 50 messages in this channel", and the service must keep taking writes when a whole data centre goes down. A single relational primary cannot take that write rate, and [sharding](/modules/federation-sharding-denormalization) it by hand means building routing, rebalancing and failover yourself. Most of what relational databases are good at, such as joins and ad hoc queries, this workload never uses.
 
 **<Term id="nosql">NoSQL</Term>** is the family of databases built for cases like this. They store data as keys and values, documents, wide rows, or graphs instead of tables joined by foreign keys. Data is usually [denormalized](/modules/federation-sharding-denormalization), any joins are done in application code, and most systems were built from the start to spread data across many machines. Many favour <Term id="eventual-consistency">eventual consistency</Term> over full <Term id="acid">ACID</Term> transactions, though that line has blurred: MongoDB and DynamoDB now offer multi-item transactions. <Src id="primer" /> <Src id="wiki-nosql" />
 
@@ -148,9 +148,9 @@ Leaderless stores (no single node is in charge, so a client may write to any rep
 
 ## Worked example
 
-The chat app: **2 billion messages a day** (about 23,000/s on average, **100,000/s** at peak), each about 300 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones. This is the message history of a [chat system](/modules/chat-system).
+The chat app: **2 billion messages a day** (about 23,000/s on average, **70,000/s** at peak), each a row of about 500 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones. This is the message history of a [chat system](/modules/chat-system).
 
-**Step 1, volume.** 2 billion × 300 bytes = **600 GB a day**, about 220 TB a year, and 660 TB with three replicas before compression. At roughly 2 TB of data per node, that is around 330 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
+**Step 1, volume.** 2 billion × 500 bytes = **1 TB a day**, about 365 TB a year, and 1.1 PB with three replicas before compression. At roughly 2 TB of data per node, that is around 550 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
 
 **Step 2, first schema.**
 
@@ -163,9 +163,9 @@ CREATE TABLE messages (
 
 The `timeuuid` type is a UUID with the timestamp baked into its leading bits, so ids sort in time order; a random UUID would scatter messages at random through the partition instead. This is the trade-off [unique ID generation](/modules/unique-id-generation) weighs.
 
-"Latest 50" is one partition read, sorted newest first. But the biggest channel gets **5,000 messages a minute**, about **7 million a day**, which at 300 bytes each adds over **2 GB every day**. Its single partition grows by that much each day forever, always lives on the same 3 nodes, and every compaction of it gets slower. A partition key with unbounded growth is the classic Cassandra mistake.
+"Latest 50" is one partition read, sorted newest first. But the biggest channel gets **5,000 messages a minute**, about **7 million a day**, which at 500 bytes each adds over **3.5 GB every day**. Its single partition grows by that much each day forever, always lives on the same 3 nodes, and every compaction of it gets slower. A partition key with unbounded growth is the classic Cassandra mistake.
 
-**Step 3, bucket the partition.** Change the key to `PRIMARY KEY ((channel_id, day), message_id)`. Each partition now holds at most one day, about 2 GB for the busiest channel and kilobytes for most. Reading the latest 50 asks today's bucket first and falls back to yesterday's if it has fewer than 50. Busy channels now spread over a new set of nodes each day. For the very largest channels, bucket by hour.
+**Step 3, bucket the partition.** Change the key to `PRIMARY KEY ((channel_id, day), message_id)`. Each partition now holds at most one day, about 3.5 GB for the busiest channel and kilobytes for most. Reading the latest 50 asks today's bucket first and falls back to yesterday's if it has fewer than 50. Busy channels now spread over a new set of nodes each day. For the very largest channels, bucket by hour.
 
 **Step 4, consistency choice.** Writes at `LOCAL_QUORUM` wait for 2 of 3 replicas, so the slowest of the two has to answer before the client hears back; reads at `LOCAL_QUORUM` read 2 of 3. Since 2 + 2 > 3, a user always sees their own message after sending it, and because the quorum is *local* to each zone, the cluster keeps writing during the loss of a whole zone. Using `ONE` for both removes the second round trip and could show a message, then hide it on refresh, then show it again, because read and write replica sets no longer have to overlap.
 

@@ -15,7 +15,7 @@ export type ModuleMeta = {
 const docs = import.meta.glob<{ default: Component; metadata: ModuleMeta }>('/src/content/modules/*.md');
 const path = (slug: string) => `/src/content/modules/${slug}.md`;
 
-/** Slugs of modules that have been written. Unwritten ones render as planned text, never as links. */
+/** Slugs of modules that have a content file, used to generate the statically rendered pages. */
 export const written = new Set(Object.keys(docs).map((p) => p.slice(p.lastIndexOf('/') + 1, -3)));
 
 export const loadModule = async (slug: string) => {
@@ -25,7 +25,7 @@ export const loadModule = async (slug: string) => {
 
 export const findModule = (slug: string) => allModules.find((m) => m.slug === slug);
 
-/** Nearest written module before and after this one in outline order, skipping unwritten ones. */
+/** Nearest module before and after this one in outline order. */
 export const neighbours = (slug: string) => {
 	const ready = allModules.filter((m) => written.has(m.slug) || m.slug === slug);
 	const i = ready.findIndex((m) => m.slug === slug);

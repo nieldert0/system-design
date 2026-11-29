@@ -158,7 +158,7 @@ If there is no swap, or swap is full too, the kernel's **<Term id="oom-killer">O
 
 Servers handle many requests at once in three common ways:
 
-- **Process per worker** (PHP-FPM, Gunicorn sync workers, Postgres backends): each worker is isolated, so a crash or a leak kills one worker. Memory cost is a full process per concurrent request, often 30 to 100 MB.
+- **Process per worker** (PHP-FPM, Gunicorn sync workers, PostgreSQL backends): each worker is isolated, so a crash or a leak kills one worker. Memory cost is a full process per concurrent request, often 30 to 100 MB.
 - **Thread per request** (classic Tomcat, Spring MVC): straightforward blocking code. Memory and switching cost grow with concurrent connections, so a fixed thread pool caps concurrency.
 - **<Term id="event-loop">Event loop</Term>** (Node.js, NGINX, Redis): one thread watches thousands of sockets through `epoll`, the kernel call that lists which sockets have data ready, and runs those. Idle connections cost a few KB each. The catch is that any CPU-heavy work on that thread blocks every other connection.
 
@@ -183,7 +183,7 @@ The lesson: count memory per connection and CPU per request separately, because 
 - **Gunicorn.** Python's common app server forks worker processes. The docs suggest `workers = (2 x cores) + 1` as a starting point; `--max-requests` recycles a worker after N requests to contain memory leaks, and `--worker-class gthread` or `gevent` adds threads, or *green threads* (tasks the runtime schedules itself instead of the kernel), per worker for I/O-bound apps. <Src id="gunicorn-design" />
 - **NGINX.** `worker_processes auto` starts one event-loop process per core, and `worker_connections` (default 512) caps connections per worker, so total capacity is roughly the product. It is the textbook event-loop server. <Src id="nginx-core" />
 - **Node.js.** One event loop per process, plus a libuv thread pool for file and DNS work sized by `UV_THREADPOOL_SIZE` (default 4). CPU-heavy JavaScript goes to `worker_threads`, and `--max-old-space-size` sets the heap ceiling. <Src id="node-cli" />
-- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. Postgres docs, for example, recommend protecting the postmaster this way. <Src id="linux-sysctl-vm" />
+- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. PostgreSQL docs, for example, recommend protecting the postmaster this way. <Src id="linux-sysctl-vm" />
 
 ## Trade-offs
 
