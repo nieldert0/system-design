@@ -107,7 +107,7 @@ quiz:
 	import CdnPullFlow from '#lib/diagrams/CdnPullFlow.svelte';
 </script>
 
-A CDN keeps copies of your content in data centers all over the world, so users download from somewhere close instead of from your own servers.
+A CDN keeps copies of your content in data centres all over the world, so users download from somewhere close instead of from your own servers.
 
 ## What it is
 

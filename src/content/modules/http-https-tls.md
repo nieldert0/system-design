@@ -169,7 +169,7 @@ A shopper in Paris opens a product page from a server in a US East region, **80 
 
 ## In the real world
 
-- **Nginx.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request. <Src id="nginx-http-core" />
+- **NGINX.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request. <Src id="nginx-http-core" />
 - **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal. <Src id="letsencrypt-faq" />
 - **AWS Application Load Balancer.** Terminates TLS using certificates from AWS Certificate Manager, chosen by a security policy (for example one that allows only TLS 1.2 and 1.3), speaks HTTP/2 to clients, and by default forwards to targets over plain HTTP unless you configure HTTPS target groups.
 - **Envoy and Istio.** In an Istio service mesh, an Envoy sidecar next to each service handles mTLS automatically, issuing and rotating short-lived certificates, so application code makes plain HTTP calls and still gets encrypted, authenticated traffic. Istio's `PeerAuthentication` with `mode: STRICT` rejects any plaintext.

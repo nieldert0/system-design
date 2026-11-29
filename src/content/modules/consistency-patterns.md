@@ -28,7 +28,7 @@ quiz:
       - After a write, reads will eventually see it
       - Writes are rejected
     correct: 1
-    explanation: Best effort, as in a memcached entry that may be evicted or a phone call that drops audio.
+    explanation: Best effort, as in a Memcached entry that may be evicted or a phone call that drops audio.
   - prompt: What does eventual consistency promise?
     options:
       - Reads see writes immediately
@@ -105,7 +105,7 @@ Between eventual and strong sit the **session guarantees**, which fix the glitch
 
 ### Weak consistency
 
-The system makes a best effort and moves on. A <Term id="cache">cache</Term> such as memcached is weakly consistent with the database behind it: an entry may be stale, evicted, or missing, and the cache does not try to fix that. Real-time media works the same way. If your video call drops for three seconds, you do not get those three seconds replayed when it comes back; you rejoin the live stream. That is the right choice when old data is worthless. <Src id="primer" />
+The system makes a best effort and moves on. A <Term id="cache">cache</Term> such as Memcached is weakly consistent with the database behind it: an entry may be stale, evicted, or missing, and the cache does not try to fix that. Real-time media works the same way. If your video call drops for three seconds, you do not get those three seconds replayed when it comes back; you rejoin the live stream. That is the right choice when old data is worthless. <Src id="primer" />
 
 ### Eventual consistency
 

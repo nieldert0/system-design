@@ -208,7 +208,7 @@ Client-side when you control the clients, use few languages and want no extra ho
 
 ### How does discovery work across regions?
 
-Each region usually runs its own registry, and callers prefer local instances. Cross-region lookups are a fallback for when the local service is down, because a cross-region call adds tens of milliseconds. Consul federates datacenters this way, and meshes support locality-aware routing.
+Each region usually runs its own registry, and callers prefer local instances. Cross-region lookups are a fallback for when the local service is down, because a cross-region call adds tens of milliseconds. Consul federates datacentres this way, and meshes support locality-aware routing.
 
 ## Go deeper
 

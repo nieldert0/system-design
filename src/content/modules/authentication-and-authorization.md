@@ -128,14 +128,14 @@ quiz:
       - Forever
     correct: 1
     explanation: Services check the signature and exp locally, so a revoked user keeps access until exp. The refresh will fail, but the current token works for up to 13 more minutes.
-  - prompt: "The worked example runs 20,000 requests a second across 40 services. Why does it verify JWTs locally instead of calling the auth service on each request?"
+  - prompt: An app asks for read-only access to a user's calendar. Why does OAuth issue a scoped access token rather than have the app store the user's password and read whatever it likes?
     options:
-      - JWTs are smaller than session IDs
-      - "Local checks cost microseconds and remove 20,000 calls a second to one service that every request would otherwise depend on"
-      - The auth service cannot store sessions
-      - Local verification is more secure
+      - Access tokens are shorter than passwords
+      - A scope limits the app to the permission the user granted, so a compromised app cannot read mail or delete events
+      - Passwords cannot be sent over TLS
+      - Scopes make the token expire sooner
     correct: 1
-    explanation: The trade is fewer network calls and no single point of failure, paid for with delayed revocation.
+    explanation: Delegated access with a narrow scope bounds the blast radius; the user can revoke that grant without changing their password or affecting other apps.
   - prompt: "GET /invoices/1043 returns another customer's invoice to any logged-in user. Which control is missing?"
     options:
       - Authentication at the gateway

@@ -265,7 +265,7 @@ Anti-entropy is not optional. Without it, a long outage leaves replicas permanen
 
 ## Trade-offs
 
-| | Dynamo-style (leaderless) | Leader-based (Raft / Postgres) |
+| | Dynamo-style (leaderless) | Leader-based (Raft / PostgreSQL) |
 | --- | --- | --- |
 | Writes during a partition | Accepted on the majority side, sometimes both | Only on the side with a quorum; the other side rejects |
 | Consistency | Per-request choice (R, W) | Strong by default |
@@ -310,7 +310,7 @@ A delete writes a tombstone with a new version, replicated like any write, and t
 
 ### How does the store behave across two regions?
 
-Dynamo's design assumed a single datacenter with LAN latencies. For two regions, either write to one region and replicate asynchronously (losing the always-writable property across regions), or extend the ring so replicas live in both regions and accept cross-region quorum latency. Most production systems pick per-region quorums (`LOCAL_QUORUM`) and replicate between regions in the background, which is fast and eventually consistent across regions.
+Dynamo's design assumed a single data centre with LAN latencies. For two regions, either write to one region and replicate asynchronously (losing the always-writable property across regions), or extend the ring so replicas live in both regions and accept cross-region quorum latency. Most production systems pick per-region quorums (`LOCAL_QUORUM`) and replicate between regions in the background, which is fast and eventually consistent across regions.
 
 ### Would you use this store for bank balances?
 

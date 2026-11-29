@@ -27,7 +27,7 @@ quiz:
     explanation: Joins, constraints and multi-row transactions are what relational databases do best.
   - prompt: A shopping cart is read and rewritten on every page view, reached only by user id, and discarded after a week. Which choice fits?
     options:
-      - Postgres, with a foreign key to users so a cart cannot point at a missing user
+      - PostgreSQL, with a foreign key to users so a cart cannot point at a missing user
       - Redis, because every access is one lookup by key, there is nothing to join, and a TTL expires the cart for free
       - A graph database, so you can follow the cart's links to products
       - A JSON file on each web server's disk
@@ -48,7 +48,7 @@ quiz:
       - Replicating SQL into NoSQL for backups
       - Writing queries in several dialects
     correct: 1
-    explanation: Orders in Postgres, sessions in Redis and events in Cassandra is polyglot persistence.
+    explanation: Orders in PostgreSQL, sessions in Redis and events in Cassandra is polyglot persistence.
   - prompt: In the worked example, orders peak at 300/s, each writing 4 rows, and one PostgreSQL primary handles about 5,000 writes/s. What is the right call?
     options:
       - Move orders to Cassandra because it scales better
@@ -175,7 +175,7 @@ An online shop with 2 million daily users. We go through its data one dataset at
 
 - Start with SQL and switch only for a stated reason: write rate past one node, data size, a key-only access pattern, or a genuinely variable shape.
 - Split by data and say it in one line: "orders in PostgreSQL, sessions in Redis, events in Cassandra".
-- Back the reason with a number. "300 orders/s is about 1,200 writes/s, so one Postgres primary is plenty" is more convincing than any adjective.
+- Back the reason with a number. "300 orders/s is about 1,200 writes/s, so one PostgreSQL primary is plenty" is more convincing than any adjective.
 - Say how data moves between stores, for example change data capture (CDC) into search, and what lag that implies.
 
 **Common mistakes:**

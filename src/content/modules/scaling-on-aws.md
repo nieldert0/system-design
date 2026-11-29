@@ -36,14 +36,14 @@ quiz:
       - The logs
     correct: 1
     explanation: Web and database then scale independently, and the database gets backups and failover.
-  - prompt: Why must web servers be stateless before adding a load balancer?
+  - prompt: What does a Multi-AZ standby give you that a read replica does not?
     options:
-      - Any server can then handle any request, so servers can be added or removed freely
-      - Stateless servers use less CPU
-      - Load balancers only accept stateless servers by law
-      - It removes the need for a database
-    correct: 0
-    explanation: Sessions move to a shared store such as a cache or the database.
+      - Extra read capacity during normal traffic
+      - Automatic failover, so a primary or whole-zone failure promotes a synced copy within seconds instead of leaving writes down
+      - Lower storage cost
+      - A copy you can query for analytics
+    correct: 1
+    explanation: A standby is kept in sync for failover, not reads; a read replica serves reads but promoting it is a manual, slower step. The two solve different problems.
   - prompt: What do read replicas take off the primary database?
     options:
       - Writes

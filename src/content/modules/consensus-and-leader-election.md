@@ -101,7 +101,7 @@ Consensus is how a group of machines agrees on one answer even when some of them
 
 ## What it is
 
-Here is the problem. A database has a primary and two replicas, and the primary stops answering heartbeats. One replica should take over, but which one, and how does it know the primary is really dead and not just cut off? If each replica decides on its own, both may promote themselves, and you get <Term id="split-brain">split-brain</Term>: two primaries accepting different writes. If you ask a human, fail-over takes 20 minutes. You need the machines to agree on exactly one new primary, automatically, even while some messages are lost.
+Here is the problem. A database has a primary and two replicas, and the primary stops answering heartbeats. One replica should take over, but which one, and how does it know the primary is really dead and not just cut off? If each replica decides on its own, both may promote themselves, and you get <Term id="split-brain">split-brain</Term>: two primaries accepting different writes. If you ask a human, failover takes 20 minutes. You need the machines to agree on exactly one new primary, automatically, even while some messages are lost.
 
 That is <Term id="consensus">consensus</Term>: a set of nodes agreeing on a value (who is the leader, or what the next entry in a log is) such that: <Src id="wiki-consensus" />
 
@@ -184,7 +184,7 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 
 | | Consensus (Raft, Paxos) | Async primary-replica |
 |---|---|---|
-| Lost writes on fail-over | None that were committed | The last few unreplicated writes |
+| Lost writes on failover | None that were committed | The last few unreplicated writes |
 | Write latency | One majority round trip plus a disk write | Local disk write only |
 | Behaviour in a partition | Minority side stops accepting writes | Can keep writing, risks split-brain |
 | Cost | 3 or 5 nodes minimum | 2 nodes can work |
