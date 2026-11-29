@@ -224,7 +224,7 @@ The rare word is worth about twice as much. (Plain TF-IDF's ln(N/df) gives 2.303
 
 **Common mistakes:**
 
-- Using the search engine as the primary database. It can lose acknowledged writes in some failure modes, mappings are hard to change, and it is built to be rebuilt from a source of truth.
+- Using the search engine as the primary database. It can lose acknowledged writes in some failure modes, its mappings (the per-field schema that fixes each field's type and analyzer, and that a document has to be reindexed to change) are hard to change, and it is built to be rebuilt from a source of truth.
 - Forgetting that primary shard count is fixed, then needing a full reindex when the index outgrows it.
 - Expecting read-after-write: a test that indexes a document and immediately searches for it fails intermittently until it forces a refresh.
 - Using different analyzers at index and query time, so stemmed terms never match.
@@ -234,11 +234,11 @@ The rare word is worth about twice as much. (Plain TF-IDF's ln(N/df) gives 2.303
 
 ### How do you keep the search index in sync with the database?
 
-Write to the database first, then publish a change event through a [message queue](/modules/queues-and-back-pressure) or change data capture (for example Debezium reading the database log) to an indexer that updates the search cluster. Use the database row's version as the document version so out-of-order updates are ignored. Keep the ability to rebuild the whole index from the database, by reindexing into a new index and switching an alias to it.
+Write to the database first, then publish a change event through a [message queue](/modules/queues-and-back-pressure) or change data capture (for example Debezium reading the database log) to an indexer that updates the search cluster. Use the database row's version as the document version so out-of-order updates are ignored. Keep the ability to rebuild the whole index from the database, by reindexing into a new index and switching an alias to it; an alias is a stable name that points at one index, so the switch is a single atomic swap that readers never see mid-rebuild.
 
 ### How does autocomplete work?
 
-Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke.
+Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST (a finite-state transducer, the compact automaton the engine also uses for its term dictionary) of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke.
 
 ### How do you search tens of billions of documents?
 
@@ -246,7 +246,7 @@ Shard by document (each shard holds full posting lists for its own documents) an
 
 ### How does vector or semantic search relate to this?
 
-Inverted indexes match exact terms, so they miss "laptop" for "notebook computer". Vector search embeds text as vectors and finds nearest neighbours with an approximate index such as HNSW. Modern engines, including Elasticsearch and OpenSearch, run both and combine the rankings (hybrid search, often with reciprocal rank fusion), because BM25 is still hard to beat on exact names and codes.
+Inverted indexes match exact terms, so they miss "laptop" for "notebook computer". Vector search embeds text as vectors and finds nearest neighbours with an approximate index such as HNSW, a graph in which each vector links to a handful of near neighbours so a query can hop greedily towards the closest ones instead of comparing against every document. Modern engines, including Elasticsearch and OpenSearch, run both and combine the rankings (hybrid search, often with *reciprocal rank fusion*, which scores a document as the sum of 1/(60 + its rank) from each ranking, so a result both rankers put high rises to the top), because BM25 is still hard to beat on exact names and codes.
 
 ## Go deeper
 

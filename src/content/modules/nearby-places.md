@@ -41,7 +41,7 @@ quiz:
   - prompt: Why does the search read each cell's list from a cache instead of querying places by distance directly?
     options:
       - Caches store longitude before latitude
-      - At 17,000 searches a second, filtering every place in the city per request would read far more rows than a cell list
+      - At the 3,500 searches a second the service plans for, filtering every place in the city per request would read far more rows than a cell list
       - Databases cannot compute the haversine formula
       - Radius searches are impossible in SQL
     correct: 1
@@ -110,7 +110,7 @@ Functional requirements:
 
 - A client sends a latitude, a longitude, and a radius (default 1 km, maximum 5 km), plus optional filters such as category and open-now.
 - The service returns up to 20 places, each with id, name, coordinates, distance, rating, and a one-line address.
-- Results are ranked by a blend of distance, rating, and popularity, and support pagination.
+- **Results are ranked by a blend of distance, rating, and estimated travel time**, and support pagination.
 - A business owner can add a place and change its name, category, or location.
 - Editing a place's location takes effect in search immediately.
 
@@ -130,8 +130,8 @@ Show the arithmetic; the numbers decide where the complexity goes. See [Back-of-
 - **Searches.** Assume 100 million searches a day: 100M ÷ 86,400 s ≈ **1,160 searches a second** on average, and plan for **3,500 a second** at peak.
 - **Places.** A worldwide directory holds on the order of **200 million places**. Each document with text fields is about 1 KB, so the base store is **200 GB**, and with two replicas **600 GB**. That is a handful of machines, not a cluster.
 - **Edits.** 1 million profile edits and new places a day ≈ **12 writes a second**. Compare that with 3,500 searches a second: the ratio is roughly **300 reads per write**.
-- **Index reads.** A 1 km search touches about 15 cells, and a cached cell list is a small array, so the read path is 3,500 × 15 ≈ **52,500 cell reads a second** at peak.
-- **Candidate volume.** In a city at 125 places per km², the 15 cells cover about 11 km² and hold about 1,400 candidates per search. That is 4.9 million candidate points a second at peak, which is why cells are cached as whole lists and the distance filter runs in memory.
+- **Index reads.** A 1 km search touches 19 cells (the ring-of-2 covering below), and a cached cell list is a small array, so the read path is 3,500 × 19 ≈ **66,500 cell reads a second** at peak.
+- **Candidate volume.** At about 100 places per km², the 19 cells cover about 14 km² (19 × 0.74) and hold about 1,400 candidates per search. That is 4.9 million candidate points a second at peak, which is why cells are cached as whole lists and the distance filter runs in memory.
 - **Result documents.** Only the top 40 of the 1,400 candidates are hydrated, so document reads are 3,500 × 40 = **140,000 a second**, served by a document cache with a high <Term id="hit-ratio">hit ratio</Term>.
 - **Cell cache size.** About 100,000 inhabited cells at 2.4 KB per list is **240 MB**: every cell list fits in memory on each search node.
 
@@ -214,7 +214,7 @@ cell_index/<cell_id>  ->  [ {place_id, lat, lng, score}, ... ]   # sorted by sco
 cells/<resh8>         ->  [ cell_id, cell_id, ... ]               # the cells inside a coarser cell
 ```
 
-Each entry in a cell list is compact — an id, two coordinates, and a precomputed rank score — so a list of 150 places is about 2.4 KB. The `cells` list exists so that covering a radius is also one read: fetch the coarse cell's member cells, then their lists.
+Each entry in a cell list is compact — an int32 id, two float32 coordinates, and a float32 rank score, 16 bytes — so a list of 150 places is about 2.4 KB. The `cells` list exists so that covering a radius is also one read: fetch the coarse cell's member cells, then their lists.
 
 A **live overlay** holds edits from the last hour:
 
@@ -242,7 +242,7 @@ Places are also copied into a document cache keyed by id. Documents are small an
 2. Cover the 1 km circle with that cell and its k-ring. A ring of 2 covers roughly 1.5 km radius, so it is enough with margin: **19 cells**.
 3. Read the 19 cell lists from the cache, each one cache line or a small blob.
 4. For every candidate, compute the great-circle distance with the haversine formula and drop anything over 1,000 m.
-5. Sort the survivors by a score that mixes distance decay, rating, and popularity, then hydrate the top 40 ids from the document cache.
+5. Sort the survivors by the precomputed score (distance decay and rating, with popularity as a tiebreaker), take the top 40, and hydrate their ids from the document cache. Then refine those 40 with the map provider's estimated travel time. The travel-time lookup costs a network call per place, so it runs on 40 candidates, never on 1,400.
 6. Return the first 20, with a cursor that encodes the last score and id so the next page continues from there rather than from an offset.
 
 The write path is short. Validate, update the `places` row and bump `version`, recompute `cell_id`, write the new entry into `overlay[cell_id]` and a tombstone into `overlay[old_cell_id]`, and publish an invalidation for the document cache. If any step fails, the transaction rolls back and the nightly rebuild corrects the index anyway.
@@ -265,7 +265,7 @@ The covering is the heart of the design. You want the fewest cells that guarante
 
 The cover must be a **superset** of the circle: a cell list includes places outside the radius, and the exact filter removes them. Two properties make it work. Cells are hierarchical, so a coarse cell names its children and the covering can be computed once per coarse cell and cached. And rings are cheap to compute: H3's `gridDisk(cell, 2)` returns the 19 cells of a k-ring, and the same covering for neighbouring users is identical, which is what makes the cell cache effective — a coffee shop's street is searched by everyone standing in it.
 
-The precision is chosen from the radius, not guessed. At resolution 8 a cell is about 0.53 km on an edge (roughly 0.92 km between cell centres), so a 1 km radius needs a k-ring of 2 to guarantee coverage of the furthest point of the circle (two rings reach about 1.5 km at the centre-to-centre distance). A 5 km radius uses resolution 7 (2.2 km cells, ring of 3) instead of 8, because a ring of 14 at resolution 8 would mean 400 cell reads.
+The precision is chosen from the radius, not guessed. At resolution 8 a cell is about 0.53 km on an edge (roughly 0.92 km between cell centres), so a 1 km radius needs a k-ring of 2 to guarantee coverage of the furthest point of the circle (two rings reach about 1.5 km at the centre-to-centre distance). A 5 km radius uses resolution 7 (about 5 km² cells, roughly 2.4 km between cell centres, ring of 3) instead of 8, where it would need a ring of 6 and about 127 cell reads.
 
 There is a second reason to cover coarsely and filter exactly: cells are not circles. A 1 km search in a 19-cell covering fetches about 14 km² of land to answer a 3.14 km² circle, so roughly 4.5× the area, and the distance filter throws that away. That overfetch is the price of not doing a 14,000-point scan; it is bounded and cheap arithmetic.
 

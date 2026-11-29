@@ -126,7 +126,7 @@ The cost is that UUIDv4s are random. Inserting them into a B-tree index puts eac
 
 UUIDv7, standardised in RFC 9562 in 2024, keeps the 128-bit UUID format but puts a **48-bit Unix timestamp in milliseconds** first, followed by version bits and **74 random bits**. IDs made later sort later, so inserts go to the end of the index, while two machines making IDs in the same millisecond still almost never collide, because of the random part. <Src id="rfc9562" />
 
-ULID is an older community format with the same layout idea: 48 bits of milliseconds and 80 random bits, written as 26 characters in Crockford base32, such as `01HQ3ZK8Y2N4V6...`. Both are drop-in improvements over UUIDv4 for database keys. Their downside is that the creation time is readable from the ID, which may leak information.
+ULID is an older community format with the same layout idea: 48 bits of milliseconds and 80 random bits, written as 26 characters in Crockford base32, a 32-symbol alphabet that drops the letters I, L, O and U so nobody confuses a digit with a letter, such as `01HQ3ZK8Y2N4V6...`. Both are drop-in improvements over UUIDv4 for database keys. Their downside is that the creation time is readable from the ID, which may leak information.
 
 ### Snowflake: 64 bits, made locally
 
@@ -151,7 +151,7 @@ Snowflake trusts the local clock. Machines are kept in sync by NTP, but there is
 
 ### Ticket servers: one counter, made robust
 
-Flickr's approach keeps a central counter but makes it cheap and available. A dedicated MySQL server holds one table with an auto-increment column, and each request does `REPLACE INTO Tickets64 (stub) VALUES ('a'); SELECT LAST_INSERT_ID();`, which bumps the counter and returns the new value. To remove the single point of failure, Flickr ran **two** ticket servers, one configured to hand out odd numbers and the other even numbers (`auto-increment-increment = 2`, with offsets 1 and 2), and clients round-robin between them. <Src id="flickr-tickets" />
+Flickr's approach keeps a central counter but makes it cheap and available. A dedicated MySQL server holds one table with an auto-increment column, and each request does `REPLACE INTO Tickets64 (stub) VALUES ('a'); SELECT LAST_INSERT_ID();`. `REPLACE` deletes the single existing row and inserts a fresh one, which advances the auto-increment counter, and `LAST_INSERT_ID()` returns the value it landed on. To remove the single point of failure, Flickr ran **two** ticket servers, one configured to hand out odd numbers and the other even numbers (`auto-increment-increment = 2`, with offsets 1 and 2), and clients round-robin between them. <Src id="flickr-tickets" />
 
 The IDs are 64-bit and increasing, but not strictly in time order across the two servers. Each ID costs a round trip. A common improvement is to fetch IDs in **blocks**: an app server asks for a range of 1,000 at once and hands them out from memory, so the ticket server sees one request per 1,000 IDs.
 

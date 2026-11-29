@@ -170,8 +170,8 @@ Two details make the API scale. The session id points into a shared store, not o
 - **Relational data** (users, posts, follows) in a managed SQL database such as Amazon RDS for PostgreSQL or MySQL, or Aurora. One primary takes writes; replicas take reads.
 - **Sessions** in ElastiCache (Redis), keyed `session:{sid}` with a TTL of, say, 24 hours. Losing the cache logs people out, which is acceptable; if not, store sessions in DynamoDB instead.
 - **Hot read data** in the same Redis cluster with [cache-aside](/modules/cache-strategies-and-eviction): `post:{id}`, `user:{id}`, `feed:{user_id}`.
-- **Files** in S3, keyed by content type and id (`images/901.jpg`), served through CloudFront.
-- **Background jobs** as messages in SQS (`{ "type": "resize_image", "key": "images/901.jpg" }`).
+- **Files** in S3, AWS's object store, keyed by content type and id (`images/901.jpg`), served through CloudFront, AWS's CDN.
+- **Background jobs** as messages in SQS (a managed message queue) (`{ "type": "resize_image", "key": "images/901.jpg" }`).
 
 ## High-level design
 
@@ -185,7 +185,7 @@ Two details make the API scale. The session id points into a shared store, not o
 
 ### Stage 1: one server, about 1 to 1,000 users
 
-One EC2 instance runs the web app and a database, with a Route 53 record pointing at an Elastic IP. It costs tens of dollars a month. It is a single point of failure, and the only way to grow is a bigger instance ([vertical scaling](/modules/performance-vs-scalability)). <Src id="primer-aws" />
+One EC2 instance (a virtual server) runs the web app and a database, with a Route 53 record pointing at an Elastic IP (a fixed public address you can move to a replacement instance in seconds). It costs tens of dollars a month. It is a single point of failure, and the only way to grow is a bigger instance ([vertical scaling](/modules/performance-vs-scalability)). <Src id="primer-aws" />
 
 **Symptom that ends it:** at a few hundred requests a second, the database and app fight over CPU and memory, and a disk failure loses everything.
 
@@ -203,7 +203,7 @@ Make web servers **<Term id="stateless">stateless</Term>**: sessions move to Ela
 
 ### Stage 4: take reads off the database, about 1 million users
 
-Add ElastiCache for hot objects, and [read replicas](/modules/replication) for the reads the cache misses. With 40,000 reads a second at a 90% hit ratio, replicas see 4,000 a second; two replicas run at about 40% each. The primary now handles only the 400 writes a second. Code must tolerate <Term id="replication-lag">replication lag</Term>: after a user edits their profile, read it from the primary for a few seconds (read-your-writes).
+Add ElastiCache for hot objects, and [read replicas](/modules/replication) for the reads the cache misses. With 40,000 reads a second at a 90% hit ratio, replicas see 4,000 a second; two replicas run at about 40% each. The primary now handles only the 400 writes a second. Code must tolerate <Term id="replication-lag">replication lag</Term>: after a user edits their profile, read it from the primary for a few seconds (<Term id="read-your-writes">read-your-writes</Term>).
 
 **Symptom that ends it:** daily traffic swings 5× between night and evening, so the fleet is either overloaded at 8 p.m. or idle at 4 a.m., and slow tasks like image resizing make requests time out.
 
@@ -224,7 +224,7 @@ Anything a server keeps between requests pins a user to that server: sessions in
 Read replicas scale reads, not writes: every replica still applies every write. At 400 writes a second a single RDS primary is comfortable; at 10,000 it is not. Steps in order of cost:
 
 1. Make writes cheaper: batch them, drop unneeded indexes, move counters and logs out of the main database.
-2. Move whole tables with a different access pattern elsewhere: sessions and activity streams to DynamoDB, search to OpenSearch.
+2. Move whole tables with a different access pattern elsewhere: sessions and activity streams to DynamoDB, search to OpenSearch (a managed search index).
 3. **Federate**: split by function into separate databases (users, posts, billing).
 4. **Shard**: split one table across databases by a <Term id="shard-key">shard key</Term> such as user id. This is the expensive step, because cross-shard queries and transactions become hard.
 
@@ -238,7 +238,7 @@ An availability zone is one or more data centres with independent power and netw
 - **Cache hit ratio**: the number that decides database read load. A drop from 90% to 70% triples misses, from 4,000 to 12,000 reads a second. Alarm on it, and watch for the <Term id="thundering-herd">thundering herd</Term> when a hot key expires.
 - **Autoscaling lag**: new instances take minutes to boot and warm up. Keep headroom with a 50% CPU target, bake application code into the machine image so boot is fast, and use scheduled scaling before known peaks.
 - **Static and media traffic**: if CloudFront's hit ratio is low, S3 and the network bill grow; set long cache lifetimes with versioned file names.
-- **Connections**: 120 web servers × 20 database connections each = 2,400 connections, enough to exhaust a database. Use a <Term id="connection-pool">connection pool</Term> per server and RDS Proxy in front of the database.
+- **Connections**: 120 web servers × 20 database connections each = 2,400 connections, enough to exhaust a database. Use a <Term id="connection-pool">connection pool</Term> per server and a managed connection multiplexer such as RDS Proxy in front of the database (hundreds of app connections share a few dozen database connections).
 
 ## In the real world
 

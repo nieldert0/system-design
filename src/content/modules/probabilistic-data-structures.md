@@ -152,7 +152,7 @@ One such estimate is very noisy, so HyperLogLog splits the stream into **m bucke
 1. Hash the item to 64 bits.
 2. Use the first b bits to pick a register (m = 2^b registers).
 3. Count the leading zeros in the remaining bits, plus one, and store it in that register if it is bigger than what is there.
-4. To estimate, combine all registers with a harmonic mean, scale by m and a correction constant, and apply small-range and large-range corrections.
+4. To estimate, combine all registers with a harmonic mean (which the smaller register values dominate, so one lucky long run of zeros cannot inflate the estimate), scale by m and a correction constant, and apply small-range and large-range corrections.
 
 The standard error is about **1.04 / √m**. More registers means more accuracy: 4× the memory halves the error. Each register only has to hold a number up to 64, so 6 bits is enough. <Src id="hll-paper" />
 
@@ -191,7 +191,7 @@ A link-redirect service, a bit like the [URL shortener](/modules/url-shortener),
 
 **Step 2, see the saving.** Without the filter, every redirect hits the database: 20,000 lookups/s. With it, the 19,980 clean URLs pass through the filter and about 1% of them, 19,980 × 0.01 ≈ **200 false positives**, still go to the database, plus the 20 real blocked links. That is about **220 lookups/s, a 99% cut**, and no blocked link ever slips past, because there are no false negatives.
 
-**Step 3, let it overfill.** A year later the block list has grown to **2 million** URLs, but nobody resized the filter. Now there are only 9.59/2 ≈ 4.79 bits per item, still with 7 hashes: (1 − e^(−7/4.79))^7 = (1 − 0.232)^7 = 0.768^7 ≈ **0.157**. The false-positive rate is now about **16%**, so about 19,960 × 0.157 ≈ 3,100 clean URLs/s go to the database, fourteen times more than before. Nothing breaks visibly, the database just gets slower. The fix is to rebuild the filter when the item count passes its design n, which is easy because the source of truth is the database. Getting back to 1% needs 2,000,000 × 9.59 bits ≈ 2.4 MB.
+**Step 3, let it overfill.** A year later the block list has grown to **2 million** URLs, but nobody resized the filter. Now there are only 9.59/2 ≈ 4.79 bits per item, still with 7 hashes: (1 − e^(−7/4.79))^7 = (1 − 0.232)^7 = 0.768^7 ≈ **0.157**. The false-positive rate is now about **16%**, so about 19,980 × 0.157 ≈ 3,100 clean URLs/s go to the database, fifteen times more than before. Nothing breaks visibly, the database just gets slower. The fix is to rebuild the filter when the item count passes its design n, which is easy because the source of truth is the database. Getting back to 1% needs 2,000,000 × 9.59 bits ≈ 2.4 MB.
 
 **Step 4, count unique visitors with HyperLogLog.** About 100 million distinct visitors a day. An exact set of 8-byte IDs is at least 100M × 8 = **800 MB per day**. A Redis HyperLogLog uses m = 16,384 registers of 6 bits: 16,384 × 6 = 98,304 bits = **12,288 bytes, about 12 KB**. The standard error is 1.04/√16,384 = 1.04/128 ≈ **0.81%**, so the estimate is typically within about ±810,000 of 100 million (one standard deviation), and within about ±1.6 million 95% of the time. For weekly uniques, merge the seven daily sketches; adding the seven daily counts would count a person who visited every day seven times. <Src id="redis-hll" />
 
@@ -246,7 +246,7 @@ Use a counting Bloom filter (counters instead of bits, about four times the memo
 
 ### How accurate is HyperLogLog for small counts?
 
-Raw HLL is biased for small cardinalities, so implementations switch to a different method there: the original paper uses linear counting on empty registers, and Redis and HyperLogLog++ use a sparse representation that is close to exact for small sets. In practice, a Redis HLL with a few hundred items gives nearly exact answers and uses well under 12 KB.
+Raw HLL is biased for small cardinalities, so implementations switch to a different method there: the original paper uses *linear counting*, which estimates a small count from how many registers are still empty (a set of 100 items touches few of 16,384 registers, and the empty fraction reveals roughly how many items there were), and Redis and HyperLogLog++ use a sparse representation that is close to exact for small sets. In practice, a Redis HLL with a few hundred items gives nearly exact answers and uses well under 12 KB.
 
 ### How do you compute trending topics over a sliding window?
 

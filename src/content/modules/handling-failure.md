@@ -105,7 +105,7 @@ Here is the problem. Your checkout service calls a payment service, which is hav
 Each tool fixes one part of that:
 
 - A **timeout** puts an upper bound on how long you wait, so one slow dependency cannot consume all your threads.
-- A **retry** sends the request again, because many failures are brief: a dropped packet, a server restarting, a leader election.
+- A **retry** sends the request again, because many failures are brief: a dropped packet, a server restarting, a [leader election](/modules/consensus-and-leader-election).
 - **Idempotency** makes a retry safe: an operation is idempotent if doing it twice has the same effect as doing it once. An <Term id="idempotency-key">idempotency key</Term> is the usual way to make a non-idempotent operation, such as "charge $40", behave that way.
 - A **<Term id="circuit-breaker">circuit breaker</Term>** stops calling a dependency that is clearly broken, so you fail fast instead of piling on.
 
@@ -197,7 +197,7 @@ A checkout service at **500 requests/s** calls a payment API. Normally the payme
 | Idempotency keys | Safe retries for any operation | A key store, its storage and expiry, and care around in-progress keys |
 
 - **Retry versus latency.** Each retry adds its wait to the user's latency. Three retries on a 250 ms timeout can push a request close to a second. Retries hide small failures but make slow failures slower.
-- **Hedging versus load.** Instead of waiting for a timeout, some systems send a second copy of a slow request after the p95 latency and take whichever answers first. These <Term id="hedged-requests">hedged requests</Term> cut <Term id="tail-latency">tail latency</Term> but add a few percent of load, and they need idempotent operations.
+- **Hedging versus load.** Instead of waiting for a timeout, some systems send a second copy of a slow request after the p95 latency and take whichever answers first. These <Term id="hedged-requests">hedged requests</Term> cut <Term id="tail-latency">tail latency</Term> at a computable cost: hedging at the p95 duplicates about 5% of requests, so it adds about 5% of load, and they need idempotent operations.
 
 ## Interview tips
 

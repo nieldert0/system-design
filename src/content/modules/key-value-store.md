@@ -68,12 +68,12 @@ quiz:
     explanation: Comparing root hashes tells you in one comparison whether a range matches; only differing subtrees are walked, so repair costs track the divergence, not the dataset.
   - prompt: A single hot key takes 200,000 writes a second. Which approach actually helps?
     options:
-      - Adding more replicas for that key and coalescing writes at the coordinator
-      - Increasing the vector clock size
-      - Larger SSTables
-      - Raising the replication factor to 5
-    correct: 0
-    explanation: The key's partition is one node's problem; replicas spread the read load and write coalescing cuts the write rate, while more replicas alone make each write more expensive.
+      - Raising the replication factor to five so more nodes share it
+      - Giving the key more replicas and batching its writes at the coordinator
+      - Enlarging the vector clock so each write is easier to order
+      - Waiting for larger SSTable files to make compaction rarer
+    correct: 1
+    explanation: The key's partition is one node's problem; replicas spread the read load and batching cuts the write rate, while more replicas alone make every write more expensive. A larger clock or bigger SSTables change nothing about one key's throughput.
   - prompt: Adding one node to a ring of 40 with 150 virtual nodes each moves roughly what share of the data?
     options:
       - All of it
@@ -129,7 +129,7 @@ Show the arithmetic. See [Back-of-the-envelope numbers](/modules/back-of-the-env
 - **Per-node index.** 100 billion keys ÷ 40 nodes = 2.5 billion keys per node × 40 bytes ≈ **100 GB of index**, which fits in 256 GB of RAM with room for the block cache.
 - **Write bandwidth.** 200,000 puts/s × 1 KB = 200 MB/s of client data, and with three replicas about **600 MB/s of network traffic** spread over 40 nodes: 15 MB/s each, trivial for a 10 Gbps link.
 - **Read bandwidth.** 800,000 gets/s × 1 KB = 800 MB/s, or 6.4 Gbps, with R=2 sending two copies: about **1.6 GB/s** of combined response traffic. This is the number that sizes the inter-node network links.
-- **Per-node load.** 1M ÷ 40 = 25,000 requests a second per node, with 20,000 keys in the index per millisecond of work. A node serving from memory or NVMe handles that with a request queue; the ring must spread keys so no node gets far more than its share.
+- **Per-node load.** 1M ÷ 40 = 25,000 requests a second per node, which is 25 requests every millisecond. The index is in RAM, so an index lookup is several microseconds and one indexed disk read is tens; the queue of 25 per millisecond is what the node schedules, and the ring must spread keys so no node gets far more than its share.
 
 The dataset is small by big-data standards. The reasons this is a hard design are replication correctness under failure, conflict handling, and keeping the ring balanced as nodes come and go.
 
@@ -193,7 +193,7 @@ position = md5(key) mod 2^128           # each node holds 150 vnodes on the ring
 preference_list(key) = the first N distinct physical nodes clockwise from position
 ```
 
-On disk each node is a log-structured store: a commit log for durability, a memtable in memory, and immutable SSTable files with a <Term id="bloom-filter">Bloom filter</Term> per file, exactly as [Storage engines](/modules/storage-engines) describes. A get checks the memtable, then each SSTable's Bloom filter, and reads only the files that might contain the key. [Probabilistic data structures](/modules/probabilistic-data-structures) covers the filter sizing.
+On disk each node is a log-structured store: a commit log for durability, a <Term id="memtable">memtable</Term> in memory that buffers recent writes, and immutable <Term id="sstable">SSTable</Term> files (sorted runs of key-value pairs) with a <Term id="bloom-filter">Bloom filter</Term> per file, exactly as [Storage engines](/modules/storage-engines) describes. A get checks the memtable, then each SSTable's Bloom filter, and reads only the files that might contain the key. [Probabilistic data structures](/modules/probabilistic-data-structures) covers the filter sizing.
 
 ## High-level design
 
@@ -212,7 +212,7 @@ On disk each node is a log-structured store: a commit log for durability, a memt
 
 A **write**: the client hashes the key and sends the put to a coordinator. The coordinator computes the preference list, sends the write to all N replicas in parallel with the new vector clock, and waits for W acknowledgements. Each replica appends to its commit log and memtable and returns its new version. If a replica is unreachable, the coordinator writes to the next node on the ring with a **hint** naming the intended owner; that is <Term id="sloppy-quorum">sloppy quorum</Term>-style availability in the Dynamo paper's terms. When W acks arrive, the client gets its answer.
 
-A **read**: the coordinator asks the R replicas in the preference list. Each returns its value and vector clock. The coordinator picks the causally newest version, and if some responses were stale it sends the newest value back to them — **read repair**, which fixes divergence on the spot. If two versions are concurrent siblings, both are returned. If fewer than R replicas answer, the read fails loudly rather than returning stale data, because the client asked for a quorum it did not get.
+A **read**: the coordinator asks the R replicas in the preference list. Each returns its value and vector clock. The coordinator picks the causally newest version, and if some responses were stale it sends the newest value back to them — **read repair**, which fixes divergence on the spot. If two versions are concurrent siblings, both are returned. If fewer than R replicas answer, a read that asked for a quorum fails loudly rather than return whatever the rest had, because the client paid for the guarantee and did not get it; a fast read at R=1 never hits this case, which is the trade the dial exists for.
 
 ## How it works
 

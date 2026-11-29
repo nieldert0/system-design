@@ -29,10 +29,10 @@ sources:
 quiz:
   - prompt: How does a CDN improve performance?
     options:
-      - It makes the database faster
+      - It rewrites queries so the database answers them faster
       - Users get content from nearby edge servers, and your origin skips the requests the CDN answers
-      - It compresses SQL queries
-      - It adds more threads
+      - It compresses SQL queries before they reach the database
+      - It adds more threads to each application server
     correct: 1
     explanation: Both lower latency and lower origin load.
   - prompt: In a pull CDN, when is content fetched from your origin?
@@ -53,34 +53,34 @@ quiz:
     explanation: CDNs steer users with geographic DNS answers, anycast, or both.
   - prompt: You ship a new app.js but users still get the old one for hours. What is the cleanest fix for future releases?
     options:
-      - Set the TTL to zero
+      - Set the TTL to zero so nothing is ever cached anywhere
       - Put a content hash in the file name (app.3f9a.js) so each release is a new URL, and cache it for a year
-      - Purge the whole CDN on every deploy
-      - Turn the CDN off
+      - Purge the whole CDN on every deploy, accepting the cost per path
+      - Turn the CDN off until the new file has propagated to every edge
     correct: 1
     explanation: A new URL is a new cache key, so it can never be stale. Only the small HTML that references it needs a short TTL.
   - prompt: In the worked example, the hit ratio rises from 90% to 98%. What happens to origin traffic?
     options:
-      - It falls by about 8%
+      - It falls by about 8%, tracking the change in hit ratio
       - It falls by 5x, from 100 TB to 20 TB a month
-      - It stays the same
-      - It doubles
+      - It stays the same, because the CDN still serves the same objects
+      - It doubles, because more requests now miss the shield
     correct: 1
     explanation: The origin sees the miss ratio, which goes from 10% to 2%. Small hit-ratio gains are large origin savings.
   - prompt: A popular video segment expires at 300 edges at once. Why does an origin shield help?
     options:
-      - It encrypts the segment
+      - It encrypts each segment on the way out to the edges
       - Edges miss to one shield cache instead of the origin, so the origin sees about one request instead of 300
-      - It makes the TTL longer
-      - It blocks the requests
+      - It makes the TTL longer so the segment never expires at the edges
+      - It blocks the extra requests so the origin never sees them
     correct: 1
     explanation: A shield is a middle cache tier that collapses misses from many edges into one origin fetch.
   - prompt: Why is putting Set-Cookie on a cacheable response dangerous?
     options:
-      - Cookies are too large
+      - Cookies are too large to store in a cache entry
       - A shared cache could store the response and hand one user's cookie or page to other users, so most CDNs refuse to cache it or must be told not to
-      - It disables TLS
-      - It breaks DNS
+      - It disables TLS for every user who loads that page
+      - It breaks DNS resolution for the whole domain
     correct: 1
     explanation: Responses that depend on the user must be marked private or bypass the CDN.
 ---
@@ -118,13 +118,15 @@ The CDN has to send each user to a nearby, healthy PoP. Two techniques, often co
 
 <CdnPullFlow />
 
+The walkthrough traces that cycle for two users: the first user's edge misses, fetches the file from your origin (the slow first request), stores it, and returns it; the second nearby user then gets a hit straight from the edge with no origin involved.
+
 **Push CDNs** have you upload content to the CDN ahead of time, usually as part of a deploy, and you decide when it expires or is replaced. Nothing is fetched on demand, so there is no first-request penalty and no surprise load on the origin, but you pay to store everything and you must manage uploads yourself. Push suits content that changes rarely or must be ready before launch, such as a big game patch or a software release. <Src id="primer" />
 
 ### What gets cached, and for how long
 
 The CDN looks up each request by its **cache key**, by default the host plus path plus query string. Two requests that map to the same key get the same stored response, which is why anything that varies the response (a language header, a device type) must either be in the key or excluded from caching.
 
-How long a response stays fresh is set by HTTP headers from the origin. <Term id="cache-control">`Cache-Control`</Term> carries the rules: `max-age=86400` lets browsers and CDNs reuse it for a day, `s-maxage` overrides that for shared caches like the CDN only, `private` forbids shared caches from storing it, and `no-store` forbids caching entirely. When an entry expires, the edge can *revalidate*: it asks the origin "has this changed since this `ETag`?" and gets a tiny `304 Not Modified` if not. `stale-while-revalidate` lets the edge keep serving the old copy for a while as it refreshes in the background.
+How long a response stays fresh is set by HTTP headers from the origin. <Term id="cache-control">`Cache-Control`</Term> carries the rules: `max-age=86400` lets browsers and CDNs reuse it for a day, `s-maxage` overrides that for shared caches like the CDN only, `private` forbids shared caches from storing it, and `no-store` forbids caching entirely. When an entry expires, the edge can *revalidate*: it asks the origin "has this changed since this `ETag`?" and gets a tiny `304 Not Modified` if not. An `ETag` is just a version fingerprint of the file that the origin computes (often a hash of its contents), so the edge can prove its copy is current without downloading it again. `stale-while-revalidate` lets the edge keep serving the old copy for a while as it refreshes in the background.
 
 ### Getting changes out
 
@@ -143,7 +145,7 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 
 **Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. Users in Asia and Europe see 150-250 ms round trips on every connection.
 
-**Step 2, a CDN at a 90% byte hit ratio.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
+**Step 2, a CDN at a 90% byte <Term id="hit-ratio">hit ratio</Term>.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
 
 **Step 3, raising the hit ratio to 98%.** You find that the player adds a random `?session=` parameter to every segment URL, so the CDN treats each user's request as a different cache key. Dropping that parameter from the key, and adding an origin shield, raises the byte hit ratio to 98%. Origin traffic falls from 100 TB to **20 TB**, another 5x. As with any cache, the origin sees the *miss* ratio, so going from 10% to 2% misses is a 5x cut, even though the hit ratio only moved 8 points. See the same arithmetic in [Cache strategies and eviction](/modules/cache-strategies-and-eviction).
 

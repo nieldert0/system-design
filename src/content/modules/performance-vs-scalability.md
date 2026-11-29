@@ -105,7 +105,7 @@ A service is **<Term id="scalability">scalable</Term>** if adding resources (ser
 
 ### Performance lives inside one request
 
-A performance problem has a cause you can find by following one request: a slow query, a missing <Term id="index">index</Term>, a loop that makes a network call per item (often called an N+1 query), a large uncompressed page, or work that could have been done once and cached. More servers do not help, because each new server runs the same slow request.
+A performance problem has a cause you can find by following one request: a slow query, a missing <Term id="index">index</Term>, a loop that makes a network call per item (often called an <Term id="n-plus-one">N+1 query</Term>), a large uncompressed page, or work that could have been done once and cached. More servers do not help, because each new server runs the same slow request.
 
 You fix it by measuring where one request spends its time. Profiling tools and <Term id="distributed-tracing">distributed tracing</Term> show the breakdown: 5 ms in the app, 200 ms waiting on the database, 40 ms rendering. Then you remove the biggest cost. This is usually the cheapest kind of fix, since it costs engineering time but no extra hardware.
 
@@ -132,7 +132,7 @@ An online shop needs checkout to handle **2,000 requests per second** at peak (a
 
 **Step 1, measure one request.** With a single user, checkout takes about **260 ms**. Tracing shows 12 sequential database queries of about 20 ms each (240 ms), plus 20 ms of app work. That is a performance problem in disguise: every request holds one worker thread for 260 ms.
 
-**Step 2, compute today's capacity.** One worker handles 1 / 0.26 s ≈ 3.8 requests per second. Ten servers × 50 workers = 500 workers, so about 500 × 3.8 ≈ **1,900 requests per second**, just under the target, and that is with every worker 100% busy, which in practice means long queues and terrible tail latency. To run at a safer 60% utilisation, the shop would need about 2,000 / (0.6 × 3.8 × 50) ≈ **18 servers**.
+**Step 2, compute today's capacity.** One worker handles 1 / 0.26 s ≈ 3.8 requests per second. Ten servers × 50 workers = 500 workers, so about 500 × 3.8 ≈ **1,900 requests per second**, just under the target, and that is with every worker 100% busy, which in practice means long queues and terrible tail latency. To run at a safer 60% <Term id="utilisation">utilisation</Term>, the shop would need about 2,000 / (0.6 × 3.8 × 50) ≈ **18 servers**.
 
 **Step 3, fix performance first.** Batching the 12 queries into 2 (one join for the cart and items, one for stock) brings checkout to about 2 × 20 + 20 = **60 ms**. Each worker now handles about 16 requests per second, and at 60% utilisation 2,000 / (0.6 × 16 × 50) ≈ **4 servers** are enough. The shop could even shrink the fleet. Fixing one request turned an 18-server problem into a 4-server one.
 

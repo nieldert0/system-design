@@ -143,7 +143,7 @@ A server at 30% load answers almost at once, because a new request rarely finds 
 
 *average latency ≈ service time / (1 − utilisation)*
 
-where service time is how long the work itself takes and <Term id="utilisation">utilisation</Term> is the fraction of time the server is busy. At 50% busy, latency is twice the service time. At 90%, ten times. At 99%, a hundred times. Real systems differ in the details, but the shape, a curve that bends sharply upward as you approach 100%, holds almost everywhere. That is why pushing a system to full utilisation is the usual way to get high throughput *and* bad latency.
+where service time is how long the work itself takes and <Term id="utilisation">utilisation</Term> is the fraction of time the server is busy. At 50% busy, latency is twice the service time. At 90%, ten times. At 99%, a hundred times. Real systems differ in the details, but the shape, a curve that bends sharply upward as you approach 100%, holds almost everywhere. That is why pushing a system to full utilisation is the usual way to get high throughput *and* bad latency. Adding capacity is the cure: a second server doubles the slots, so the queue drains and latency falls back toward the service time even though each request is no faster.
 
 <QueueWalkthrough />
 

@@ -18,10 +18,10 @@ sources:
 quiz:
   - prompt: With plain hash(key) mod N, what happens when you add a server?
     options:
-      - Only a few keys move
+      - Only the keys held by the new server move across
       - Almost every key maps to a different server
-      - Nothing changes
-      - Keys are deleted
+      - Nothing changes until the cache is next flushed
+      - Keys are rehashed and split evenly between servers
     correct: 1
     explanation: Changing N changes nearly every result of the modulo.
   - prompt: With consistent hashing and n servers, roughly what share of keys moves when one server is added?
@@ -34,18 +34,18 @@ quiz:
     explanation: Only keys in the new server's arc of the ring move.
   - prompt: How is a key assigned to a server on the ring?
     options:
-      - The nearest server counter-clockwise
+      - The nearest server counter-clockwise from the key
       - The first server found going clockwise from the key's hash
-      - A random server
-      - The server with the most memory
+      - A random server drawn from the ring's members
+      - The server that currently holds the most free memory
     correct: 1
     explanation: Walk clockwise to the next server position.
   - prompt: Why use virtual nodes?
     options:
-      - To save memory
-      - To place each server at many ring points so load is even and a failed server's keys spread over many others
-      - To encrypt keys
-      - To avoid hashing
+      - To give each server a single ring point and cut the lookup cost
+      - To give each server many ring points, so load evens out and one failure is absorbed by many peers
+      - To encrypt each key with a per-server salt before it reaches the ring
+      - To remove the ring and fall back to plain modulo hashing
     correct: 1
     explanation: Many points per server smooth out uneven arcs.
   - prompt: In the worked example, a cache cluster grows from 4 to 5 nodes and serves 10,000 reads/s. With mod-N hashing, about how many reads/s miss right after the change?
@@ -111,7 +111,7 @@ With only a few servers placed at random, the arcs between them are uneven. With
 
 **<Term id="virtual-node">Virtual nodes</Term>** (vnodes) fix both. Each physical server is hashed to many positions, for example `"cache-a#0"` to `"cache-a#255"`. Each server now owns many small arcs scattered round the ring, so its total share averages out close to 1/n. When it fails, each of its small arcs passes to a different neighbour, so the load spreads over every other server instead of one. A bigger server can be given more virtual nodes so it takes a proportionally bigger share. <Src id="wiki-ch" /> <Src id="dynamo" />
 
-How even does it get? With v virtual nodes per server, the load imbalance falls roughly like 1/√v. In practice, 100 to 200 virtual nodes per server keep every server within about 10% of the average, at the cost of a lookup table of a few thousand entries, which is trivial.
+How even does it get? A server's share is the sum of its v arcs, and the spread of a sum of v random terms shrinks as the square root of v, so the *relative* imbalance falls roughly like 1/√v. In practice, 100 to 200 virtual nodes per server keep every server within about 10% of the average, at the cost of a lookup table of a few thousand entries, which is trivial.
 
 ### Replication on the ring
 
@@ -131,7 +131,7 @@ A cache cluster has **4 nodes** and serves **10,000 reads/s** with a 95% <Term i
 
 **Step 2, a ring with 4 physical positions.** The new node lands somewhere on the ring and takes part of one neighbour's arc. Say it takes 15% of the ring. Now 15% of keys move, all from a single node, and the database sees about 10,000 × 0.15 = 1,500 extra misses for a while, which it can handle. But the load is uneven: the neighbour it split from now owns perhaps 10% while another node still owns 35%.
 
-**Step 3, a ring with 200 virtual nodes per server.** The new node's 200 positions are spread around the ring and take small slices from all four old nodes. It ends up with close to **20%** (1/5) of the ring, taken about 5% from each old node. The extra database load is about 10,000 × 0.20 = **2,000 misses/s** at first, falling as the new node warms, which is under the 2,500 limit. Every node now holds 20% ± a few percent.
+**Step 3, a ring with 200 virtual nodes per server.** The new node's 200 positions are spread around the ring and take small slices from all four old nodes. It ends up with close to **20%** (1/5) of the ring, taken about 5% from each old node. That is 10,000 × 0.20 = **2,000 reads/s** that used to hit and now miss on the empty node; on top of the usual 500/s miss rate the database sees about **2,500/s** — right at its limit, then falling fast as the new node warms. Every node now holds 20% ± a few percent.
 
 **Step 4, a node fails.** With vnodes, the failed node's 20% is spread across the four survivors, about 5% each, so each goes from 20% to 25% of traffic. Without vnodes, its whole arc would land on one neighbour, taking that node from 20% to 40%, double its normal load, at the worst possible time.
 
@@ -178,7 +178,7 @@ The new node takes ownership of its ranges, and the data for those ranges must b
 
 ### How do clients know where the ring's servers are?
 
-Either every client holds the ring and gets updates from a config service or a gossip protocol (Cassandra drivers are token-aware and route straight to a replica), or clients talk to any node or a proxy, which forwards to the owner. Redis Cluster replies with a `MOVED` redirect when a client asks the wrong node, and the client updates its slot map.
+Either every client holds the ring and gets updates from a config service or a gossip protocol (nodes swap state with random peers until every member agrees on the current membership), or clients talk to any node or a proxy, which forwards to the owner. Cassandra drivers are token-aware and route straight to a replica without a hop. Redis Cluster replies with a `MOVED` redirect when a client asks the wrong node, and the client updates its slot map.
 
 ### How is consistent hashing different from range partitioning?
 

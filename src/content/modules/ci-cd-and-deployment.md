@@ -46,11 +46,11 @@ quiz:
   - prompt: What is continuous integration?
     options:
       - Merging small changes to the main branch often, with an automated build and test on each one
-      - Writing code without tests
-      - Running only manual QA
-      - Deploying once a quarter
+      - Freezing the main branch until a release engineer assembles a monthly build
+      - Running the full test suite once, by hand, before each quarterly release
+      - Letting each developer keep a long-lived branch that merges at the end of the project
     correct: 0
-    explanation: Frequent small merges plus automated checks catch integration problems early.
+    explanation: Frequent small merges plus automated checks catch integration problems within minutes, while the change is still small and fresh.
   - prompt: What is the difference between continuous delivery and continuous deployment?
     options:
       - Deployment is only for mobile apps
@@ -134,7 +134,7 @@ The second half is the **deployment strategy**: how the new version replaces the
 
 ### The pipeline
 
-A commit to the main branch triggers the pipeline. It runs fast checks first (lint, unit tests), then builds **one versioned artifact**, usually a [container image](/modules/docker) tagged with the commit hash, and runs slower integration tests against it. That same artifact is then deployed to staging and, after it passes there, promoted to production. Any failed stage stops the pipeline. <Src id="wiki-ci" /> <Src id="wiki-cd" />
+A commit to the main branch triggers the pipeline: the Git host sends a webhook to the CI server, which starts a run for that commit. It runs fast checks first (lint, unit tests), then builds **one versioned artifact**, usually a [container image](/modules/docker) tagged with the commit hash, and runs slower integration tests against it. That same artifact is then deployed to staging and, after it passes there, promoted to production. Any failed stage stops the pipeline. <Src id="wiki-ci" /> <Src id="wiki-cd" />
 
 The "build once, promote the same bytes" rule matters. If each environment rebuilds from source, production may get a different dependency version than the one you tested, and "it passed staging" stops meaning anything.
 
@@ -165,7 +165,7 @@ A checkout service handles **5,000 requests/s** at a normal error rate of **0.1%
 
 **Option A, recreate or all-at-once.** Every request sees the bug. Over 10 minutes, 5,000 × 0.02 × 600 s = **60,000 failed checkouts**. Rollback means redeploying 2.6, another few minutes of failures, so call it 70,000 or more.
 
-**Option B, rolling update** across 20 pods with `maxSurge: 25%`, about 1 minute per batch of 5. After 4 minutes all pods run 2.7. Failures ramp from 25% of traffic to 100%, so the 10 minutes cost roughly 50,000 failures, and the rollback is another 4-minute rolling update. Rolling avoids downtime; it does not limit blast radius much.
+**Option B, rolling update** across 20 pods with `maxSurge: 25%` (up to 5 extra pods exist during the rollout, so 25 pods replace 20) at about 1 minute per batch of 5 (time to pull the image, start the pods and have them pass readiness). New pods enter the load balancer only as they pass readiness, so the share of traffic on 2.7 climbs in steps and reaches 100% after 4 minutes. Failures ramp roughly linearly over those 4 minutes, so on average about half of the 100 requests/s the bug hits are on 2.7, and the ramp costs about 0.5 × 100 × 240 s ≈ 12,000 failures; the remaining 6 minutes at full 2% cost another 100 × 360 s = 36,000, so roughly 48,000 before the rollback, which is itself another 4-minute rolling update. Rolling avoids downtime; it does not limit blast radius much.
 
 **Option C, blue-green.** The switch is instant, so failures run at the full 2% for the 10 minutes, about 60,000, but rollback is a single switch back to blue, taking seconds. Blue-green makes recovery fast, not exposure small.
 

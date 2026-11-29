@@ -10,7 +10,7 @@
 	];
 	const steps: FlowStep[] = [
 		{ caption: 'Normal: all traffic goes to the primary region, and the database ships changes to the other region asynchronously, about 1 s behind.', moves: [{ from: 'dns', to: 'a' }, { from: 'dba', to: 'dbb', label: 'async, ~1 s lag' }], visible: ['dns', 'a', 'b', 'dba', 'dbb'] },
-		{ caption: 'The primary region fails. Health checks from three locations fail for 3 minutes in a row, so the on-call declares a regional failover.', moves: [{ from: 'dns', to: 'a', fail: true }], visible: ['dns', 'a', 'b', 'dba', 'dbb'] },
+		{ caption: 'The primary region fails. Health checks from three locations fail three checks in a row, about 90 s, so the on-call declares a regional failover.', moves: [{ from: 'dns', to: 'a', fail: true }], visible: ['dns', 'a', 'b', 'dba', 'dbb'] },
 		{ caption: 'Promote the replica: writes from its last second of lag are lost. That loss is the RPO.', moves: [{ from: 'dbb', to: 'b', label: 'promoted' }], visible: ['dns', 'a', 'b', 'dba', 'dbb'] },
 		{ caption: 'Repoint DNS (60 s TTL) and scale up the standby. The time from failure until users are served again is the RTO.', moves: [{ from: 'dns', to: 'b', label: 'TTL 60 s' }], visible: ['dns', 'a', 'b', 'dba', 'dbb'] }
 	];

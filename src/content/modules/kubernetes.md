@@ -45,12 +45,12 @@ sources:
 quiz:
   - prompt: What is a pod?
     options:
-      - A container image
-      - A physical server
+      - A single container image pulled from a registry and started on a node
+      - A physical machine in the cluster that hosts one application
       - The smallest deployable unit, one or more containers that share network and storage
-      - A load balancer
+      - A virtual IP that load-balances traffic across the containers behind it
     correct: 2
-    explanation: Most pods run one main container; helpers (sidecars) can share the pod.
+    explanation: Most pods run one main container; helpers (sidecars) can share the pod's network and volumes.
   - prompt: You declare "3 replicas" in a Deployment. One pod crashes. What happens?
     options:
       - Nothing until an engineer acts
@@ -132,7 +132,7 @@ The central idea is **desired state**. You do not tell Kubernetes "start a conta
 A **<Term id="control-plane">control plane</Term>** manages a set of worker **nodes** (the machines that run your containers). The control plane has four main parts: <Src id="k8s-components" />
 
 - The **API server** is the front door. Every change, from `kubectl apply` to a controller updating status, goes through it.
-- **etcd** is a consistent key-value store that holds all cluster state. It uses the Raft consensus protocol across 3 or 5 members, so it survives the loss of a minority of them.
+- **etcd** is a consistent key-value store that holds all cluster state. It uses the Raft consensus protocol across 3 or 5 members: one member is elected leader and orders every write, and a write counts as committed only once a majority of members have stored it, so the store survives the loss of a minority of them.
 - The **scheduler** picks a node for each new pod.
 - **Controllers** watch the state and act on it (more below).
 
@@ -163,7 +163,7 @@ The kubelet runs two kinds of <Term id="health-check">health check</Term> agains
 
 ### Services and traffic
 
-A **Service** gives a set of pods one stable DNS name and virtual IP and spreads traffic across the ones that are *ready*, so callers never track pod IPs. This is [service discovery](/modules/service-discovery) built into the platform. A component on every node (kube-proxy, or an eBPF-based replacement such as Cilium) programs the node so that connections to the Service's IP go to one of its pods. An **Ingress** or the newer **Gateway API** routes outside HTTP traffic to Services, much like a [reverse proxy](/modules/reverse-proxies-api-gateways). <Src id="k8s-service" />
+A **Service** gives a set of pods one stable DNS name and virtual IP and spreads traffic across the ones that are *ready*, so callers never track pod IPs. This is [service discovery](/modules/service-discovery) built into the platform. A component on every node (kube-proxy, or an eBPF-based replacement such as Cilium, which programs the kernel's packet handling directly instead of writing iptables rules) programs the node so that connections to the Service's IP go to one of its pods. An **Ingress** or the newer **Gateway API** routes outside HTTP traffic to Services, much like a [reverse proxy](/modules/reverse-proxies-api-gateways). <Src id="k8s-service" />
 
 ### Scaling
 
@@ -196,7 +196,7 @@ An API runs as a Deployment of **6 replicas**. Each pod requests **500m CPU** an
 
 ## Trade-offs
 
-- **Power against complexity.** Kubernetes solves scheduling, healing and scaling, but it has many moving parts (networking plugins, ingress controllers, RBAC, upgrades every few months) and a steep learning curve. A handful of services may be better served by a managed platform such as Cloud Run, ECS or plain VMs behind a [load balancer](/modules/load-balancers).
+- **Power against complexity.** Kubernetes solves scheduling, healing and scaling, but it has many moving parts (networking plugins, ingress controllers, <Term id="rbac">RBAC</Term>, upgrades every few months) and a steep learning curve. A handful of services may be better served by a managed platform such as Cloud Run, ECS or plain VMs behind a [load balancer](/modules/load-balancers).
 - **Managed against self-run.** Managed offerings run the control plane for you; self-hosting means operating etcd, certificates and upgrades yourself.
 - **Stateless is easy, stateful is harder.** Databases on Kubernetes need StatefulSets, persistent volumes and careful handling of failover; many teams keep them on managed database services. <Src id="k8s-sts" />
 - **Requests set too high waste money; too low hurt latency.** The scheduler packs by request, so inflated requests leave nodes mostly idle, while low requests let busy neighbours squeeze each other's CPU.

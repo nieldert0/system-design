@@ -54,20 +54,20 @@ sources:
 quiz:
   - prompt: What does encryption in transit protect against?
     options:
-      - Bugs in your code
-      - A full disk
-      - Slow queries
-      - Someone reading or changing data as it crosses the network
-    correct: 3
-    explanation: TLS keeps traffic between client and server, and between services, private and intact.
+      - Attackers guessing user passwords
+      - A stolen backup disk
+      - Someone reading or changing packets as they travel the network
+      - A query returning too many rows
+    correct: 2
+    explanation: TLS keeps traffic between client and server, and between services, private and intact while it crosses the network. Password guessing and stolen disks are other layers' problems.
   - prompt: What is the main defence against SQL injection?
     options:
-      - Longer passwords
-      - Hiding error messages
-      - Parameterised queries, so user input is never parsed as SQL
-      - Using NoSQL
+      - Escaping single quotes in the input
+      - A blocklist of SQL keywords in the input
+      - Parameterised queries, so input is never parsed as SQL code
+      - Switching to a NoSQL database
     correct: 2
-    explanation: Bound parameters keep data and code separate, whatever characters the input contains.
+    explanation: Bound parameters keep the data and the code separate, whatever characters the input contains. Escaping and blocklists fail on an input the author did not think of.
   - prompt: How should passwords be stored?
     options:
       - Encrypted with a key in the config file
@@ -78,12 +78,12 @@ quiz:
     explanation: Slow salted hashes make stolen password tables very expensive to crack.
   - prompt: Where should API keys and database passwords live?
     options:
-      - In the front-end bundle
-      - In log messages
-      - In the git repository
+      - Committed with the app config, encrypted in the repo
+      - In the front-end bundle, behind the login
       - In a secrets manager, injected at run time
-    correct: 3
-    explanation: Secrets in code leak through history, forks, build logs and container images.
+      - In log lines that only staff can read
+    correct: 2
+    explanation: Secrets in code or config leak through history, forks, build logs and container images; injecting them at run time keeps them out of every artifact.
   - prompt: "In the worked example, 10 million unsalted SHA-256 password hashes leak. Why is that much worse than 10 million bcrypt hashes with per-user salts?"
     options:
       - SHA-256 hashes are shorter
@@ -165,7 +165,7 @@ API keys, database passwords and signing keys never go in source code, container
 
 No single control is perfect, so you layer them, and an attacker has to beat every layer, not just one. <Src id="wiki-did" /> A typical stack, from the outside in:
 
-1. **Edge:** a <Term id="cdn">CDN</Term> absorbs volumetric DDoS traffic, and a <Term id="waf">web application firewall</Term> blocks known attack patterns.
+1. **Edge:** a <Term id="cdn">CDN</Term> absorbs volumetric DDoS (distributed denial of service) traffic, where thousands of compromised machines flood you with requests at once, and a <Term id="waf">web application firewall</Term> blocks known attack patterns.
 2. **Gateway:** <Term id="rate-limiting">rate limiting</Term> on login, signup and other expensive endpoints (see [Rate limiting](/modules/rate-limiting)), and <Term id="authentication">authentication</Term> on every request.
 3. **Network:** databases and internal services sit in private subnets with no public address; security groups allow only the ports and callers each needs.
 4. **Service:** <Term id="authorization">authorization</Term> checks for the specific object, input validation, and parameterised queries.
@@ -184,7 +184,7 @@ A consumer app has **10 million users**. An attacker finds an SQL injection bug 
 **Design B: bcrypt, work factor 12, per-user salt.** The same GPU manages roughly **1,500 bcrypt guesses a second** at that cost. The salt means each guess tests one user only.
 
 - The same 8-character space for **one** user: 2.8 × 10¹² / 1,500 ≈ 1.9 × 10⁹ seconds, about **60 years**.
-- Even a 10,000-word list of common passwords, tried against every user, is 10¹¹ / 1,500 ≈ 770 days, about two years of GPU time to catch only the weakest passwords.
+- Even a 10,000-word list of common passwords, tried against every user, is 10,000 × 10 million = 10¹¹ hash checks, and 10¹¹ / 1,500 ≈ 770 days: about two years of GPU time to catch only the weakest passwords.
 
 The difference is about a factor of 10⁷ in attacker cost, from one design decision.
 
@@ -197,7 +197,7 @@ The difference is about a factor of 10⁷ in attacker cost, from one design deci
 - **AWS KMS.** Keys are created and used inside KMS and never exported in plain form. Services such as S3, EBS and RDS use envelope encryption: KMS hands out a data key (`GenerateDataKey`), the service encrypts with it and stores only the encrypted copy of the key. Automatic rotation of customer-managed keys is off by default and, when enabled, rotates yearly by default; old key versions are kept so existing data still decrypts. <Src id="aws-kms" />
 - **HashiCorp Vault.** Beyond storing static secrets, its database secrets engine creates a fresh database user for each service on demand, with a lease (a time limit, `default_ttl` and `max_ttl` on the role) after which Vault revokes it. A leaked credential stops working on its own.
 - **AWS WAF and Cloudflare.** Both ship managed rule sets for common attacks such as SQL injection and XSS patterns, plus rate-based rules that block an IP once it exceeds a request count over a window (five minutes by default in AWS WAF). They are a useful outer layer, not a substitute for parameterised queries.
-- **Let's Encrypt.** Made TLS free and automated. Certificates last 90 days, so renewal must be automated with an ACME client such as certbot, and short lifetimes limit how long a stolen key stays useful.
+- **Let's Encrypt.** Made TLS free and automated. Certificates last 90 days, so renewal must be automated with an ACME client such as certbot (ACME is the protocol Let's Encrypt uses to prove you control the domain and fetch a certificate), and short lifetimes limit how long a stolen key stays useful.
 
 ## Trade-offs
 
@@ -233,7 +233,7 @@ The difference is about a factor of 10⁷ in attacker cost, from one design deci
 
 ### Encryption at rest is on. Why isn't the data safe?
 
-Because disk encryption is transparent to anything running with the application's permissions. If an attacker gets SQL injection or the app's credentials, the database decrypts rows for them like any other query. Encryption at rest protects lost hardware, leaked snapshots and backups. Against application-level attacks you need input safety, least privilege, and for the most sensitive fields (card numbers, national IDs) application-level encryption or tokenisation, where only one narrow service holds the key.
+Because disk encryption is transparent to anything running with the application's permissions. If an attacker gets SQL injection or the app's credentials, the database decrypts rows for them like any other query. Encryption at rest protects lost hardware, leaked snapshots and backups. Against application-level attacks you need input safety, least privilege, and for the most sensitive fields (card numbers, national IDs) application-level encryption or tokenisation, where the stored value is a meaningless placeholder that only one narrow service can map back to the real data.
 
 ### How do services authenticate to each other?
 
@@ -245,7 +245,7 @@ Support two valid versions at once. Issue the new secret, deploy services that a
 
 ### How do you defend against DDoS?
 
-In layers. A CDN or anycast network soaks up volumetric floods far from your servers. A WAF and per-IP and per-account rate limits handle application-level floods, which look like real requests. Autoscaling buys time but costs money, so cap it. Make expensive endpoints, such as search and login, cheap to reject early, before they touch the database.
+In layers. A CDN or <Term id="anycast">anycast</Term> network soaks up volumetric floods far from your servers. A WAF and per-IP and per-account rate limits handle application-level floods, which look like real requests. Autoscaling buys time but costs money, so cap it. Make expensive endpoints, such as search and login, cheap to reject early, before they touch the database.
 
 ### What do you log, and what must you never log?
 

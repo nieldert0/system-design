@@ -38,10 +38,10 @@ sources:
 quiz:
   - prompt: In Unix, what is a file descriptor?
     options:
-      - A file's name
-      - A small integer a process uses to refer to an open file, socket or pipe
-      - A permission bit
-      - A disk block
+      - A file's name on disk
+      - A small integer naming one open file, socket or pipe
+      - A permission bit on the file
+      - A block of disk space
     correct: 1
     explanation: Files, sockets and pipes are all reached through file descriptors.
   - prompt: What does chmod 640 mean?
@@ -162,7 +162,7 @@ A reverse proxy runs as a systemd service on a host with the default limit of 1,
 2. **Watch it fail.** Traffic grows to 600 concurrent clients. The 504th `accept()` returns `EMFILE`. New clients see connection resets or timeouts, while CPU sits at 10%. `ls /proc/$(pidof proxy)/fd | wc -l` prints 1024.
 3. **Fix it properly.** Raising `ulimit -n` in your SSH session does nothing for the service, because limits are per process and inherited from the parent, and the service's parent is systemd. Set `LimitNOFILE=65536` in the unit file, run `systemctl daemon-reload` and restart. New ceiling: (65,536 - 17) / 2, about **32,750 clients**.
 4. **Check the cost.** Each open socket costs a few KB of kernel memory plus the proxy's own buffers. At 32,000 clients and about 16 KB per connection pair, that is about 500 MB, comfortably within a 4 GB box. The limit was never protecting anything important.
-5. **The disk-full twist.** A week later `df -h` shows `/var` at 100%, but `du -sh /var/*` adds up to 40%. Someone `rm`-ed a 30 GB `access.log` that the proxy still had open. `lsof +L1` lists open files with zero links and shows the culprit. Truncating with `: > /proc/<pid>/fd/<n>`, or reloading the proxy so it reopens its logs, frees the space. The real fix is log rotation that signals the process to reopen its files.
+5. **The disk-full twist.** A week later `df -h` shows `/var` at 100%, but `du -sh /var/*` adds up to 40%. Someone `rm`-ed a 30 GB `access.log` that the proxy still had open. `lsof +L1` lists open files with zero links and shows the culprit. Truncating the file through the descriptor the process still holds, `: > /proc/<pid>/fd/<n>` (which writes nothing and resets the file's length to zero), or reloading the proxy so it reopens its logs, frees the space. The real fix is log rotation that signals the process to reopen its files.
 
 ## In the real world
 
@@ -195,7 +195,7 @@ A reverse proxy runs as a systemd service on a host with the default limit of 1,
 
 ### How many connections can one Linux server hold?
 
-The descriptor limit is the first wall, and it is a configuration choice; millions are possible. Past that, each connection costs kernel memory for socket buffers, and the client side runs out of ephemeral ports (about 28,000 by default) per destination address and port. Well-tuned event-loop servers hold a million idle connections on one box; the real ceiling is usually memory and the work each connection generates.
+The descriptor limit is the first wall, and it is a configuration choice; millions are possible. Past that, each connection costs kernel memory for socket buffers, and the client side runs out of *ephemeral ports* (the short-lived source ports the kernel hands out for outgoing connections, about 28,000 per destination address and port). Well-tuned event-loop servers hold a million idle connections on one box; the real ceiling is usually memory and the work each connection generates.
 
 ### What is the difference between a hard link and a symbolic link?
 

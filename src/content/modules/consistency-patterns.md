@@ -136,13 +136,13 @@ A social app stores profiles in PostgreSQL with **one primary and four asynchron
 
 **Step 1, the bug.** Alice changes her name from "Al" to "Alice". The write commits on the primary at t = 0. Her browser reloads the profile at t = 80 ms, and the read goes to a random replica. With an average lag of 200 ms, most replicas will not have applied the change at 80 ms, so most of these reloads show "Al". To Alice, the save looks broken. This is what eventual consistency looks like from the user's side.
 
-**Step 2, fix it with strong consistency everywhere.** Send all 50,000 reads/s to the primary. The bug disappears, but the primary was sized for writes plus a share of reads, and now carries everything. The four replicas become pointless. This is the expensive, wrong fix.
+**Step 2, fix it with strong consistency everywhere.** Send all 50,000 reads/s to the primary. The bug disappears, but the primary was sized to serve its 200 writes/s plus a share of reads, say a quarter of the traffic at 12,500 reads/s. Moving every read onto it quadruples its read load while the four replicas sit idle. This is the expensive, wrong fix.
 
 **Step 3, fix it with read-your-writes.** After any write, the app stores a "last wrote at" timestamp in the user's session and routes that user's reads to the primary for the next **5 seconds** (comfortably above the 2 s p99 lag). Load on the primary: 200 writers a second, each making about 10 reads in their 5-second window, is **about 2,000 reads/s**, or 4% of total reads. The other 48,000 reads/s stay on replicas. Alice sees her new name immediately. Bob, viewing her profile from another session, may see "Al" for a few hundred milliseconds, which nobody will notice.
 
 A sharper version avoids the timer: the primary returns the write's position in its log (in PostgreSQL, the LSN), the app keeps it in the session, and a replica only serves that session once it has replayed past that position.
 
-**Step 4, the second glitch.** Bob refreshes a comment thread twice. The first request hits replica 1 (50 ms behind) and shows Alice's new reply. The second hits replica 3 (1.5 s behind) and the reply is gone. That is a violation of monotonic reads. Fix: pin each session to one replica by hashing the user id, and only move it if that replica fails. No extra load anywhere.
+**Step 4, the second glitch.** Bob refreshes a comment thread twice. The first request hits replica 1, say 50 ms behind, and shows Alice's new reply. The second hits replica 3, say 1.5 s behind, and the reply is gone. That is a violation of monotonic reads. Fix: pin each session to one replica by hashing the user id, and only move it if that replica fails. No extra load anywhere.
 
 **Step 5, where strong consistency really is needed.** Usernames must be unique. Two people try to claim "alice" 100 ms apart. If the check "does this name exist?" reads a lagging replica, both checks pass and both inserts are attempted. Here the check and the insert must happen on the primary inside one <Term id="transaction">transaction</Term> with a unique index, so the second insert fails cleanly. One feature, one model.
 
