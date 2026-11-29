@@ -20,6 +20,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Cache_stampede
     license: CC BY-SA 4.0
     use: reworded
+  - id: redis-eviction
+    title: Key eviction, Redis
+    url: https://redis.io/docs/latest/develop/reference/eviction/
+    license: cited
+    use: reworded
+  - id: memcached-protocol
+    title: memcached protocol and LRU notes, memcached project
+    url: https://raw.githubusercontent.com/memcached/memcached/master/doc/protocol.txt
+    license: cited
+    use: reworded
 quiz:
   - prompt: In cache-aside, who loads data into the cache on a miss?
     options:
@@ -161,8 +171,8 @@ Three fixes, which you can combine:
 
 ## In the real world
 
-- **Redis.** Eviction is set by `maxmemory` (the memory cap) and `maxmemory-policy`. The default policy is `noeviction`, which rejects writes when memory is full, so a cache deployment must change it. Common choices are `allkeys-lru` (any key can be evicted), `volatile-lru` (only keys with a TTL), `allkeys-lfu`, and `volatile-ttl` (evict keys closest to expiry). Redis's LRU is approximate: it samples `maxmemory-samples` keys (default 5) and evicts the oldest of the sample, which saves memory and is close to true LRU.
-- **Memcached.** Uses LRU per slab class (memory is split into pools by item size), with a segmented LRU that keeps hot, warm, and cold lists so a burst of one-off reads cannot push out steadily used items. There is no persistence, so every restart is a cold cache.
+- **Redis.** Eviction is set by `maxmemory` (the memory cap) and `maxmemory-policy`. The default policy is `noeviction`, which rejects writes when memory is full, so a cache deployment must change it. Common choices are `allkeys-lru` (any key can be evicted), `volatile-lru` (only keys with a TTL), `allkeys-lfu`, and `volatile-ttl` (evict keys closest to expiry). Redis's LRU is approximate: it samples `maxmemory-samples` keys (default 5) and evicts the oldest of the sample, which saves memory and is close to true LRU. <Src id="redis-eviction" />
+- **Memcached.** Uses LRU per slab class (memory is split into pools by item size), with a segmented LRU that keeps hot, warm, and cold lists so a burst of one-off reads cannot push out steadily used items. There is no persistence, so every restart is a cold cache. <Src id="memcached-protocol" />
 - **Facebook's memcache fleet.** Their 2013 paper describes *leases*: on a miss, memcache hands one client a token to refill the key and tells the others to wait briefly. That single mechanism fixes both thundering herds and stale sets from racing writers, and it is the production version of request coalescing.
 - **Caffeine (Java in-process cache).** Uses W-TinyLFU, which combines a small LRU window with a frequency sketch. Its benchmarks show higher hit ratios than plain LRU on most real traces, which is why it replaced Guava's cache in many services.
 

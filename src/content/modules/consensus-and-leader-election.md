@@ -175,7 +175,7 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 
 ## In the real world
 
-- **etcd.** A Raft-based key-value store and the brain of [Kubernetes](/modules/kubernetes): every object in a cluster lives there. Defaults are a 100 ms heartbeat (`--heartbeat-interval`) and a 1,000 ms election timeout (`--election-timeout`); the docs recommend 3 or 5 members and warn that a 7-member cluster rarely makes sense. <Src id="etcd-faq" />
+- **etcd.** A Raft-based key-value store and the brain of [Kubernetes](/modules/kubernetes): every object in a cluster lives there. Defaults are a 100 ms heartbeat (`--heartbeat-interval`) and a 1,000 ms election timeout (`--election-timeout`); the docs recommend an odd number of members, note that 5 tolerates two failures and is enough in most cases, and warn that a cluster should have no more than seven nodes because larger clusters slow writes. <Src id="etcd-faq" />
 - **ZooKeeper.** Uses Zab. Applications build leader election and locks on its ephemeral sequential nodes: each candidate creates a node that disappears when its session ends, and the one with the lowest sequence number is leader. Kafka relied on it for controller election until KRaft, Kafka's own Raft, replaced it in Kafka 4.0.
 - **Kubernetes Lease objects.** Controllers such as kube-scheduler run several replicas and elect one with a Lease in the API server (backed by etcd), with defaults of a 15 s lease duration, 10 s renew deadline and 2 s retry period.
 - **CockroachDB and TiKV.** Split data into ranges of a few hundred megabytes, and each range is its own Raft group of usually 3 replicas. One cluster runs thousands of small Raft groups, which spreads leadership and load across the nodes.

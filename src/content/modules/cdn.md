@@ -16,6 +16,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Content_delivery_network
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-cloudfront
+    title: "Amazon CloudFront developer guide: cache policies and points of presence"
+    url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html
+    license: cited
+    use: reworded
+  - id: fastly-purge
+    title: "Purging and soft purging, Fastly documentation"
+    url: https://www.fastly.com/documentation/guides/concepts/purging/
+    license: cited
+    use: reworded
 quiz:
   - prompt: How does a CDN improve performance?
     options:
@@ -143,9 +153,9 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 
 ## In the real world
 
-- **Amazon CloudFront.** A pull CDN with more than 600 PoPs plus regional edge caches as a middle tier, and Origin Shield as an optional extra layer. Cache behaviour is set per path with cache policies; the default TTL is 24 hours when the origin sends no `Cache-Control`. Invalidations are charged per path after the first 1,000 a month, which is one more reason to version file names.
+- **Amazon CloudFront.** A pull CDN with more than 600 PoPs plus regional edge caches as a middle tier, and Origin Shield as an optional extra layer. Cache behaviour is set per path with cache policies; the default TTL is 24 hours when the origin sends no `Cache-Control`. Invalidations are charged per path after the first 1,000 a month, which is one more reason to version file names. <Src id="aws-cloudfront" />
 - **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge.
-- **Fastly.** Built on Varnish, configured in VCL or through its API. Purges propagate globally in about 150 ms, and *surrogate keys* let you tag responses (for example `product-42`) and purge every URL with that tag at once, which suits news and e-commerce sites with content that changes.
+- **Fastly.** Built on Varnish, configured in VCL or through its API. Purges propagate globally in about 150 ms, and *surrogate keys* let you tag responses (for example `product-42`) and purge every URL with that tag at once, which suits news and e-commerce sites with content that changes. <Src id="fastly-purge" />
 - **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet.
 
 ## Trade-offs

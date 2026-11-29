@@ -238,7 +238,7 @@ Places are also copied into a document cache keyed by id. Documents are small an
 
 **Step 4, the read path.** A search for a point in Singapore at 1.2834, 103.8607 with a 1 km radius:
 
-1. Convert the point to an H3 cell at resolution 8, where a cell averages **0.74 km²** with about 0.53 km between neighbours.
+1. Convert the point to an H3 cell at resolution 8, where a cell averages **0.74 km²** (about 0.53 km on an edge, and roughly 0.92 km between neighbouring cell centres).
 2. Cover the 1 km circle with that cell and its k-ring. A ring of 2 covers roughly 1.5 km radius, so it is enough with margin: **19 cells**.
 3. Read the 19 cell lists from the cache, each one cache line or a small blob.
 4. For every candidate, compute the great-circle distance with the haversine formula and drop anything over 1,000 m.
@@ -265,7 +265,7 @@ The covering is the heart of the design. You want the fewest cells that guarante
 
 The cover must be a **superset** of the circle: a cell list includes places outside the radius, and the exact filter removes them. Two properties make it work. Cells are hierarchical, so a coarse cell names its children and the covering can be computed once per coarse cell and cached. And rings are cheap to compute: H3's `gridDisk(cell, 2)` returns the 19 cells of a k-ring, and the same covering for neighbouring users is identical, which is what makes the cell cache effective — a coffee shop's street is searched by everyone standing in it.
 
-The precision is chosen from the radius, not guessed. At resolution 8 a cell spans about 0.53 km edge-to-edge, so a 1 km radius needs a k-ring of 2 to guarantee coverage of the furthest point of the circle (two rings reach about 1.5 km at the centre-to-centre distance). A 5 km radius uses resolution 7 (2.2 km cells, ring of 3) instead of 8, because a ring of 14 at resolution 8 would mean 400 cell reads.
+The precision is chosen from the radius, not guessed. At resolution 8 a cell is about 0.53 km on an edge (roughly 0.92 km between cell centres), so a 1 km radius needs a k-ring of 2 to guarantee coverage of the furthest point of the circle (two rings reach about 1.5 km at the centre-to-centre distance). A 5 km radius uses resolution 7 (2.2 km cells, ring of 3) instead of 8, because a ring of 14 at resolution 8 would mean 400 cell reads.
 
 There is a second reason to cover coarsely and filter exactly: cells are not circles. A 1 km search in a 19-cell covering fetches about 14 km² of land to answer a 3.14 km² circle, so roughly 4.5× the area, and the distance filter throws that away. That overfetch is the price of not doing a 14,000-point scan; it is bounded and cheap arithmetic.
 

@@ -15,6 +15,11 @@ sources:
     url: https://github.com/donnemartin/system-design-primer#latency-numbers-every-programmer-should-know
     license: CC BY 4.0
     use: copied
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: About how many seconds are in a day, rounded for estimates?
     options:
@@ -187,7 +192,7 @@ The conclusion matters more than the digits: storage and egress, not request rat
 
 ## In the real world
 
-- **Amazon S3 request rates.** AWS documents that S3 supports at least 3,500 writes and 5,500 reads per second per prefix (a key path such as `photos/2026/`), and scales by spreading keys across prefixes. In an estimate, that tells you whether your upload rate needs a sharded key layout.
+- **Amazon S3 request rates.** AWS documents that S3 supports at least 3,500 writes and 11,000 reads per second per prefix (a key path such as `photos/2026/`), and scales by spreading keys across prefixes. In an estimate, that tells you whether your upload rate needs a sharded key layout. <Src id="aws-s3-prefix" />
 - **Redis throughput.** The `redis-benchmark` tool that ships with Redis typically reports on the order of 100,000 simple operations per second per node, and more with pipelining (the `-P` flag). It is the usual figure for "how many cache nodes".
 - **AWS EC2 network limits.** Instance types advertise bandwidth such as "up to 12.5 Gbps" or "25 Gbps". A 20 Gbps egress estimate immediately tells you one origin server is not enough and a CDN such as CloudFront is required.
 - **Jeff Dean's numbers.** The latency table above comes from talks by Google's Jeff Dean and Peter Norvig, and Google engineers use the same style of estimate to evaluate designs before building prototypes.

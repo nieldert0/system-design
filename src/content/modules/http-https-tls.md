@@ -21,6 +21,21 @@ sources:
     url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Evolution_of_HTTP
     license: CC BY-SA 2.5
     use: reworded
+  - id: nginx-http-core
+    title: Module ngx_http_core_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_core_module.html
+    license: cited
+    use: reworded
+  - id: letsencrypt-faq
+    title: FAQ, Let's Encrypt
+    url: https://letsencrypt.org/docs/faq/
+    license: cited
+    use: reworded
+  - id: rfc8446
+    title: "RFC 8446, TLS 1.3, IETF"
+    url: https://www.rfc-editor.org/rfc/rfc8446
+    license: cited
+    use: reworded
 quiz:
   - prompt: What kind of protocol is HTTP?
     options:
@@ -122,7 +137,7 @@ Headers carry everything else. `Cache-Control: max-age=60` tells browsers and CD
 
 Before any HTTP is sent, client and server run a handshake. The client says which TLS versions and ciphers it supports and sends a key share. The server picks a cipher, sends its own key share, and presents its **certificate**: a document binding the hostname to a public key, signed by a <Term id="certificate-authority">certificate authority (CA)</Term> that the client's operating system or browser already trusts. The client checks the signature chain, the hostname and the expiry date, and both sides derive the same session keys from the key shares without ever sending them. From then on, every record is encrypted and integrity-checked with those keys. <Src id="mdn-tls" />
 
-TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed two. TLS 1.3 also supports session resumption and "0-RTT" data, where a returning client sends its first request along with the handshake, at the cost of that early data being replayable, so it should only carry idempotent requests.
+TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed two. TLS 1.3 also supports session resumption and "0-RTT" data, where a returning client sends its first request along with the handshake, at the cost of that early data being replayable, so it should only carry idempotent requests. <Src id="rfc8446" />
 
 <TlsHandshakeFlow />
 
@@ -154,8 +169,8 @@ A shopper in Paris opens a product page from a server in a US East region, **80 
 
 ## In the real world
 
-- **Nginx.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request.
-- **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal.
+- **Nginx.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request. <Src id="nginx-http-core" />
+- **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal. <Src id="letsencrypt-faq" />
 - **AWS Application Load Balancer.** Terminates TLS using certificates from AWS Certificate Manager, chosen by a security policy (for example one that allows only TLS 1.2 and 1.3), speaks HTTP/2 to clients, and by default forwards to targets over plain HTTP unless you configure HTTPS target groups.
 - **Envoy and Istio.** In an Istio service mesh, an Envoy sidecar next to each service handles mTLS automatically, issuing and rotating short-lived certificates, so application code makes plain HTTP calls and still gets encrypted, authenticated traffic. Istio's `PeerAuthentication` with `mode: STRICT` rejects any plaintext.
 

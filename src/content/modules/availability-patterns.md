@@ -21,6 +21,11 @@ sources:
     url: https://en.wikipedia.org/wiki/Split-brain_(computing)
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-rds-multiaz
+    title: "Amazon RDS Multi-AZ deployments"
+    url: https://aws.amazon.com/rds/features/multi-az/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What are the two complementary patterns for high availability?
     options:
@@ -174,7 +179,7 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 
 ## In the real world
 
-- **AWS RDS Multi-AZ.** Keeps a synchronous standby in a second availability zone. On failure, AWS repoints the instance's DNS name to the standby, typically in 60 to 120 seconds, so clients must reconnect and must not cache the DNS answer beyond its short <Term id="ttl">TTL</Term>. Multi-AZ DB clusters with two readable standbys cut that to under 35 seconds.
+- **AWS RDS Multi-AZ.** Keeps a synchronous standby in a second availability zone. On failure, AWS repoints the instance's DNS name to the standby, typically in 60 to 120 seconds, so clients must reconnect and must not cache the DNS answer beyond its short <Term id="ttl">TTL</Term>. Multi-AZ DB clusters with two readable standbys cut that to under 35 seconds. <Src id="aws-rds-multiaz" />
 - **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing.
 - **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision.
 - **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. See [Kubernetes](/modules/kubernetes).

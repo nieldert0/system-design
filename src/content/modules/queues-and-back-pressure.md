@@ -15,6 +15,11 @@ sources:
     url: https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/
     license: All rights reserved
     use: reworded
+  - id: aws-sqs-quotas
+    title: "Amazon SQS message quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: Why put a slow operation on a message queue?
     options:
@@ -143,7 +148,7 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 
 ## In the real world
 
-- **Amazon SQS.** A received message is hidden for the **visibility timeout** (default 30 seconds, maximum 12 hours); if it is not deleted in that time, it reappears for another worker. Messages are kept for 4 days by default (`MessageRetentionPeriod`, up to 14 days). A **redrive policy** with `maxReceiveCount` moves a message to a DLQ after that many receives. Standard queues are at-least-once with best-effort ordering; FIFO queues give ordering per message group and deduplicate within a 5-minute window.
+- **Amazon SQS.** A received message is hidden for the **visibility timeout** (default 30 seconds, maximum 12 hours); if it is not deleted in that time, it reappears for another worker. Messages are kept for 4 days by default (`MessageRetentionPeriod`, up to 14 days). A **redrive policy** with `maxReceiveCount` moves a message to a DLQ after that many receives. Standard queues are at-least-once with best-effort ordering; FIFO queues give ordering per message group and deduplicate within a 5-minute window. <Src id="aws-sqs-quotas" />
 - **RabbitMQ.** Uses the AMQP protocol: producers publish to an *exchange*, which routes to queues. Consumers set a **prefetch** limit (`basic.qos`) so the broker sends only that many unacknowledged messages at once, which is back pressure on the consumer side. Queues can be bounded with `x-max-length` and an `x-overflow` setting of `reject-publish` (push back on producers) or `drop-head` (discard the oldest). Quorum queues replicate messages across nodes.
 - **Celery and Sidekiq.** Task queues for Python and Ruby on top of a broker (RabbitMQ or Redis). They add retries with backoff (`autoretry_for` and `retry_backoff` in Celery), scheduled jobs, and result storage. Using Redis as the broker is simple, but it can lose messages on a crash unless persistence is configured. <Src id="primer" />
 - **TCP.** The lowest-level back pressure you use every day: the receiver advertises a window of how many bytes it can buffer, and the sender cannot send more until it is acknowledged. See [TCP and UDP](/modules/tcp-and-udp).
@@ -174,7 +179,7 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 - Leaving the queue unbounded and calling the system "resilient", when it is really building a backlog that takes hours to drain.
 - Setting the visibility timeout below the worst-case job time, so slow jobs get processed twice in parallel.
 - Retrying failed calls immediately and in lockstep, which turns a brief outage into a self-inflicted overload (a retry storm).
-- Putting large payloads in the message itself instead of a pointer to object storage, which hits size limits (256 KB on SQS) and slows the broker.
+- Putting large payloads in the message itself instead of a pointer to object storage, which hits size limits (1 MiB on SQS) and slows the broker. <Src id="aws-sqs-quotas" />
 
 ## Common follow-up questions
 

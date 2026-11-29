@@ -27,6 +27,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Serverless_computing
     license: CC BY-SA 4.0
     use: reworded
+  - id: lambda-quotas
+    title: "AWS Lambda quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/lambda/latest/dg/getting-started-limits.html
+    license: cited
+    use: reworded
+  - id: aws-lambda-pricing
+    title: "AWS Lambda pricing"
+    url: https://aws.amazon.com/lambda/pricing/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is a monolith?
     options:
@@ -144,14 +154,14 @@ A shop serves **3,000 requests a second** at peak from one monolith on 20 server
 
 **Step 4, the decision.** Split out search first: it has a clear scaling reason, it mostly reads (from its own index, fed by catalog change events), and it needs no cross-service transaction. Keep checkout inside the monolith, organised as a module, until a team or scaling reason forces the issue.
 
-**Step 5, the serverless side job.** The shop also makes thumbnails for uploaded product photos, about **1 million a month**, at 512 MB of memory for 1 second each. On AWS Lambda's list price (roughly $0.20 per million requests plus about $0.0000167 per GB-second), that is 1,000,000 × 0.5 GB × 1 s = 500,000 GB-seconds ≈ **$8.30 a month**, plus $0.20 for the requests. No server sits idle waiting for uploads. Compare a function serving **1,000 requests a second around the clock** at 100 ms and 512 MB: about 2.6 billion calls and 130 million GB-seconds a month, around **$2,700 a month**, far more than a few always-on servers that could handle the same load. Serverless is a good fit for spiky, event-driven work and a poor fit for steady heavy traffic.
+**Step 5, the serverless side job.** The shop also makes thumbnails for uploaded product photos, about **1 million a month**, at 512 MB of memory for 1 second each. On AWS Lambda's list price (roughly $0.20 per million requests plus about $0.0000167 per GB-second), that is 1,000,000 × 0.5 GB × 1 s = 500,000 GB-seconds ≈ **$8.30 a month**, plus $0.20 for the requests. No server sits idle waiting for uploads. Compare a function serving **1,000 requests a second around the clock** at 100 ms and 512 MB: about 2.6 billion calls and 130 million GB-seconds a month, around **$2,700 a month**, far more than a few always-on servers that could handle the same load. Serverless is a good fit for spiky, event-driven work and a poor fit for steady heavy traffic. <Src id="aws-lambda-pricing" />
 
 ## In the real world
 
 - **Shopify** runs one of the largest Ruby on Rails monoliths as a modular monolith. They split the code into components with enforced boundaries using their open-source tool Packwerk, which fails the build when one component reaches into another's private code. They kept one deploy and gained most of the team independence.
 - **Amazon Prime Video**'s audio and video quality monitoring team wrote in 2023 that moving from AWS Step Functions and Lambda to a single process on EC2 cut that system's infrastructure cost by about 90%, because the serverless design passed every video frame through S3 between functions. The knob that mattered was data transfer between steps, not compute.
 - **Segment** moved from more than 140 small per-destination services back into one service in 2018. The many services had near-identical code, each with its own queue and scaling settings, and a shared library change meant deploying all of them. It is the standard story of a <Term id="distributed-monolith">distributed monolith</Term>.
-- **AWS Lambda** has the knobs interviewers ask about: memory from 128 MB to 10,240 MB (CPU scales with it), a default timeout of 3 seconds and a maximum of 15 minutes, a default regional concurrency limit of 1,000 simultaneous executions, and *provisioned concurrency* to keep environments warm and hide cold starts, at the price of paying for them while idle.
+- **AWS Lambda** has the knobs interviewers ask about: memory from 128 MB to 10,240 MB (CPU scales with it), a default timeout of 3 seconds and a maximum of 1,800 seconds (30 minutes), a default regional concurrency limit of 1,000 simultaneous executions, and *provisioned concurrency* to keep environments warm and hide cold starts, at the price of paying for them while idle. <Src id="lambda-quotas" />
 
 ## Trade-offs
 
