@@ -15,6 +15,11 @@ sources:
     url: https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/
     license: All rights reserved
     use: reworded
+  - id: aws-sqs-quotas
+    title: "Amazon SQS message quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: Why put a slow operation on a message queue?
     options:
@@ -115,7 +120,7 @@ A message that fails should be retried, but not forever. A message whose payload
 
 A bounded queue protects the system in two ways. First, if the queue outgrows memory, the broker spills to disk and everything slows down further, so an unbounded queue gets slower exactly when it is under the most load. Second, every job in the queue has to wait behind all the jobs ahead of it: at 10,000 queued jobs and 100 jobs/s of capacity, a new job waits 100 seconds before anyone looks at it. If that job is "send a login code", it is useless by then. <Src id="primer" />
 
-So you set a limit. When the queue is full, the producer rejects new work with HTTP 503 Service Unavailable (or 429 if it is one client's fault), ideally with a `Retry-After` header, and the client retries later with <Term id="exponential-backoff">exponential backoff</Term>: wait 1 s, then 2 s, then 4 s, each with random jitter so thousands of clients do not all retry in the same instant. <Src id="primer" />
+So you set a limit. When the queue is full, the producer rejects new work with HTTP 503 Service Unavailable (or 429 if it is one client's fault), ideally with a `Retry-After` header, and the client retries later with <Term id="exponential-backoff">exponential backoff</Term>: wait 1 s, then 2 s, then 4 s, each with random jitter so thousands of clients do not all retry in the same instant. See [Timeouts, retries and idempotency](/modules/handling-failure) for how to bound those retries so they do not amplify the outage. <Src id="primer" />
 
 <BackPressureFlow />
 
@@ -143,8 +148,8 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 
 ## In the real world
 
-- **Amazon SQS.** A received message is hidden for the **visibility timeout** (default 30 seconds, maximum 12 hours); if it is not deleted in that time, it reappears for another worker. Messages are kept for 4 days by default (`MessageRetentionPeriod`, up to 14 days). A **redrive policy** with `maxReceiveCount` moves a message to a DLQ after that many receives. Standard queues are at-least-once with best-effort ordering; FIFO queues give ordering per message group and deduplicate within a 5-minute window.
-- **RabbitMQ.** Uses the AMQP protocol: producers publish to an *exchange*, which routes to queues. Consumers set a **prefetch** limit (`basic.qos`) so the broker sends only that many unacknowledged messages at once, which is back pressure on the consumer side. Queues can be bounded with `x-max-length` and an `x-overflow` setting of `reject-publish` (push back on producers) or `drop-head` (discard the oldest). Quorum queues replicate messages across nodes.
+- **Amazon SQS.** A received message is hidden for the **visibility timeout** (default 30 seconds, maximum 12 hours); if it is not deleted in that time, it reappears for another worker. Messages are kept for 4 days by default (`MessageRetentionPeriod`, up to 14 days). A **redrive policy** with `maxReceiveCount` moves a message to a DLQ after that many receives. Standard queues are at-least-once with best-effort ordering; FIFO queues give ordering per message group and deduplicate within a 5-minute window. <Src id="aws-sqs-quotas" />
+- **RabbitMQ.** Uses AMQP, a standard message-broker protocol: producers publish to an *exchange*, which routes to queues. Consumers set a **prefetch** limit (`basic.qos`) so the broker sends only that many unacknowledged messages at once, which is back pressure on the consumer side. Queues can be bounded with `x-max-length` and an `x-overflow` setting of `reject-publish` (push back on producers) or `drop-head` (discard the oldest). Quorum queues replicate messages across nodes.
 - **Celery and Sidekiq.** Task queues for Python and Ruby on top of a broker (RabbitMQ or Redis). They add retries with backoff (`autoretry_for` and `retry_backoff` in Celery), scheduled jobs, and result storage. Using Redis as the broker is simple, but it can lose messages on a crash unless persistence is configured. <Src id="primer" />
 - **TCP.** The lowest-level back pressure you use every day: the receiver advertises a window of how many bytes it can buffer, and the sender cannot send more until it is acknowledged. See [TCP and UDP](/modules/tcp-and-udp).
 
@@ -174,7 +179,7 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 - Leaving the queue unbounded and calling the system "resilient", when it is really building a backlog that takes hours to drain.
 - Setting the visibility timeout below the worst-case job time, so slow jobs get processed twice in parallel.
 - Retrying failed calls immediately and in lockstep, which turns a brief outage into a self-inflicted overload (a retry storm).
-- Putting large payloads in the message itself instead of a pointer to object storage, which hits size limits (256 KB on SQS) and slows the broker.
+- Putting large payloads in the message itself instead of a pointer to object storage, which hits size limits (1 MiB on SQS) and slows the broker. <Src id="aws-sqs-quotas" />
 
 ## Common follow-up questions
 
@@ -184,7 +189,7 @@ Most queues do not promise order across workers, because several workers process
 
 ### How do you write to the database and publish a message atomically?
 
-You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle.
+You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle. [Distributed transactions](/modules/distributed-transactions) places the outbox alongside sagas and two-phase commit as ways to keep several services consistent.
 
 ### Push or pull consumers?
 

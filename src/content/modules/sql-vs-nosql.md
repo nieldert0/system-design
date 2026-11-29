@@ -25,14 +25,14 @@ quiz:
       - The schema changes every day
     correct: 1
     explanation: Joins, constraints and multi-row transactions are what relational databases do best.
-  - prompt: Which data is a typical fit for a key-value store?
+  - prompt: A shopping cart is read and rewritten on every page view, reached only by user id, and discarded after a week. Which choice fits?
     options:
-      - Double-entry accounting ledgers
-      - Session data and shopping carts looked up by one key
-      - Reports that join ten tables
-      - Data that needs foreign keys
+      - PostgreSQL, with a foreign key to users so a cart cannot point at a missing user
+      - Redis, because every access is one lookup by key, there is nothing to join, and a TTL expires the cart for free
+      - A graph database, so you can follow the cart's links to products
+      - A JSON file on each web server's disk
     correct: 1
-    explanation: Simple lookups by key, often short-lived, are what key-value stores do cheaply.
+    explanation: The access pattern is a single-key read and write, with no relationships and no transaction. The foreign key and the graph edges would be work nobody uses, and a per-server file breaks as soon as a request lands on another server.
   - prompt: What does "schema-on-read" mean?
     options:
       - The database rejects writes that do not match a schema
@@ -48,7 +48,7 @@ quiz:
       - Replicating SQL into NoSQL for backups
       - Writing queries in several dialects
     correct: 1
-    explanation: Orders in Postgres, sessions in Redis and events in Cassandra is polyglot persistence.
+    explanation: Orders in PostgreSQL, sessions in Redis and events in Cassandra is polyglot persistence.
   - prompt: In the worked example, orders peak at 300/s, each writing 4 rows, and one PostgreSQL primary handles about 5,000 writes/s. What is the right call?
     options:
       - Move orders to Cassandra because it scales better
@@ -84,7 +84,7 @@ Choosing between SQL and NoSQL is not about which is better but which fits each 
 
 ## What it is
 
-Here is the problem. You are designing an online shop and someone asks "which database?" Orders must never be half-written and must join to customers, products and payments. The clickstream is 50,000 events a second that nobody ever updates. Shopping carts are read and rewritten on every click and can be thrown away after a week. Product listings have different attributes per category. One answer for all of these will be wrong for some of them: a relational database straining under the clickstream, or a key-value store that cannot keep an order and its payment consistent.
+Here is the problem. You are designing an online shop and someone asks "which database?" Orders must never be half-written and must join to customers, products and payments. The *clickstream*, the log of every click and page view, is 50,000 events a second that nobody ever updates. Shopping carts are read and rewritten on every click and can be thrown away after a week. Product listings have different attributes per category. One answer for all of these will be wrong for some of them: a relational database straining under the clickstream, or a key-value store that cannot keep an order and its payment consistent.
 
 The decision is between two families:
 
@@ -103,7 +103,7 @@ The right answer is usually per dataset. Using several databases in one system, 
 - **Relational data and complex joins.** Customers, orders, line items and products relate to each other, and new questions ("revenue by category last month") can be answered with a query instead of a new table.
 - **Transactions.** Several rows across several tables change together or not at all: create the order, reserve stock, record the payment.
 - **Clear patterns for scaling.** [Indexes](/modules/indexes-and-sql-tuning), [replicas](/modules/replication), then [federation and sharding](/modules/federation-sharding-denormalization) are a well-trodden path.
-- **Maturity.** Decades of tools, documentation, people who know it, and ORMs in every language.
+- **Maturity.** Decades of tools, documentation, people who know it, and an object-relational mapper (ORM) in every language.
 - **Fast lookups by index.** A B-tree lookup on millions of rows takes a few page reads.
 
 ### Reasons to choose NoSQL
@@ -142,11 +142,11 @@ An online shop with 2 million daily users. We go through its data one dataset at
 
 **Orders, payments, inventory.** Peak is about **300 orders/s**, each a transaction writing one row to each of 4 tables, so about **1,200 writes/s**. One PostgreSQL primary handles around **5,000 writes/s**, so we are using about 24% of a node, more than 4 times headroom. The data is relational, the queries vary (support, finance, refunds), and "order created but stock not reserved" is a real bug. **Decision: PostgreSQL**, with read replicas for reporting. Scale gives no reason to move.
 
-**Product catalogue.** 5 million products; a shoe has sizes and widths, a TV has panel type and refresh rate. That is about 2,000 different attributes overall, most products using 20. Options: a document store, or PostgreSQL with common columns plus a `jsonb` attributes column with a GIN index. Products join to orders and inventory, and the volume is small. **Decision: PostgreSQL with `jsonb`**, avoiding a second database for the core data. Full-text and faceted search go to Elasticsearch, fed from PostgreSQL by **change data capture**, a stream of row changes read from the database's log.
+**Product catalogue.** 5 million products; a shoe has sizes and widths, a TV has panel type and refresh rate. That is about 2,000 different attributes overall, most products using 20. Options: a document store, or PostgreSQL with common columns plus a `jsonb` attributes column with a GIN index (GIN being an index type built for values that hold many keys at once, such as a JSON document, so a query for "products that mention size XL" is an index lookup rather than a scan). Products join to orders and inventory, and the volume is small. **Decision: PostgreSQL with `jsonb`**, avoiding a second database for the core data. [Full-text search](/modules/search-and-inverted-indexes), and *faceted* search (filtering results by attributes such as size or brand while showing a count for each value), go to Elasticsearch, fed from PostgreSQL by **change data capture**, a stream of row changes read from the database's log.
 
-**Shopping carts and sessions.** Read and rewritten on every page view, about **40,000 operations/s** at peak, always by `cart:{user_id}`, expiring after 7 days of inactivity. No joins, no cross-cart transactions. **Decision: Redis** with a 7-day <Term id="ttl">TTL</Term>, or DynamoDB if carts must survive a cache failure. When a user checks out, the cart becomes an order in PostgreSQL in one transaction.
+**Shopping carts and sessions.** Read and rewritten on every page view, about **40,000 operations/s** at peak, always by `cart:{user_id}`, expiring after 7 days of inactivity. No joins, no cross-cart transactions. **Decision: Redis** with a 7-day <Term id="ttl">TTL</Term>, or DynamoDB if carts must survive a cache failure. When a user checks out, the cart becomes an order in PostgreSQL in one transaction. The TTL and eviction behaviour here is covered in [cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
-**Clickstream.** **50,000 events/s**, about 500 bytes each, so about 2 TB a day; append-only; read as "this user's events in a time range" for recommendations; kept 90 days, about **180 TB**. That is 10 times one primary's write capacity and far beyond one machine's disk, with no joins or updates. **Decision: Cassandra**, partitioned by `(user_id, day)` with a 90-day TTL, or a stream to object storage for batch analytics.
+**Clickstream.** **50,000 events/s**, about 500 bytes each, so about 2 TB a day; append-only; read as "this user's events in a time range" for recommendations; kept 90 days, about **190 TB** (2.16 TB a day × 90). That is 10 times one primary's write capacity and far beyond one machine's disk, with no joins or updates. **Decision: Cassandra**, partitioned by `(user_id, day)` with a 90-day TTL, or a stream to [object storage](/modules/object-storage) for [batch analytics](/modules/batch-and-stream-processing).
 
 **Result.** Four stores: PostgreSQL, Elasticsearch, Redis and Cassandra. That is polyglot persistence, and each extra store is a real cost: the catalogue now exists in two places, so CDC lag means a price change can take a second or two to appear in search results. We accept that because it buys something, and we did not add a fifth store for the catalogue itself.
 
@@ -175,8 +175,8 @@ An online shop with 2 million daily users. We go through its data one dataset at
 
 - Start with SQL and switch only for a stated reason: write rate past one node, data size, a key-only access pattern, or a genuinely variable shape.
 - Split by data and say it in one line: "orders in PostgreSQL, sessions in Redis, events in Cassandra".
-- Back the reason with a number. "300 orders/s is about 1,200 writes/s, so one Postgres primary is plenty" is more convincing than any adjective.
-- Say how data moves between stores, for example CDC into search, and what lag that implies.
+- Back the reason with a number. "300 orders/s is about 1,200 writes/s, so one PostgreSQL primary is plenty" is more convincing than any adjective.
+- Say how data moves between stores, for example change data capture (CDC) into search, and what lag that implies.
 
 **Common mistakes:**
 

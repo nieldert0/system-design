@@ -27,13 +27,19 @@ sources:
     url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429
     license: CC BY-SA 2.5
     use: reworded
+
+  - id: redis-benchmarks
+    title: "Redis Documentation, Redis benchmark"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/
+    license: cited
+    use: reworded
 quiz:
   - prompt: Why keep the counters in a shared store like Redis instead of in each server's memory?
     options:
-      - Redis is the only database that can count
-      - With many limiter servers, a shared counter makes the limit global
-      - Memory cannot hold integers
-      - It removes the need for a 429
+      - Redis is cheaper per operation than server memory
+      - A shared counter makes the limit apply across every server
+      - Server memory cannot hold a counter per caller
+      - It removes the need to return a 429
     correct: 1
     explanation: Per-server counters would let a client get N times the limit by spreading requests.
   - prompt: Why must the increment be atomic?
@@ -135,7 +141,7 @@ Show the arithmetic; see [Back-of-the-envelope numbers](/modules/back-of-the-env
 
 - **Traffic.** Assume 1 million API keys and 20 billion requests a day. 20 billion ÷ 86,400 s ≈ **230,000 requests a second** on average; plan for a peak about 2× that, **500,000 a second**.
 - **Fleet.** At 2,500 requests a second per gateway node, that is 200 gateway nodes at peak.
-- **Store operations.** Each request runs one atomic check against the counter store, so the store does 500,000 operations a second at peak. A single Redis node handles roughly 100,000 small operations a second comfortably, so 5 shards would be at full load. We use **10 shards**, each with a replica, to stay near 50% <Term id="utilisation">utilisation</Term>.
+- **Store operations.** Each request runs one atomic check against the counter store, so the store does 500,000 operations a second at peak. A single Redis node handles roughly 100,000 small operations a second comfortably, so 5 shards would be at full load. <Src id="redis-benchmarks" /> We use **10 shards**, each with a replica, to stay near 50% <Term id="utilisation">utilisation</Term>.
 - **Memory.** Only keys active in the current window hold state. Say 200,000 keys are active in any minute, each with 3 rules, and each rule keeps 2 counters of about 100 bytes with key overhead: 200,000 × 3 × 2 × 100 B ≈ **120 MB**. Memory is not the constraint; operations per second are.
 - **Latency budget.** A Redis round trip inside one availability zone is about 0.3 to 0.5 ms, which fits the 1 ms budget with room for the script to run.
 
@@ -171,7 +177,7 @@ Content-Type: application/json
 
 `Retry-After` is in seconds; `RateLimit-Reset` is seconds until the quota refills. GitHub and many others send the same idea under `X-RateLimit-*` names.
 
-**Internal check (if the limiter is a sidecar service)**
+**Internal check (if the limiter is a <Term id="sidecar">sidecar</Term> service)**
 
 ```http
 POST /check
@@ -280,7 +286,7 @@ If a Redis shard is unreachable, the gateway must still answer. The two choices:
 - **<Term id="fail-open">Fail open</Term>**: allow the request without checking. The API stays up, and abusive callers get through until the shard recovers. Most public APIs choose this, because a limiter outage that blocks every customer is worse than a few minutes of unlimited traffic.
 - **Fail closed**: reject the request. Correct for limits that protect money or security, such as login attempts or payment creation, where letting a brute-force attack through is worse than an error.
 
-Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard does not add seconds to every request, fall back to a coarse local limit while the shard is down, and alert. Redis replicas with automatic <Term id="failover">failover</Term> keep the window short; a few lost counter updates during failover are harmless, since counters reset every minute anyway.
+Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard does not add seconds to every request, fall back to a coarse local limit while the shard is down, and alert, all of it the same [failure-handling](/modules/handling-failure) toolkit every service needs. Redis replicas with automatic <Term id="failover">failover</Term> keep the window short; a few lost counter updates during failover are harmless, since counters reset every minute anyway.
 
 ## Bottlenecks and scaling
 
@@ -293,8 +299,8 @@ Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard doe
 ## In the real world
 
 - **Stripe** runs four limiters in front of its API: a request rate limiter (a token bucket per user in Redis), a concurrent-requests limiter, and two load shedders that drop low-priority traffic when the fleet or its workers are overloaded. Its engineering post includes the Redis code.
-- **Envoy** proxies support global rate limiting by calling an external rate limit service over gRPC (the reference `envoyproxy/ratelimit` service is Redis-backed). Rules match on descriptors such as a header or route, and the `failure_mode_deny` setting defaults to false, so Envoy fails open if the service is down.
-- **Nginx** offers `limit_req_zone` with a `rate` such as `10r/s` and a `burst` allowance, implemented as a leaky bucket in shared memory. It is per instance, so a fleet of 10 Nginx servers allows roughly 10× the configured rate unless you divide it.
+- **Envoy** proxies support global rate limiting by calling an external rate limit service over <Term id="grpc">gRPC</Term> (the reference `envoyproxy/ratelimit` service is Redis-backed). Rules match on descriptors such as a header or route, and the `failure_mode_deny` setting defaults to false, so Envoy fails open if the service is down.
+- **NGINX** offers `limit_req_zone` with a `rate` such as `10r/s` and a `burst` allowance, implemented as a leaky bucket in shared memory, a queue that drains at a fixed rate so a burst is smoothed to that rate. It is per instance, so a fleet of 10 NGINX servers allows roughly 10× the configured rate unless you divide it.
 - **GitHub's REST API** allows 5,000 requests an hour per authenticated user and 60 for unauthenticated IPs, and returns `x-ratelimit-limit`, `x-ratelimit-remaining`, and `x-ratelimit-reset` on every response.
 
 ## Trade-offs
@@ -333,7 +339,7 @@ Keep a counter of in-flight requests per caller: increment when a request starts
 
 ### How would you rate-limit across multiple regions?
 
-Keep the check regional, because a cross-region hop costs 50 to 150 ms. Either split each caller's limit between regions by their share of traffic, or let each region enforce the full limit and asynchronously share counts so a caller using many regions is caught within a few seconds. Exact global limits are rarely worth the latency.
+Keep the check regional, because a cross-region hop costs 50 to 150 ms. Either split each caller's limit between regions by their share of traffic, or let each region enforce the full limit and asynchronously share counts so a caller using many regions is caught within a few seconds. Exact global limits are rarely worth the latency; this is the [multi-region](/modules/multi-region-and-disaster-recovery) trade-off between locality and a single source of truth.
 
 ### What should a client do when it gets a 429?
 

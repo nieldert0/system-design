@@ -1681,5 +1681,335 @@ export const glossary: GlossaryEntry[] = [
 			'One or more data centres in a cloud region with independent power, cooling, and networking, close enough to others in the region for fast links, so a failure in one rarely affects the rest.',
 		module: 'scaling-on-aws',
 		source: { title: 'AWS, Regions and Availability Zones', url: 'https://aws.amazon.com/about-aws/global-infrastructure/regions_az/', license: 'All rights reserved' }
+	},
+	{
+		id: 'jitter',
+		term: 'Jitter',
+		definition:
+			'Randomness added to a retry delay so that many clients that failed at the same moment do not all retry at the same moment.',
+		module: 'handling-failure',
+		source: { title: 'AWS Builders\' Library, Timeouts, retries, and backoff with jitter', url: 'https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/', license: 'All rights reserved' }
+	},
+	{
+		id: 'retry-storm',
+		term: 'Retry storm',
+		definition:
+			'A spike of load caused by clients retrying failed calls: each layer multiplies the attempts of the layer above, so a slow dependency receives several times its normal traffic and cannot recover.',
+		module: 'handling-failure',
+		source: { title: 'Google SRE book, Addressing cascading failures', url: 'https://sre.google/sre-book/addressing-cascading-failures/', license: 'CC BY-NC-ND 4.0' }
+	},
+	{
+		id: 'deadline-propagation',
+		term: 'Deadline propagation',
+		definition:
+			'Passing the time a request must finish by along with every downstream call, so a service stops working on a request the caller has already given up on.',
+		module: 'handling-failure',
+		source: { title: 'gRPC, Deadlines', url: 'https://grpc.io/docs/guides/deadlines/', license: 'CC BY 4.0' }
+	},
+	{
+		id: 'consensus',
+		term: 'Consensus',
+		definition:
+			'Getting a group of machines to agree on one value, or one ordered log of values, even when some of them crash or messages are delayed.',
+		module: 'consensus-and-leader-election',
+		source: { title: 'Wikipedia, Consensus (computer science)', url: 'https://en.wikipedia.org/wiki/Consensus_(computer_science)', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'raft',
+		term: 'Raft',
+		definition:
+			'A consensus algorithm built around one elected leader per numbered term, which appends entries to its log and commits each one once a majority of nodes has stored it.',
+		module: 'consensus-and-leader-election',
+		source: { title: 'The Raft consensus algorithm', url: 'https://raft.github.io/', license: 'CC BY 3.0' }
+	},
+	{
+		id: 'leader-election',
+		term: 'Leader election',
+		definition:
+			'Choosing exactly one node in a group to act as coordinator, and choosing a new one when it fails, so that only one node makes decisions at a time.',
+		module: 'consensus-and-leader-election',
+		source: { title: 'Wikipedia, Leader election', url: 'https://en.wikipedia.org/wiki/Leader_election', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'lease',
+		term: 'Lease',
+		definition:
+			'A lock that expires on its own after a set time unless its holder renews it, so a crashed holder cannot block everyone else forever.',
+		module: 'consensus-and-leader-election',
+		source: { title: 'Wikipedia, Lease (computer science)', url: 'https://en.wikipedia.org/wiki/Lease_(computer_science)', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'two-phase-commit',
+		term: 'Two-phase commit (2PC)',
+		definition:
+			'A protocol where a coordinator first asks every participant to prepare and promise it can commit, then tells all of them to commit only if every one said yes.',
+		module: 'distributed-transactions',
+		source: { title: 'Wikipedia, Two-phase commit protocol', url: 'https://en.wikipedia.org/wiki/Two-phase_commit_protocol', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'compensating-transaction',
+		term: 'Compensating transaction',
+		definition:
+			'An action that semantically undoes an earlier committed step, such as a refund for a charge, used because the original commit cannot be rolled back.',
+		module: 'distributed-transactions',
+		source: { title: 'Microsoft, Compensating Transaction pattern', url: 'https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction', license: 'CC BY 4.0' }
+	},
+	{
+		id: 'uuid',
+		term: 'UUID',
+		definition:
+			'A 128-bit identifier written as 32 hex digits. Version 4 is almost entirely random; version 7 puts a millisecond timestamp in the first 48 bits so IDs sort by creation time.',
+		module: 'unique-id-generation',
+		source: { title: 'RFC 9562, Universally Unique IDentifiers', url: 'https://www.rfc-editor.org/rfc/rfc9562', license: 'IETF Trust' }
+	},
+	{
+		id: 'clock-skew',
+		term: 'Clock skew',
+		definition:
+			'The difference between the clocks of two machines at the same instant. NTP keeps it to milliseconds, but it is never zero, and a clock can even jump backwards.',
+		module: 'unique-id-generation',
+		source: { title: 'Wikipedia, Clock skew', url: 'https://en.wikipedia.org/wiki/Clock_skew', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'ticket-server',
+		term: 'Ticket server',
+		definition:
+			'A small database whose only job is to hand out the next number from an auto-increment counter, giving globally unique, increasing IDs from one place.',
+		module: 'unique-id-generation',
+		source: { title: 'Flickr, Ticket servers: distributed unique primary keys on the cheap', url: 'https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/', license: 'All rights reserved' }
+	},
+	{
+		id: 'geohash',
+	term: 'Geohash',
+	definition: 'A short base32 string that encodes a latitude and longitude by interleaving bits from repeatedly halving each range; strings that share a prefix lie in the same rectangular cell.',
+	module: 'geospatial-indexing',
+	source: { title: 'Wikipedia, Geohash', url: 'https://en.wikipedia.org/wiki/Geohash', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'space-filling-curve',
+	term: 'Space-filling curve',
+	definition: 'A path that visits every cell of a 2D grid once, giving each cell a single number so that nearby cells usually get nearby numbers and can be stored in a one-dimensional index.',
+	module: 'geospatial-indexing',
+	source: { title: 'Wikipedia, Space-filling curve', url: 'https://en.wikipedia.org/wiki/Space-filling_curve', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'quadtree',
+	term: 'Quadtree',
+	definition: 'A tree that splits a square region into four equal quadrants whenever it holds more than a set number of points, so dense areas get small cells and empty areas stay as large ones.',
+	module: 'geospatial-indexing',
+	source: { title: 'Wikipedia, Quadtree', url: 'https://en.wikipedia.org/wiki/Quadtree', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'r-tree',
+	term: 'R-tree',
+	definition: 'A balanced tree for spatial data in which each node stores the bounding rectangle of everything beneath it, so a search descends only into rectangles that overlap the query.',
+	module: 'geospatial-indexing',
+	source: { title: 'Wikipedia, R-tree', url: 'https://en.wikipedia.org/wiki/R-tree', license: 'CC BY-SA 4.0' }
+},
+	{
+	id: 'false-positive',
+	term: 'False positive',
+	definition: 'A result that wrongly says yes, such as a Bloom filter reporting that an item may be in the set when it was never added. Its rate is the share of absent items that get a yes.',
+	module: 'probabilistic-data-structures',
+	source: { title: 'Wikipedia, False positives and false negatives', url: 'https://en.wikipedia.org/wiki/False_positives_and_false_negatives', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'hyperloglog',
+	term: 'HyperLogLog',
+	definition: 'A sketch that estimates how many distinct items a stream contains from the longest runs of leading zeros in item hashes, spread over many registers. Error is about 1.04/√m for m registers; Redis uses 12 KB for 0.81%.',
+	module: 'probabilistic-data-structures',
+	source: { title: 'Wikipedia, HyperLogLog', url: 'https://en.wikipedia.org/wiki/HyperLogLog', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'count-min-sketch',
+	term: 'Count-min sketch',
+	definition: 'A grid of counters with one hash function per row that estimates how often each item occurs in a stream. It takes the minimum of an item\'s counters, so it never undercounts and overcounts by at most a small fraction of the whole stream.',
+	module: 'probabilistic-data-structures',
+	source: { title: 'Wikipedia, Count–min sketch', url: 'https://en.wikipedia.org/wiki/Count%E2%80%93min_sketch', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'cuckoo-filter',
+	term: 'Cuckoo filter',
+	definition: 'A set-membership filter like a Bloom filter that stores short fingerprints in a cuckoo hash table, so it also supports deleting items. Inserts can fail when the table is nearly full.',
+	module: 'probabilistic-data-structures',
+	source: { title: 'Wikipedia, Cuckoo filter', url: 'https://en.wikipedia.org/wiki/Cuckoo_filter', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'heavy-hitters',
+	term: 'Heavy hitters',
+	definition: 'The items that occur most often in a stream, the top k. Found approximately with a count-min sketch plus a heap, or with counter algorithms such as Misra-Gries and Space-Saving.',
+	module: 'probabilistic-data-structures',
+	source: { title: 'Wikipedia, Streaming algorithm (heavy hitters)', url: 'https://en.wikipedia.org/wiki/Streaming_algorithm#Heavy_hitters', license: 'CC BY-SA 4.0' }
+},
+	{
+		id: 'stemming',
+		term: 'Stemming',
+		definition:
+			'Cutting words down to a common root with rules, so "running" and "runs" both become "run" and match each other in search.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Wikipedia, Stemming', url: 'https://en.wikipedia.org/wiki/Stemming', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'stop-word',
+		term: 'Stop word',
+		definition:
+			'A very common word such as "the" or "of" that a search analyzer may drop because it appears in almost every document and says little about any of them.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Wikipedia, Stop word', url: 'https://en.wikipedia.org/wiki/Stop_word', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'posting-list',
+		term: 'Posting list',
+		definition:
+			'The sorted list of document ids, with term frequencies and positions, stored for one term in an inverted index.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Manning, Raghavan and Schütze, Introduction to Information Retrieval', url: 'https://nlp.stanford.edu/IR-book/', license: 'Book, cited' }
+	},
+	{
+		id: 'tf-idf',
+		term: 'TF-IDF',
+		definition:
+			'A relevance score that multiplies how often a term appears in a document (term frequency) by how rare it is across all documents (inverse document frequency).',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Wikipedia, tf-idf', url: 'https://en.wikipedia.org/wiki/Tf%E2%80%93idf', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'bm25',
+		term: 'BM25',
+		definition:
+			'The standard search ranking formula: like TF-IDF, but repeated terms saturate and long documents are normalised by their length. Default in Lucene and Elasticsearch.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Wikipedia, Okapi BM25', url: 'https://en.wikipedia.org/wiki/Okapi_BM25', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'index-segment',
+		term: 'Index segment',
+		definition:
+			'An immutable, self-contained piece of a Lucene index. New documents go into new segments, and background merges combine small segments into larger ones.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Elasticsearch Reference, Near real-time search', url: 'https://www.elastic.co/docs/manage-data/data-store/near-real-time-search', license: 'Docs, cited' }
+	},
+	{
+		id: 'near-real-time-search',
+		term: 'Near-real-time search',
+		definition:
+			'Search where a written document becomes visible after a short delay, the next refresh (about one second by default in Elasticsearch), rather than instantly.',
+		module: 'search-and-inverted-indexes',
+		source: { title: 'Elasticsearch Reference, Near real-time search', url: 'https://www.elastic.co/docs/manage-data/data-store/near-real-time-search', license: 'Docs, cited' }
+	},
+	{
+	id: 'memtable',
+	term: 'Memtable',
+	definition: 'The sorted, in-memory buffer where an LSM-tree places new writes before flushing them to disk as an SSTable.',
+	module: 'storage-engines',
+	source: { title: 'Wikipedia, Log-structured merge-tree', url: 'https://en.wikipedia.org/wiki/Log-structured_merge-tree', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'sstable',
+	term: 'SSTable',
+	definition: 'Sorted string table: an immutable file of key-value pairs sorted by key, the on-disk unit of an LSM-tree.',
+	module: 'storage-engines',
+	source: { title: 'RocksDB wiki, A Tutorial of RocksDB SST formats', url: 'https://github.com/facebook/rocksdb/wiki/A-Tutorial-of-RocksDB-SST-formats', license: 'GPLv2 / Apache 2.0' }
+},
+{
+	id: 'compaction',
+	term: 'Compaction',
+	definition: 'Background merging of SSTables into fewer, larger ones, keeping only the newest version of each key and dropping deleted keys.',
+	module: 'storage-engines',
+	source: { title: 'RocksDB wiki, Compaction', url: 'https://github.com/facebook/rocksdb/wiki/Compaction', license: 'GPLv2 / Apache 2.0' }
+},
+{
+	id: 'write-amplification',
+	term: 'Write amplification',
+	definition: 'Bytes physically written to disk divided by bytes the application asked to write.',
+	module: 'storage-engines',
+	source: { title: 'Wikipedia, Write amplification', url: 'https://en.wikipedia.org/wiki/Write_amplification', license: 'CC BY-SA 4.0' }
+},
+{
+	id: 'tombstone',
+	term: 'Tombstone',
+	definition: 'A marker written in place of a deleted key in an append-only store; the key and marker are removed later by compaction.',
+	module: 'storage-engines',
+	source: { title: 'Wikipedia, Tombstone (data store)', url: 'https://en.wikipedia.org/wiki/Tombstone_(data_store)', license: 'CC BY-SA 4.0' }
+},
+	{
+		id: 'event-time',
+		term: 'Event time',
+		definition:
+			'The time an event actually happened, stamped where it was created, as opposed to processing time, when a system happens to see it.',
+		module: 'batch-and-stream-processing',
+		source: { title: 'Apache Flink, Timely stream processing', url: 'https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/', license: 'Apache 2.0' }
+	},
+	{
+		id: 'watermark',
+		term: 'Watermark',
+		definition:
+			'A stream job\'s running estimate that it has seen all events up to some event time, used to decide when a time window is complete enough to emit.',
+		module: 'batch-and-stream-processing',
+		source: { title: 'Apache Flink, Timely stream processing', url: 'https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/', license: 'Apache 2.0' }
+	},
+	{
+		id: 'exactly-once-processing',
+		term: 'Exactly-once processing',
+		definition:
+			'A guarantee that each input event affects the results once, even after crashes and retries, built from replayable input, checkpointed state, and a transactional or idempotent output.',
+		module: 'batch-and-stream-processing',
+		source: { title: 'Apache Flink, Stateful stream processing', url: 'https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/stateful-stream-processing/', license: 'Apache 2.0' }
+	},
+	{
+		id: 'event-sourcing',
+		term: 'Event sourcing',
+		definition:
+			'Storing every change to an entity as an append-only sequence of events and computing current state by replaying them, instead of storing only the latest state.',
+		module: 'event-driven-architecture',
+		source: { title: 'Martin Fowler, Event Sourcing', url: 'https://martinfowler.com/eaaDev/EventSourcing.html', license: 'All rights reserved' }
+	},
+	{
+		id: 'cqrs',
+		term: 'CQRS',
+		definition:
+			'Command Query Responsibility Segregation: using one model to handle writes and separate models, often fed by events, to serve reads.',
+		module: 'event-driven-architecture',
+		source: { title: 'Martin Fowler, CQRS', url: 'https://martinfowler.com/bliki/CQRS.html', license: 'All rights reserved' }
+	},
+	{
+		id: 'choreography',
+		term: 'Choreography',
+		definition:
+			'Coordinating a multi-service flow with no central controller: each service reacts to events from the others and publishes its own.',
+		module: 'event-driven-architecture',
+		source: { title: 'Microsoft, Saga pattern', url: 'https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/saga/saga', license: 'CC BY 4.0' }
+	},
+	{
+		id: 'orchestration',
+		term: 'Orchestration',
+		definition:
+			'Coordinating a multi-service flow with a central coordinator that tracks each instance\'s state and tells each service what to do next.',
+		module: 'event-driven-architecture',
+		source: { title: 'Microsoft, Saga pattern', url: 'https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/saga/saga', license: 'CC BY 4.0' }
+	},
+	{
+		id: 'rpo',
+		term: 'RPO',
+		definition:
+			'Recovery point objective: the most recent data, measured in time, that a system can afford to lose in a disaster.',
+		module: 'multi-region-and-disaster-recovery',
+		source: { title: 'Wikipedia, Disaster recovery', url: 'https://en.wikipedia.org/wiki/Disaster_recovery', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'rto',
+		term: 'RTO',
+		definition:
+			'Recovery time objective: the longest a system may stay down after a disaster before service must be restored.',
+		module: 'multi-region-and-disaster-recovery',
+		source: { title: 'Wikipedia, Disaster recovery', url: 'https://en.wikipedia.org/wiki/Disaster_recovery', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'sloppy-quorum',
+		term: 'Sloppy quorum',
+		definition:
+			'A write or read quorum that counts acknowledgements from stand-in nodes outside the key\'s usual replicas when those replicas are unreachable, so the request still succeeds, at the cost of the strict overlap a normal quorum guarantees until the data is handed back.',
+		module: 'key-value-store',
+		source: { title: 'Dynamo: Amazon\'s Highly Available Key-value Store', url: 'https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf', license: 'ACM, cited' }
 	}
 ];

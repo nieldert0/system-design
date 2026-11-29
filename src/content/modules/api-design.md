@@ -20,13 +20,39 @@ sources:
     url: https://en.wikipedia.org/wiki/GRPC
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: stripe-idempotency
+    title: "Stripe API Reference, Idempotent requests"
+    url: https://docs.stripe.com/api/idempotent_requests
+    license: cited
+    use: reworded
+  - id: stripe-pagination
+    title: "Stripe API Reference, Pagination"
+    url: https://docs.stripe.com/api/pagination
+    license: cited
+    use: reworded
+  - id: google-api-design
+    title: "Google API Design Guide"
+    url: https://cloud.google.com/apis/design
+    license: cited
+    use: reworded
+  - id: grpc-guides
+    title: "gRPC Documentation, Guides"
+    url: https://grpc.io/docs/guides/
+    license: cited
+    use: reworded
+  - id: github-graphql-limits
+    title: "GitHub Docs, Rate limits for the GraphQL API"
+    url: https://docs.github.com/en/graphql/overview/resource-limitations
+    license: cited
+    use: reworded
 quiz:
   - prompt: REST is focused on exposing what?
     options:
-      - Behaviours
+      - Actions, such as signup and transfer
       - Data, as resources identified by URIs
-      - Database tables directly
-      - Binary streams only
+      - Database rows, exactly as stored
+      - Binary streams, with no named fields
     correct: 1
     explanation: RPC exposes behaviours (verbs like signup or transfer); REST exposes resources (nouns like /persons/1234).
   - prompt: Why is gRPC popular for internal service-to-service calls?
@@ -143,7 +169,7 @@ Never return an unbounded list; a list that is small at launch grows. There are 
 
 ### Idempotency and retries
 
-Networks time out, and when they do the client cannot tell whether the request failed or only the response was lost. So clients retry, and the API must make retries safe. GET, PUT, and DELETE are idempotent by definition (doing them twice leaves the same state as doing them once); POST is not. For any POST with a side effect, the client generates a unique <Term id="idempotency-key">idempotency key</Term> and sends it in an `Idempotency-Key` header. The server records the key with the response it produced, and any repeat of that key gets the stored response instead of running again.
+Networks time out, and when they do the client cannot tell whether the request failed or only the response was lost. So clients retry, and the API must make retries safe. GET, PUT, and DELETE are idempotent by definition (doing them twice leaves the same state as doing them once); POST is not. For any POST with a side effect, the client generates a unique <Term id="idempotency-key">idempotency key</Term> and sends it in an `Idempotency-Key` header. The server records the key with the response it produced, and any repeat of that key gets the stored response instead of running again. [Timeouts, retries and idempotency](/modules/handling-failure) covers the timeout, backoff, and retry-budget side of this.
 
 ### Versioning and evolution
 
@@ -165,10 +191,10 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 
 ## In the real world
 
-- **Stripe** is the reference REST API. Every POST accepts an `Idempotency-Key` header, and Stripe keeps keys for 24 hours, replaying the original status code and body for repeats. Lists use cursor pagination with `starting_after` and `limit` (default 10, maximum 100). Versions are dated (for example `2024-06-20`), pinned per account, and selectable per request with the `Stripe-Version` header, so Stripe can ship breaking changes without breaking anyone who has not opted in.
-- **Google APIs** are designed in protobuf first and exposed both as gRPC and as REST/JSON through a transcoding layer. Their API design guide sets conventions such as standard methods (`Get`, `List`, `Create`, `Update`, `Delete`), `page_size` and `page_token` for pagination, and field masks for partial updates.
-- **gRPC** itself sets no deadline by default, which means a call can wait forever, so the documentation tells you to set one on every call. Received messages are capped at **4 MB** by default (`grpc.max_receive_message_length`), a limit that surprises people sending large payloads.
-- **GitHub** runs both a REST API and a GraphQL API. The GraphQL API limits clients by computed query *cost* rather than request count, 5,000 points an hour for a user, and rejects queries that could return more than 500,000 nodes, which is how a public GraphQL API stops one query from scanning the world.
+- **Stripe** is the reference REST API. Every POST accepts an `Idempotency-Key` header, and Stripe keeps keys for 24 hours, replaying the original status code and body for repeats. Lists use cursor pagination with `starting_after` and `limit` (default 10, maximum 100). Versions are dated (for example `2024-06-20`), pinned per account, and selectable per request with the `Stripe-Version` header, so Stripe can ship breaking changes without breaking anyone who has not opted in. <Src id="stripe-idempotency" /> <Src id="stripe-pagination" />
+- **Google APIs** are designed in protobuf first and exposed both as gRPC and as REST/JSON through a transcoding layer. Their API design guide sets conventions such as standard methods (`Get`, `List`, `Create`, `Update`, `Delete`), `page_size` and `page_token` for pagination, and field masks for partial updates. <Src id="google-api-design" />
+- **gRPC** itself sets no deadline by default, which means a call can wait forever, so the documentation tells you to set one on every call. Received messages are capped at **4 MB** by default (`grpc.max_receive_message_length`), a limit that surprises people sending large payloads. <Src id="grpc-guides" />
+- **GitHub** runs both a REST API and a GraphQL API. The GraphQL API limits clients by computed query *cost* rather than request count, 5,000 points an hour for a user, and rejects queries that could return more than 500,000 nodes, which is how a public GraphQL API stops one query from scanning the world. <Src id="github-graphql-limits" />
 
 ## Trade-offs
 
@@ -176,7 +202,7 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 |---|---|---|---|
 | Best for | Public APIs, simple CRUD | Internal service calls | Many clients, nested data |
 | Payload | JSON, human-readable | Binary protobuf, compact | JSON, exact shape |
-| Contract | OpenAPI, optional | `.proto`, required and generated | Typed schema, required |
+| Contract | OpenAPI (a machine-readable endpoint spec), optional | `.proto`, required and generated | Typed schema, required |
 | HTTP caching | Easy, by URL | Hard | Hard (one POST endpoint) |
 | Browser support | Native | Needs gRPC-Web or a gateway | Native |
 | Main risk | Chatty clients, over-fetching | Tight coupling, hard to debug by eye | Expensive queries, N+1 |
@@ -207,7 +233,7 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 
 ### How do you implement idempotency keys on the server?
 
-Store a row keyed by client and idempotency key, with a status and the final response. On a request, insert the row first under a unique constraint. If the insert fails because the key exists and is finished, return the stored response; if it exists and is still in progress, return 409 so the client waits and retries. Record the response in the same database transaction as the side effect where possible, so a crash cannot leave a charge with no record, and expire keys after a day or so.
+Store a row keyed by client and idempotency key, with a status and the final response. On a request, insert the row first under a unique constraint. If the insert fails because the key exists and is finished, return the stored response; if it exists and is still in progress, return 409 so the client waits and retries. Record the response in the same database transaction as the side effect where possible, so a crash cannot leave a charge with no record, and expire keys after a day or so. Also store a fingerprint of the request body and reject a repeat of the same key with a different body (422), so a client bug that reuses a key cannot silently receive another request's response.
 
 ### PUT or PATCH?
 

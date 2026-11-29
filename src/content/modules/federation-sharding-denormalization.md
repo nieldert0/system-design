@@ -58,18 +58,18 @@ quiz:
     explanation: Hashing spreads tenants, not one tenant's traffic, so that shard runs close to its 5,000 limit while the others sit near 1,800.
   - prompt: Why is "SELECT ... ORDER BY created_at LIMIT 20" across all users slow on a database sharded by user_id?
     options:
-      - Sharding disables indexes
-      - Every shard must be queried and the results merged (scatter-gather), so the slowest shard sets the latency
-      - Only one shard has timestamps
-      - It is not slow
+      - Sharding turns the ORDER BY into a full scan on every shard
+      - Every shard must be queried and the results merged, so the slowest shard sets the latency
+      - Only the shard holding the newest timestamps can answer the query
+      - It stays fast because each shard keeps a global index on created_at
     correct: 1
     explanation: The query does not include the shard key, so the router cannot pick one shard.
   - prompt: A feed page joins posts, users and like counts and runs 50,000 times a second, while likes change 2,000 times a second. Why does storing like_count on the posts row help?
     options:
-      - It removes the need for an index
-      - It turns an expensive aggregate on every read into one cheap increment per like, and reads outnumber likes 25 to 1
-      - It makes writes faster
-      - It enables sharding
+      - It removes the need to index the like_count column
+      - It trades one cheap increment per like for skipping the aggregate on every read, and reads outnumber likes 25 to 1
+      - It makes the like writes faster by avoiding the posts row
+      - It is required before the table can be sharded at all
     correct: 1
     explanation: Denormalization pays off when reads of the derived value vastly outnumber writes to it.
 ---
@@ -139,7 +139,7 @@ A B2B project-management app runs on one PostgreSQL primary. Peak load is **12,0
 
 **Step 3, the whale tenant.** One enterprise customer generates **30%** of all project traffic: 3,060 writes/s. Hashing put it on shard 2, which now gets 3,060 plus a quarter of the remaining 7,140, about 1,785, for **4,845 writes/s**, just under the limit. When that customer grows by another 20%, shard 2 tips over while the others idle at 1,800. Hashing spreads *companies* evenly, not *traffic*. The fix is directory sharding for the largest tenants: a lookup table maps that company to its own dedicated shard, and everyone else stays hashed.
 
-**Step 4, a cross-shard query.** The support dashboard wants "the 20 most recently updated tasks across all companies". It does not include `company_id`, so it must query all 5 shards and merge. If each shard answers in 20 ms but one is busy at 200 ms, the dashboard takes 200 ms. Better: feed task updates to a separate search or analytics store, built for queries across all tenants, and keep the shards for per-company traffic.
+**Step 4, a cross-shard query.** The support dashboard wants "the 20 most recently updated tasks across all companies". It does not include `company_id`, so it must query all 5 shards in parallel and merge. If each shard answers in 20 ms but one is busy at 200 ms, the dashboard takes about 200 ms — the slowest shard, not their sum. Better: feed task updates to a separate search or analytics store, built for queries across all tenants, and keep the shards for per-company traffic.
 
 **Step 5, denormalize the board view.** The task board shows each task with its assignee's name and comment count and is loaded **50,000 times/s**, against **2,000** comment writes/s. Storing `assignee_name` and `comment_count` on the task row turns a three-table join and a count into one indexed read. Each comment write adds one `UPDATE tasks SET comment_count = comment_count + 1`, an extra 2,000 tiny writes/s spread over the shards, to save a join on 50,000 reads/s. When a user renames themselves, a background job updates `assignee_name` on their tasks, and the board shows the old name for a few seconds.
 
@@ -200,11 +200,11 @@ Ideally, you never rehash rows: you start with many logical shards (say 256) on 
 
 ### How do you generate unique ids across shards?
 
-Not with each shard's auto-increment, which collides. Use UUIDs (simple, but random and 128 bits), or a Snowflake-style 64-bit id made of a timestamp, a machine or shard number, and a sequence. Embedding the shard number in the id, as Instagram did, also tells you where a row lives without a lookup.
+Not with each shard's auto-increment, which collides. Use UUIDs (simple, but random and 128 bits), or a <Term id="snowflake-id">Snowflake-style id</Term> made of a timestamp, a machine or shard number, and a sequence. Embedding the shard number in the id, as Instagram did, also tells you where a row lives without a lookup. This is the problem [unique ID generation](/modules/unique-id-generation) solves in depth.
 
 ### How do you handle a query that needs data from every shard?
 
-Avoid it on the hot path. Scatter-gather is fine for rare admin queries. For frequent ones, maintain a separate read model: stream changes into a search index, an analytics store, or a denormalized table sharded by the other key. For example, keep orders sharded by `user_id` and a copy sharded by `merchant_id` for the merchant dashboard.
+Avoid it on the hot path. Scatter-gather is fine for rare admin queries. For frequent ones, maintain a separate read model: stream changes into a [search index](/modules/search-and-inverted-indexes), an analytics store, or a denormalized table sharded by the other key. For example, keep orders sharded by `user_id` and a copy sharded by `merchant_id` for the merchant dashboard.
 
 ### When would you denormalize instead of adding a cache?
 
@@ -212,7 +212,7 @@ When the expensive part is the join itself and the data is read on almost every 
 
 ### How do you do a transaction across two shards?
 
-Avoid needing one by choosing a shard key that keeps related rows together. When unavoidable, use two-phase commit if the database supports it (Citus and Vitess have options), or a saga of local transactions with compensating actions. See [relational databases and ACID](/modules/relational-and-acid).
+Avoid needing one by choosing a shard key that keeps related rows together. When unavoidable, use <Term id="two-phase-commit">two-phase commit</Term> if the database supports it (Citus and Vitess have options), or a saga of local transactions with compensating actions. See [relational databases and ACID](/modules/relational-and-acid), and [distributed transactions](/modules/distributed-transactions) for the protocols themselves.
 
 ## Go deeper
 

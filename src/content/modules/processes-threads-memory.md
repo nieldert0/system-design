@@ -20,15 +20,40 @@ sources:
     url: https://en.wikipedia.org/wiki/Virtual_memory
     license: CC BY-SA 4.0
     use: reworded
+  - id: pthread-create
+    title: pthread_create(3), Linux man-pages
+    url: https://man7.org/linux/man-pages/man3/pthread_create.3.html
+    license: cited
+    use: reworded
+  - id: gunicorn-design
+    title: Design (how many workers?), Gunicorn
+    url: https://raw.githubusercontent.com/benoitc/gunicorn/23.0.0/docs/source/design.rst
+    license: cited
+    use: reworded
+  - id: nginx-core
+    title: Core functionality, NGINX
+    url: https://nginx.org/en/docs/ngx_core_module.html
+    license: cited
+    use: reworded
+  - id: node-cli
+    title: Command-line API, Node.js
+    url: https://nodejs.org/api/cli.html
+    license: cited
+    use: reworded
+  - id: linux-sysctl-vm
+    title: Documentation for /proc/sys/vm, The Linux Kernel
+    url: https://docs.kernel.org/admin-guide/sysctl/vm.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the key difference between a process and a thread?
     options:
-      - Threads are always faster
-      - Processes have their own memory space; threads in one process share memory
-      - Processes cannot run in parallel
-      - Threads need their own IP address
+      - A process runs in kernel space; a thread runs in user space
+      - Processes have separate memory; threads in one process share it
+      - Threads can switch cores; processes are pinned to one core
+      - A thread gets its own virtual address space
     correct: 1
-    explanation: Each process is isolated in its own address space. Threads inside a process share it.
+    explanation: Each process gets its own address space, so one cannot touch another's memory. Threads inside one process all share its address space.
   - prompt: A worker crashes with a bad pointer. Which model limits the damage to one worker?
     options:
       - Many threads in one process
@@ -39,11 +64,11 @@ quiz:
     explanation: Process isolation means one process crashing does not take others' memory with it.
   - prompt: What does virtual memory give each process?
     options:
-      - Its own private address space, mapped by the OS onto physical RAM (or disk)
-      - Infinite RAM
-      - A faster CPU
-      - A network socket
-    correct: 0
+      - Infinite RAM, backed by the disk
+      - Its own private address space, mapped onto physical RAM
+      - A dedicated CPU core
+      - A separate network namespace
+    correct: 1
     explanation: The OS maps each process's virtual addresses to physical memory and can page to disk.
   - prompt: A server suddenly gets very slow and the disk is busy, though CPU is low. What is a likely cause?
     options:
@@ -123,19 +148,19 @@ Processes do not share memory by default, so a crash in one worker leaves the ot
 
 ### Memory: resident, virtual and swapped
 
-Because addresses are virtual, two numbers describe a process's memory. **Virtual size** (VSZ in `ps`) is everything it has reserved, which can be huge and mostly means nothing. **Resident set size** (RSS) is how much is actually in RAM right now, and is the number to watch. A thread's stack is a good example: Linux reserves 8 MB of virtual space per thread by default, but only the pages the thread actually touches become resident.
+Because addresses are virtual, two numbers describe a process's memory. **Virtual size** (VSZ in `ps`) is everything it has reserved, which can be huge and mostly means nothing. **Resident set size** (RSS) is how much is actually in RAM right now, and is the number to watch. A thread's stack is a good example: Linux reserves 8 MB of virtual space per thread by default, but only the pages the thread actually touches become resident. <Src id="pthread-create" />
 
 When a process touches a page that is not in RAM, the CPU raises a **<Term id="page-fault">page fault</Term>** and the kernel fills it in. A minor fault (the page just needs mapping) is cheap. A major fault (the page has to come back from disk) costs milliseconds. When RAM runs out, the kernel pushes pages to swap on disk. Disk is thousands of times slower than RAM, so a swapping server can look hung while its CPU sits idle and its disk is pinned. <Src id="wiki-vm" />
 
-If there is no swap, or swap is full too, the kernel's **<Term id="oom-killer">OOM killer</Term>** picks a process, usually the biggest, and kills it with SIGKILL. In a container the same thing happens when the container hits its own memory limit, set through a <Term id="cgroup">cgroup</Term>, even if the host has plenty free.
+If there is no swap, or swap is full too, the kernel's **<Term id="oom-killer">OOM killer</Term>** picks a process, usually the biggest, and kills it with SIGKILL, a signal it cannot catch or ignore. In a container the same thing happens when the container hits its own memory limit, set through a <Term id="cgroup">cgroup</Term>, even if the host has plenty free.
 
 ### Concurrency models
 
 Servers handle many requests at once in three common ways:
 
-- **Process per worker** (PHP-FPM, Gunicorn sync workers, Postgres backends): each worker is isolated, so a crash or a leak kills one worker. Memory cost is a full process per concurrent request, often 30 to 100 MB.
+- **Process per worker** (PHP-FPM, Gunicorn sync workers, PostgreSQL backends): each worker is isolated, so a crash or a leak kills one worker. Memory cost is a full process per concurrent request, often 30 to 100 MB.
 - **Thread per request** (classic Tomcat, Spring MVC): straightforward blocking code. Memory and switching cost grow with concurrent connections, so a fixed thread pool caps concurrency.
-- **<Term id="event-loop">Event loop</Term>** (Node.js, NGINX, Redis): one thread watches thousands of sockets with `epoll` and runs whichever is ready. Idle connections cost a few KB each. The catch is that any CPU-heavy work on that thread blocks every other connection.
+- **<Term id="event-loop">Event loop</Term>** (Node.js, NGINX, Redis): one thread watches thousands of sockets through `epoll`, the kernel call that lists which sockets have data ready, and runs those. Idle connections cost a few KB each. The catch is that any CPU-heavy work on that thread blocks every other connection.
 
 <ConcurrencyModelsFlow />
 
@@ -143,22 +168,22 @@ Modern runtimes blur the line. Go's goroutines and Java 21's virtual threads let
 
 ## Worked example
 
-You run a chat service on one machine with 8 cores and 16 GB of RAM. Each user holds a long-lived connection that is idle 99% of the time. How many users fit, under each model?
+You run a chat service on one machine with 8 cores and 16 GB of RAM — the full design is in [designing a chat system](/modules/chat-system). Each user holds a long-lived connection that is idle 99% of the time. How many users fit, under each model?
 
-1. **Budget the memory.** The OS, page cache and the app's own heap need about 4 GB, leaving 12 GB for per-connection cost.
+1. **Budget the memory.** The OS, the page cache (recently read disk data the kernel keeps in RAM) and the app's own heap need about 4 GB, leaving 12 GB for per-connection cost.
 2. **Thread per connection.** Each thread reserves 8 MB of stack but touches, say, 1 MB once the request handlers and buffers are in use, plus about 10 KB of kernel bookkeeping. 12 GB / 1 MB is about **12,000 connections**. Long before that, 12,000 threads waking on messages push context switches into the hundreds of thousands per second, and the scheduler starts to show up in the CPU profile.
 3. **Event loop.** Each connection is a socket plus a small user-space buffer, about 10 KB in total. 12 GB / 10 KB is about **1.2 million connections** by memory. In practice you hit other limits first, such as the file descriptor limit covered in [files, permissions and the shell](/modules/files-permissions-shell), and the CPU cost of the messages themselves. Run 8 event-loop processes, one per core, to use all the CPU.
 4. **Now add CPU work.** Suppose 1% of messages trigger a 50 ms image thumbnail. At 2,000 messages per second that is 20 thumbnails a second, or 1 full core-second per second. In a single event loop, every one of those 50 ms blocks stalls every other user on that loop, so chat latency for everyone jumps from about 1 ms to tens of milliseconds. Moving thumbnails to a pool of 2 worker threads keeps the loop free and costs 1 of your 8 cores.
-5. **Then run out of memory.** A leak adds 1 MB per hour per process. After a week each of the 8 processes has grown by 168 MB, which is fine. A leak of 100 MB per hour fills the 12 GB headroom in about 15 hours: the kernel starts swapping, p99 latency goes from 5 ms to seconds, and then the OOM killer terminates a worker and drops 150,000 connections at once. A memory limit per worker plus a restart policy turns that into a planned, smaller failure.
+5. **Then run out of memory.** A leak adds 1 MB per hour per process. After a week each of the 8 processes has grown by 168 MB, which is fine. A leak of 100 MB per hour per process, so 800 MB per hour across the eight, fills the 12 GB headroom in about 15 hours: the kernel starts swapping, p99 latency goes from 5 ms to seconds, and then the OOM killer terminates a worker and drops 150,000 connections at once. A memory limit per worker plus a restart policy turns that into a planned, smaller failure.
 
 The lesson: count memory per connection and CPU per request separately, because they decide different limits.
 
 ## In the real world
 
-- **Gunicorn.** Python's common app server forks worker processes. The docs suggest `workers = (2 x cores) + 1` as a starting point; `--max-requests` recycles a worker after N requests to contain memory leaks, and `--worker-class gthread` or `gevent` adds threads or green threads per worker for I/O-bound apps.
-- **NGINX.** `worker_processes auto` starts one event-loop process per core, and `worker_connections` (default 512) caps connections per worker, so total capacity is roughly the product. It is the textbook event-loop server.
-- **Node.js.** One event loop per process, plus a libuv thread pool for file and DNS work sized by `UV_THREADPOOL_SIZE` (default 4). CPU-heavy JavaScript goes to `worker_threads`, and `--max-old-space-size` sets the heap ceiling.
-- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. Postgres docs, for example, recommend protecting the postmaster this way.
+- **Gunicorn.** Python's common app server forks worker processes. The docs suggest `workers = (2 x cores) + 1` as a starting point; `--max-requests` recycles a worker after N requests to contain memory leaks, and `--worker-class gthread` or `gevent` adds threads, or *green threads* (tasks the runtime schedules itself instead of the kernel), per worker for I/O-bound apps. <Src id="gunicorn-design" />
+- **NGINX.** `worker_processes auto` starts one event-loop process per core, and `worker_connections` (default 512) caps connections per worker, so total capacity is roughly the product. It is the textbook event-loop server. <Src id="nginx-core" />
+- **Node.js.** One event loop per process, plus a libuv thread pool for file and DNS work sized by `UV_THREADPOOL_SIZE` (default 4). CPU-heavy JavaScript goes to `worker_threads`, and `--max-old-space-size` sets the heap ceiling. <Src id="node-cli" />
+- **Linux kernel knobs.** `vm.swappiness` (default 60) controls how eagerly the kernel swaps; many database hosts set it to 1 to 10. `vm.overcommit_memory` decides whether the kernel promises more memory than it has, and `oom_score_adj` per process steers which one the OOM killer picks. PostgreSQL docs, for example, recommend protecting the postmaster this way. <Src id="linux-sysctl-vm" />
 
 ## Trade-offs
 
@@ -184,8 +209,8 @@ The lesson: count memory per connection and CPU per request separately, because 
 
 - Say whether a workload is CPU-bound or I/O-bound; it decides threads versus an event loop and how many cores you need.
 - When estimating capacity, count memory per connection, not just requests per second.
-- "Stateless app servers" means no user data lives in process memory, so any copy can serve any request and a crashed process loses nothing important. That is what lets you scale out with a load balancer.
-- If asked about a slow server, check CPU, memory and swap first (`top`, `free -m`, `vmstat 1`), then disk and network.
+- "Stateless app servers" means no user data lives in process memory, so any copy can serve any request and a crashed process loses nothing important. That is what lets you scale out with a load balancer (see [load balancers](/modules/load-balancers)).
+- If asked about a slow server, check CPU, memory and swap first (`top`, `free -m`, and `vmstat 1`, which prints swap-in rate and the run queue once a second), then disk and network.
 
 ## Common follow-up questions
 
@@ -203,7 +228,7 @@ A kernel thread is scheduled by the OS and reserves a megabyte-scale stack. A go
 
 ### What happens when a Linux machine runs out of memory?
 
-First the kernel drops page cache, which is free to discard. Then it swaps anonymous pages to disk if swap exists, and latency degrades badly. If it still cannot find memory, the OOM killer picks a victim based on `oom_score`, mostly how much memory it uses, and sends SIGKILL. In a container, the cgroup's own limit triggers this independently of the host.
+First the kernel drops page cache, which is free to discard. Then it swaps anonymous pages to disk if swap exists, and latency degrades badly. If it still cannot find memory, the OOM killer picks a victim based on `oom_score`, mostly how much memory it uses, and sends SIGKILL. In a container, the cgroup's own limit triggers this independently of the host (see [Docker](/modules/docker)).
 
 ### Why is Redis single-threaded and still so fast?
 

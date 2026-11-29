@@ -41,6 +41,22 @@ sources:
     url: https://en.wikipedia.org/wiki/Service_level_indicator
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: prometheus-config
+    title: "Prometheus Documentation, Configuration"
+    url: https://prometheus.io/docs/prometheus/latest/configuration/configuration/
+    license: cited
+    use: reworded
+  - id: dapper-paper
+    title: "Google Research, Dapper, a Large-Scale Distributed Systems Tracing Infrastructure"
+    url: https://research.google/pubs/dapper-a-large-scale-distributed-systems-tracing-infrastructure/
+    license: cited
+    use: reworded
+  - id: grafana-docs
+    title: "Grafana documentation"
+    url: https://grafana.com/docs/
+    license: cited
+    use: reworded
 quiz:
   - prompt: Which signal is best for "how many 500 errors per second over the last week"?
     options:
@@ -140,7 +156,7 @@ The catch is **<Term id="metric-cardinality">cardinality</Term>**. Every unique 
 
 ### Logs
 
-**Logs** are timestamped records of events. **Structured logs**, JSON with fields such as `level`, `user_id`, `order_id` and `trace_id`, can be searched and filtered by field and joined to traces, unlike free-text lines you have to grep. Logs carry the detail metrics leave out, so per-user and per-request facts belong here. They are also the most expensive signal at volume: a service doing 10,000 requests/s with one 1 KB log line per request writes about 860 GB a day. <Src id="otel-obs" />
+**Logs** are timestamped records of events. **Structured logs**, JSON with fields such as `level`, `user_id`, `order_id` and `trace_id`, can be searched and filtered by field and joined to traces, unlike free-text lines you have to grep. Logs carry the detail metrics leave out, so per-user and per-request facts belong here. They are also the most expensive signal at volume: a service doing 10,000 requests/s with one 1 KB log line per request writes 10,000 × 86,400 × 1 KB ≈ 860 GB a day. <Src id="otel-obs" />
 
 ### Traces
 
@@ -150,7 +166,7 @@ The trace ID travels with the request in headers, which is **context propagation
 
 <TraceFlow />
 
-Tracing every request is expensive, so traces are **sampled**. **Head-based sampling** decides at the start of the request (keep 1%), which is cheap but drops 99% of the rare slow ones too. **<Term id="tail-based-sampling">Tail-based sampling</Term>** buffers spans until the trace finishes and then keeps every slow or failed trace plus a small share of normal ones. <Src id="otel-traces" />
+Tracing every request is expensive because every span is shipped to a collector and stored: at 1,000 requests/s with 5 spans each that is 5,000 spans a second, and at roughly 1 KB per span it is 5,000 × 86,400 × 1 KB ≈ 430 GB a day before any indexing. So traces are **sampled**. **Head-based sampling** decides at the start of the request (keep 1%), which is cheap but drops 99% of the rare slow ones too. **<Term id="tail-based-sampling">Tail-based sampling</Term>** buffers spans until the trace finishes and then keeps every slow or failed trace plus a small share of normal ones. <Src id="otel-traces" />
 
 ### Alerting on what users feel
 
@@ -170,16 +186,16 @@ A checkout service handles **1,000 requests/s**. Its SLO is **99.9% of requests 
 
 **Step 4, find the cause.** The on-call engineer opens the checkout dashboard: errors are all HTTP 504 (gateway timeout), and p99 latency has jumped from 280 ms to 5 s, but only for the payment step. They filter traces for `status=error` in the last 10 minutes (tail-based sampling has kept every one of them). A typical failing trace: gateway 5,010 ms, checkout 5,005 ms, **payment-client span 5,000 ms, ending in a timeout**, and inventory a normal 12 ms. The payment span's attributes show `payment.provider=acme` on every failing trace. Taking the trace ID from one span, they search the logs: `{"level":"error","trace_id":"4bf9...","msg":"acme timeout after 5000ms","region":"eu-west"}`.
 
-So in about 10 minutes: metrics said *something is wrong and how badly*, traces said *where*, and logs said *exactly what*. The fix is to fail over to the second payment provider and lower the client timeout so a slow provider does not hold connections, ideally behind a <Term id="circuit-breaker">circuit breaker</Term>.
+So in about 10 minutes: metrics said *something is wrong and how badly*, traces said *where*, and logs said *exactly what*. The fix is to fail over to the second payment provider and lower the client timeout so a slow provider does not hold connections, ideally behind a <Term id="circuit-breaker">circuit breaker</Term> (see [Timeouts, retries and idempotency](/modules/handling-failure)).
 
 **Step 5, the cost of getting it wrong.** Suppose someone had added `user_id` as a metric label to make that investigation easier. With 20 endpoints, 5 status codes and 1 million active users, that can create **100 million series**. Prometheus uses a few kilobytes of memory per active series, so that is hundreds of gigabytes, and the metrics server falls over during the incident you needed it for. That detail belonged in traces and logs.
 
 ## In the real world
 
-- **Prometheus.** Pulls (scrapes) metrics from each target's `/metrics` endpoint, by default every 1 minute (`scrape_interval`), though 15 to 30 seconds is the common setting; keeps 15 days of data locally by default (`--storage.tsdb.retention.time`). Alerts are PromQL rules evaluated by Prometheus and routed by Alertmanager, which groups, silences and de-duplicates them. Its naming guide (`_total` for counters, base units such as `_seconds`) is the de facto convention.
+- **Prometheus.** Pulls (scrapes) metrics from each target's `/metrics` endpoint, by default every 1 minute (`scrape_interval`), though 15 to 30 seconds is the common setting; keeps 15 days of data locally by default (`--storage.tsdb.retention.time`). Alerts are PromQL rules evaluated by Prometheus and routed by Alertmanager, which groups, silences and de-duplicates them. Its naming guide (`_total` for counters, base units such as `_seconds`) is the de facto convention. <Src id="prometheus-config" />
 - **OpenTelemetry.** The vendor-neutral standard for emitting all three signals. Apps use its SDKs; the **Collector** receives, batches, filters and exports telemetry to any backend, and its `tail_sampling` processor implements tail-based sampling with policies such as "keep all errors" and "keep traces over 500 ms". <Src id="otel-obs" />
-- **Google Dapper.** The 2010 paper that introduced the trace and span model most tools still use. Dapper sampled as little as 1 in 1,024 requests in high-traffic services and still found most latency problems, which shows how far sampling can go when traffic is high.
-- **Grafana stack and commercial suites.** Grafana dashboards over Prometheus or Mimir (metrics), Loki (logs, indexed only by labels to keep storage cheap) and Tempo (traces); Datadog, Honeycomb and New Relic sell the same three signals as a service, usually priced per host, per GB of logs, or per span, which is why sampling and log levels are a cost decision.
+- **Google Dapper.** The 2010 paper that introduced the trace and span model most tools still use. Dapper sampled as little as 1 in 1,024 requests in high-traffic services and still found most latency problems, which shows how far sampling can go when traffic is high. <Src id="dapper-paper" />
+- **Grafana stack and commercial suites.** Grafana dashboards over Prometheus or Mimir (metrics), Loki (logs, indexed only by labels to keep storage cheap) and Tempo (traces); Datadog, Honeycomb and New Relic sell the same three signals as a service, usually priced per host, per GB of logs, or per span, which is why sampling and log levels are a cost decision. <Src id="grafana-docs" />
 
 ## Trade-offs
 

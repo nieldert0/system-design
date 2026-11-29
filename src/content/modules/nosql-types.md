@@ -62,14 +62,14 @@ quiz:
       - Reads need a join
     correct: 1
     explanation: Adding a time bucket to the partition key, such as (channel_id, day), caps partition size and spreads a busy channel over many partitions.
-  - prompt: With replication factor 3, writes at QUORUM and reads at QUORUM, why does a read always see the latest acknowledged write?
+  - prompt: Why does the messages table use a `timeuuid` clustering key instead of a random UUID?
     options:
-      - Because quorum reads go to the leader
-      - Because 2 replicas acknowledged the write and 2 are read, and with 3 replicas any two sets of 2 overlap in at least one node
-      - Because Cassandra is strongly consistent by default
-      - It does not
+      - A random UUID would repeat across channels
+      - The timestamp baked into a `timeuuid` makes rows sort in time order inside the partition, so "latest 50" is one ordered read
+      - "`timeuuid` takes less space than any other id"
+      - Only `timeuuid` can be a primary key in Cassandra
     correct: 1
-    explanation: R + W > N (2 + 2 > 3) guarantees overlap; the newest timestamp wins.
+    explanation: Cassandra stores rows sorted by clustering key, so the key's type decides the on-disk order; a time-ordered id makes the newest-50 query a single scan from one end.
   - prompt: The team needs "messages in channel X between two dates" and "all messages by user Y". In a wide column store, what is the usual way to support the second query?
     options:
       - A join at read time
@@ -90,7 +90,7 @@ quiz:
 
 ## What it is
 
-Here is the problem. A chat app stores 2 billion messages a day. Writes arrive at 25,000 a second and peak at 100,000, every read is "the latest 50 messages in this channel", and the service must keep taking writes when a whole data centre goes down. A single relational primary cannot take that write rate, and [sharding](/modules/federation-sharding-denormalization) it by hand means building routing, rebalancing and failover yourself. Most of what relational databases are good at, such as joins and ad hoc queries, this workload never uses.
+Here is the problem. A chat app stores 2 billion messages a day. Writes arrive at about 23,000 a second and peak at 70,000, every read is "the latest 50 messages in this channel", and the service must keep taking writes when a whole data centre goes down. A single relational primary cannot take that write rate, and [sharding](/modules/federation-sharding-denormalization) it by hand means building routing, rebalancing and failover yourself. Most of what relational databases are good at, such as joins and ad hoc queries, this workload never uses.
 
 **<Term id="nosql">NoSQL</Term>** is the family of databases built for cases like this. They store data as keys and values, documents, wide rows, or graphs instead of tables joined by foreign keys. Data is usually [denormalized](/modules/federation-sharding-denormalization), any joins are done in application code, and most systems were built from the start to spread data across many machines. Many favour <Term id="eventual-consistency">eventual consistency</Term> over full <Term id="acid">ACID</Term> transactions, though that line has blurred: MongoDB and DynamoDB now offer multi-item transactions. <Src id="primer" /> <Src id="wiki-nosql" />
 
@@ -106,9 +106,11 @@ In [CAP theorem](/modules/cap-theorem) terms, BASE systems lean towards availabi
 
 <NoSqlShapes />
 
+The diagram puts the same small amount of data into all four shapes at once, as a preview; each section below takes one type in turn and explains how it stores and finds that data.
+
 ### Key-value stores
 
-The model is a hash table: `put(key, value)`, `get(key)`, `delete(key)`. The database does not look inside the value, so it can store and serve it in O(1), from memory or SSD. Some stores keep keys sorted, which lets you fetch a range of keys efficiently. Key-value stores suit simple, fast-changing data such as sessions, counters, feature flags, and the [cache](/modules/cache-strategies-and-eviction) layer in front of other databases. Anything beyond lookup by key, such as "all sessions for user 42", has to be built by the application, for example by maintaining a second key that lists them. <Src id="primer" />
+The model is a hash table: `put(key, value)`, `get(key)`, `delete(key)`. The database does not look inside the value, so it can store and serve it in O(1), from memory or SSD. Some stores keep keys sorted, which lets you fetch a range of keys efficiently. Key-value stores suit simple, fast-changing data such as sessions, counters, feature flags, and the [cache](/modules/cache-strategies-and-eviction) layer in front of other databases. Anything beyond lookup by key, such as "all sessions for user 42", has to be built by the application, for example by maintaining a second key that lists them. The [key-value store walkthrough](/modules/key-value-store) builds one of these from scratch. <Src id="primer" />
 
 Examples: Redis (in memory), Amazon DynamoDB, etcd, RocksDB (embedded).
 
@@ -126,7 +128,7 @@ The model is a nested map: **row key → (column name → value)**. Columns are 
 
 In Cassandra's version, the primary key has two parts. The **<Term id="partition-key">partition key</Term>** is hashed with [consistent hashing](/modules/consistent-hashing) to decide which nodes store the row; the **clustering columns** sort rows within that partition on disk. So "all messages in channel 7, newest first" is one partition read sequentially, which is extremely fast. Bigtable and HBase keep row keys in sorted order instead, so you can scan a range of keys. <Src id="primer" />
 
-Under the hood most wide column stores use an **<Term id="lsm-tree">LSM tree</Term>**. Writes go to an append-only commit log and an in-memory table, which is flushed to an immutable sorted file when it fills. Background *compaction* merges files. Writes never update data in place, so they are sequential and fast; a read may have to check several files, which Bloom filters keep cheap. <Src id="wiki-lsm" /> These stores are built for very large datasets, high write rates and high availability. <Src id="primer" />
+Under the hood most wide column stores use an **<Term id="lsm-tree">LSM tree</Term>**. Writes go to an append-only commit log and an in-memory table, which is flushed to an immutable sorted file when it fills. Background *compaction* merges files. Writes never update data in place, so they are sequential and fast; a read may have to check several files, which [Bloom filters](/modules/probabilistic-data-structures) keep cheap, since a few bits per key can say a key is definitely absent and the file is skipped without a read. <Src id="wiki-lsm" /> These stores are built for very large datasets, high write rates and high availability. The engine underneath is covered in [storage engines](/modules/storage-engines). <Src id="primer" />
 
 The rule of data modelling is **one table per query**. You list your queries first, then design a table whose partition key and sort order answer each one with a single partition read. A second query pattern usually means a second table holding the same data, written by the application at the same time.
 
@@ -142,13 +144,13 @@ Examples: Neo4j (query language Cypher), Amazon Neptune, JanusGraph.
 
 ### Tunable consistency
 
-Leaderless stores such as Cassandra and Dynamo-style systems keep each item on N replicas and let each request choose how many must answer. If a write waits for W replicas and a read asks R replicas, then when **R + W > N** the read set and the write set must overlap, so at least one replica in every read has the latest write. With N = 3, W = 2 and R = 2, that **<Term id="quorum">quorum</Term>** rule holds and the system tolerates one replica being down for both reads and writes. With W = 1 and R = 1, it is faster and more available but may return stale data. See [consistency patterns](/modules/consistency-patterns).
+Leaderless stores (no single node is in charge, so a client may write to any replica) such as Cassandra and Dynamo-style systems keep each item on N replicas and let each request choose how many must answer. If a write waits for W replicas and a read asks R replicas, then when **R + W > N** the read set and the write set must overlap, so at least one replica in every read has the latest write. With N = 3, W = 2 and R = 2, that **<Term id="quorum">quorum</Term>** rule holds and the system tolerates one replica being down for both reads and writes. With W = 1 and R = 1, it is faster and more available but may return stale data. See [consistency patterns](/modules/consistency-patterns).
 
 ## Worked example
 
-The chat app: **2 billion messages a day** (about 23,000/s on average, **100,000/s** at peak), each about 300 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones.
+The chat app: **2 billion messages a day** (about 23,000/s on average, **70,000/s** at peak), each a row of about 500 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones. This is the message history of a [chat system](/modules/chat-system).
 
-**Step 1, volume.** 2 billion × 300 bytes = **600 GB a day**, about 220 TB a year, and 660 TB with three replicas before compression. At roughly 2 TB of data per node, that is around 330 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
+**Step 1, volume.** 2 billion × 500 bytes = **1 TB a day**, about 365 TB a year, and 1.1 PB with three replicas before compression. At roughly 2 TB of data per node, that is around 550 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
 
 **Step 2, first schema.**
 
@@ -159,13 +161,15 @@ CREATE TABLE messages (
 ) WITH CLUSTERING ORDER BY (message_id DESC);
 ```
 
-"Latest 50" is one partition read, sorted newest first. But the biggest channel gets **5,000 messages a minute**, about 7 million a day. Its single partition grows by gigabytes each day forever, always lives on the same 3 nodes, and every compaction of it gets slower. A partition key with unbounded growth is the classic Cassandra mistake.
+The `timeuuid` type is a UUID with the timestamp baked into its leading bits, so ids sort in time order; a random UUID would scatter messages at random through the partition instead. This is the trade-off [unique ID generation](/modules/unique-id-generation) weighs.
 
-**Step 3, bucket the partition.** Change the key to `PRIMARY KEY ((channel_id, day), message_id)`. Each partition now holds at most one day, about 2 GB for the busiest channel and kilobytes for most. Reading the latest 50 asks today's bucket first and falls back to yesterday's if it has fewer than 50. Busy channels now spread over a new set of nodes each day. For the very largest channels, bucket by hour.
+"Latest 50" is one partition read, sorted newest first. But the biggest channel gets **5,000 messages a minute**, about **7 million a day**, which at 500 bytes each adds over **3.5 GB every day**. Its single partition grows by that much each day forever, always lives on the same 3 nodes, and every compaction of it gets slower. A partition key with unbounded growth is the classic Cassandra mistake.
 
-**Step 4, consistency choice.** Writes at `LOCAL_QUORUM` wait for 2 of 3 replicas, about **2 ms**; reads at `LOCAL_QUORUM` read 2 of 3. Since 2 + 2 > 3, a user always sees their own message after sending it, and the cluster survives the loss of a whole zone. Using `ONE` for both would shave about a millisecond and could show a message, then hide it on refresh, then show it again.
+**Step 3, bucket the partition.** Change the key to `PRIMARY KEY ((channel_id, day), message_id)`. Each partition now holds at most one day, about 3.5 GB for the busiest channel and kilobytes for most. Reading the latest 50 asks today's bucket first and falls back to yesterday's if it has fewer than 50. Busy channels now spread over a new set of nodes each day. For the very largest channels, bucket by hour.
 
-**Step 5, a second query.** Moderators need "all messages by user Y this week". The `messages` table cannot answer that without scanning every partition. Following one table per query, the app also writes each message to `messages_by_user`, keyed `((user_id, week), message_id)`. Writes double to 200,000/s at peak and storage doubles for that table, in exchange for a single-partition read. If the two writes can diverge, a logged batch makes both happen or neither.
+**Step 4, consistency choice.** Writes at `LOCAL_QUORUM` wait for 2 of 3 replicas, so the slowest of the two has to answer before the client hears back; reads at `LOCAL_QUORUM` read 2 of 3. Since 2 + 2 > 3, a user always sees their own message after sending it, and because the quorum is *local* to each zone, the cluster keeps writing during the loss of a whole zone. Using `ONE` for both removes the second round trip and could show a message, then hide it on refresh, then show it again, because read and write replica sets no longer have to overlap.
+
+**Step 5, a second query.** Moderators need "all messages by user Y this week". The `messages` table cannot answer that without scanning every partition. Following one table per query, the app also writes each message to `messages_by_user`, keyed `((user_id, week), message_id)`. Writes double to 200,000/s at peak and storage doubles for that table, in exchange for a single-partition read. If the two writes can diverge, a *logged batch* makes both happen or neither: Cassandra writes the whole batch to a log on one replica first, so a crash halfway through can be replayed or dropped as a unit rather than leaving one table updated.
 
 ## In the real world
 
@@ -217,7 +221,7 @@ Because a write is an append to the commit log plus an insert into an in-memory 
 
 ### Can NoSQL databases do transactions?
 
-Some, within limits. MongoDB has multi-document ACID transactions, DynamoDB has `TransactWriteItems` for up to 100 items, and Cassandra has lightweight transactions (`IF NOT EXISTS`, using Paxos) for compare-and-set on one partition, at several times the latency of a normal write. None are designed for every request to be a big transaction; if that is your workload, use SQL.
+Some, within limits. MongoDB has multi-document ACID transactions, DynamoDB has `TransactWriteItems` for up to 100 items, and Cassandra has lightweight transactions (`IF NOT EXISTS`, using Paxos, the [consensus protocol](/modules/consensus-and-leader-election) that makes replicas agree) for compare-and-set on one partition, at several times the latency of a normal write. None are designed for every request to be a big transaction; if that is your workload, use SQL.
 
 ## Go deeper
 

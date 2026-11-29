@@ -20,13 +20,28 @@ sources:
     url: https://en.wikipedia.org/wiki/Pipeline_(Unix)
     license: CC BY-SA 4.0
     use: reworded
+  - id: systemd-exec
+    title: systemd.exec (LimitNOFILE), freedesktop.org
+    url: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
+    license: cited
+    use: reworded
+  - id: pg-creating-cluster
+    title: Creating a Database Cluster, PostgreSQL
+    url: https://www.postgresql.org/docs/current/creating-cluster.html
+    license: cited
+    use: reworded
+  - id: mke2fs-8
+    title: mke2fs(8), Linux man-pages
+    url: https://man7.org/linux/man-pages/man8/mke2fs.8.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: In Unix, what is a file descriptor?
     options:
-      - A file's name
-      - A small integer a process uses to refer to an open file, socket or pipe
-      - A permission bit
-      - A disk block
+      - A file's name on disk
+      - A small integer naming one open file, socket or pipe
+      - A permission bit on the file
+      - A block of disk space
     correct: 1
     explanation: Files, sockets and pipes are all reached through file descriptors.
   - prompt: What does chmod 640 mean?
@@ -90,7 +105,7 @@ On Linux, almost everything is a file. Files, permissions and the shell are the 
 
 ## What it is
 
-A load test pushes an API server to 1,100 concurrent users and it starts refusing connections with `EMFILE: too many open files`. CPU is at 15% and memory is fine. The server has run out of file descriptors, because every network connection is a file as far as the kernel is concerned, and the default limit is 1,024. Understanding files, permissions and the shell is what lets you diagnose that in two minutes instead of two days.
+A load test pushes an API server to 1,100 concurrent users and it starts refusing connections with `EMFILE: too many open files`. CPU is at 15% and memory is fine. The server has run out of file descriptors, because every network connection is a file as far as the kernel is concerned, and the default limit is 1,024. Understanding files, permissions and the shell is what lets you diagnose that in two minutes instead of two days. <Src id="systemd-exec" />
 
 A process reaches open files, sockets and pipes through **<Term id="file-descriptor">file descriptors</Term>**: small integers the kernel hands out, one per open thing. By convention 0 is standard input (stdin), 1 is standard output (stdout) and 2 is standard error (stderr). <Src id="wiki-fd" />
 
@@ -147,13 +162,13 @@ A reverse proxy runs as a systemd service on a host with the default limit of 1,
 2. **Watch it fail.** Traffic grows to 600 concurrent clients. The 504th `accept()` returns `EMFILE`. New clients see connection resets or timeouts, while CPU sits at 10%. `ls /proc/$(pidof proxy)/fd | wc -l` prints 1024.
 3. **Fix it properly.** Raising `ulimit -n` in your SSH session does nothing for the service, because limits are per process and inherited from the parent, and the service's parent is systemd. Set `LimitNOFILE=65536` in the unit file, run `systemctl daemon-reload` and restart. New ceiling: (65,536 - 17) / 2, about **32,750 clients**.
 4. **Check the cost.** Each open socket costs a few KB of kernel memory plus the proxy's own buffers. At 32,000 clients and about 16 KB per connection pair, that is about 500 MB, comfortably within a 4 GB box. The limit was never protecting anything important.
-5. **The disk-full twist.** A week later `df -h` shows `/var` at 100%, but `du -sh /var/*` adds up to 40%. Someone `rm`-ed a 30 GB `access.log` that the proxy still had open. `lsof +L1` lists open files with zero links and shows the culprit. Truncating with `: > /proc/<pid>/fd/<n>`, or reloading the proxy so it reopens its logs, frees the space. The real fix is log rotation that signals the process to reopen its files.
+5. **The disk-full twist.** A week later `df -h` shows `/var` at 100%, but `du -sh /var/*` adds up to 40%. Someone `rm`-ed a 30 GB `access.log` that the proxy still had open. `lsof +L1` lists open files with zero links and shows the culprit. Truncating the file through the descriptor the process still holds, `: > /proc/<pid>/fd/<n>` (which writes nothing and resets the file's length to zero), or reloading the proxy so it reopens its logs, frees the space. The real fix is log rotation that signals the process to reopen its files.
 
 ## In the real world
 
-- **systemd.** Most Linux services run under systemd units. `LimitNOFILE=` sets the descriptor limit (systemd's default soft limit is 1,024 with a much higher hard limit), `User=` and `Group=` drop root, `DynamicUser=yes` invents a throwaway user, and `ProtectSystem=strict` and `AmbientCapabilities=CAP_NET_BIND_SERVICE` lock the service down while still letting it bind port 80.
+- **systemd.** Most Linux services run under systemd units. `LimitNOFILE=` sets the descriptor limit (systemd's default soft limit is 1,024 with a much higher hard limit), `User=` and `Group=` drop root, `DynamicUser=yes` invents a throwaway user, and `ProtectSystem=strict` and `AmbientCapabilities=CAP_NET_BIND_SERVICE` lock the service down while still letting it bind port 80. <Src id="systemd-exec" />
 - **NGINX.** `worker_rlimit_nofile` raises the descriptor limit for worker processes, and it must cover `worker_connections` plus log files and other non-connection descriptors. `worker_connections` already counts both client and upstream connections, so when proxying each worker serves only about half that many clients. The master process starts as root to bind ports 80 and 443, then workers run as the unprivileged `user` (often `nginx` or `www-data`).
-- **PostgreSQL.** The server refuses to start if its data directory is readable by others: it requires mode 0700 (or 0750 with group access). `max_files_per_process` (default 1,000) caps how many files each backend keeps open.
+- **PostgreSQL.** The server refuses to start if its data directory is readable by others: it requires mode 0700 (or 0750 with group access). `max_files_per_process` (default 1,000) caps how many files each backend keeps open. <Src id="pg-creating-cluster" />
 - **logrotate.** Rotates logs daily or by size, then uses `postrotate` to signal the app (for NGINX, `kill -USR1`) to reopen its files, or `copytruncate` for apps that cannot reopen, which avoids exactly the deleted-but-open trap above.
 
 ## Trade-offs
@@ -180,7 +195,7 @@ A reverse proxy runs as a systemd service on a host with the default limit of 1,
 
 ### How many connections can one Linux server hold?
 
-The descriptor limit is the first wall, and it is a configuration choice; millions are possible. Past that, each connection costs kernel memory for socket buffers, and the client side runs out of ephemeral ports (about 28,000 by default) per destination address and port. Well-tuned event-loop servers hold a million idle connections on one box; the real ceiling is usually memory and the work each connection generates.
+The descriptor limit is the first wall, and it is a configuration choice; millions are possible. Past that, each connection costs kernel memory for socket buffers, and the client side runs out of *ephemeral ports* (the short-lived source ports the kernel hands out for outgoing connections, about 28,000 per destination address and port). Well-tuned event-loop servers hold a million idle connections on one box; the real ceiling is usually memory and the work each connection generates.
 
 ### What is the difference between a hard link and a symbolic link?
 
@@ -188,11 +203,11 @@ A hard link is a second directory entry pointing at the same inode, so both name
 
 ### How does a process bind port 80 without running as root?
 
-Ports below 1,024 traditionally need root. Options: start as root, bind the socket, then drop to an unprivileged user (what NGINX does); grant only the `CAP_NET_BIND_SERVICE` capability; or listen on a high port like 8080 behind a load balancer or [reverse proxy](/modules/reverse-proxies-api-gateways) that owns port 80. In containers and Kubernetes the last option is the norm.
+Ports below 1,024 traditionally need root. Options: start as root, bind the socket, then drop to an unprivileged user (what NGINX does); grant only the `CAP_NET_BIND_SERVICE` capability; or listen on a high port like 8080 behind a load balancer or [reverse proxy](/modules/reverse-proxies-api-gateways) that owns port 80. In containers and Kubernetes the last option is the norm (see [Kubernetes](/modules/kubernetes)).
 
 ### Why does `df` disagree with `du`?
 
-`du` walks directory entries and adds up file sizes, while `df` asks the filesystem how many blocks are in use. Files that are deleted but still open have no name, so `du` cannot see them but `df` still counts their blocks. Mounts hiding files underneath and reserved root blocks (5% by default on ext4) explain the smaller differences.
+`du` walks directory entries and adds up file sizes, while `df` asks the filesystem how many blocks are in use. Files that are deleted but still open have no name, so `du` cannot see them but `df` still counts their blocks. Mounts hiding files underneath and reserved root blocks (5% by default on ext4) explain the smaller differences. <Src id="mke2fs-8" />
 
 ## Go deeper
 

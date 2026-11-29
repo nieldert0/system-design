@@ -7,7 +7,7 @@ export type StudyTier = { id: Tier; label: string; summary: string; slugs: strin
 
 const short = [
 	'approach-a-design-interview', 'performance-vs-scalability', 'latency-vs-throughput', 'back-of-the-envelope',
-	'dns', 'http-https-tls', 'load-balancers', 'cdn', 'cap-theorem', 'handling-failure', 'replication',
+	'dns', 'http-https-tls', 'load-balancers', 'cdn', 'cap-theorem', 'handling-failure', 'unique-id-generation', 'replication',
 	'federation-sharding-denormalization', 'sql-vs-nosql', 'where-to-cache', 'cache-strategies-and-eviction',
 	'api-design', 'queues-and-back-pressure', 'url-shortener', 'api-rate-limiter'
 ];

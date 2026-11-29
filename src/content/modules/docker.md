@@ -26,23 +26,44 @@ sources:
     url: https://kubernetes.io/docs/concepts/containers/images/
     license: CC BY 4.0
     use: reworded
+  - id: firecracker
+    title: "Firecracker: lightweight virtualisation for serverless applications"
+    url: https://firecracker-microvm.github.io/
+    license: cited
+    use: reworded
+
+  - id: docker-engine
+    title: "Docker Docs, Docker Engine"
+    url: https://docs.docker.com/engine/
+    license: cited
+    use: reworded
+  - id: docker-buildkit
+    title: "Docker Docs, BuildKit"
+    url: https://docs.docker.com/build/buildkit/
+    license: cited
+    use: reworded
+  - id: aws-ecr-mutability
+    title: "Amazon ECR User Guide, Image tag mutability"
+    url: https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is a container?
     options:
-      - A type of database
-      - A full virtual machine with its own kernel
+      - A package format that a registry stores and a server unpacks
+      - A full virtual machine with its own kernel that boots on a hypervisor
       - An isolated process that shares the host's kernel but has its own filesystem, network and process view
-      - A physical server
+      - A physical server partitioned into fixed slices of disk and memory
     correct: 2
-    explanation: Containers use kernel features (namespaces and cgroups) instead of emulating hardware.
+    explanation: Containers use kernel features (namespaces and cgroups) instead of emulating hardware, so they start in about the time the app takes rather than booting an OS.
   - prompt: What is the difference between an image and a container?
     options:
-      - They are the same thing
+      - They are exactly the same bytes at rest and at run time
       - An image is the read-only package; a container is a running instance of it
-      - A container is stored in the registry; an image runs
-      - Images are only for Windows
+      - A container is what you push to a registry; an image is what runs on a server
+      - An image holds live state; a container is that image written back to disk
     correct: 1
-    explanation: Like a class and an object, one image can start many containers.
+    explanation: Like a class and an object, one image can start many containers, and each container gets its own writable layer on top.
   - prompt: Which Linux feature stops a container from using more than 512 MB of memory?
     options:
       - Namespaces
@@ -99,7 +120,7 @@ quiz:
 	import DockerFlow from '#lib/diagrams/DockerFlow.svelte';
 </script>
 
-Containers package an app with everything it needs, so it runs the same on a laptop, in CI and in production. They are how almost every modern service is shipped, so an interviewer expects you to know what they are, what they cost, and where they break.
+Containers package an app with everything it needs, so it runs the same on a laptop, in [CI](/modules/ci-cd-and-deployment) and in production. They are how almost every modern service is shipped, so an interviewer expects you to know what they are, what they cost, and where they break.
 
 ## What it is
 
@@ -115,7 +136,7 @@ Containers are a building block for the rest of this section: [Kubernetes](/modu
 
 ### Building an image
 
-A **Dockerfile** lists the steps to build an image: start from a base image (for example `python:3.12-slim`), copy files in, install dependencies, and set the command to run. Each instruction produces an **<Term id="image-layer">image layer</Term>**, a snapshot of the files that step added or changed. Layers stack: the final image is the base layer plus each change on top. <Src id="wiki-docker" />
+A **Dockerfile** lists the steps to build an image: start from a base image (for example `python:3.12-slim`), copy files in, install dependencies, and set the command to run. Each instruction that touches the filesystem produces an **<Term id="image-layer">image layer</Term>**, a snapshot of the files that step added or changed; settings-only instructions such as `ENV` or `CMD` just change metadata. Layers stack: the final image is the base layer plus each change on top. <Src id="wiki-docker" />
 
 Layers are identified by a hash of their content, which gives two useful properties. First, **build caching**: when you rebuild, Docker reuses every layer whose instruction and inputs have not changed, and only reruns from the first changed step onward. Second, **sharing**: ten images built from the same base store that base once on disk, and a server that already has a layer never downloads it again.
 
@@ -161,10 +182,10 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 
 ## In the real world
 
-- **Docker Engine, containerd and runc.** `docker` is a client; the Docker daemon hands containers to **containerd**, which manages images and lifecycles, and containerd calls **runc** to set up namespaces and cgroups and start the process. Kubernetes talks to containerd or CRI-O directly through its Container Runtime Interface, and dropped its built-in Docker support (dockershim) in version 1.24. Images are portable across all of them because they follow the OCI (Open Container Initiative) image format.
-- **BuildKit.** Docker's default builder since Docker 23. It runs independent stages in parallel, supports cache mounts (`RUN --mount=type=cache,target=/root/.npm`) so package downloads survive across builds, and can export the layer cache to a registry so CI machines share it.
-- **Amazon ECR.** A managed registry with **tag immutability** (refuse to overwrite an existing tag), **lifecycle policies** (for example keep the last 30 images and expire untagged ones after 14 days, since registries otherwise grow forever), and image scanning for known vulnerabilities.
-- **gVisor and Firecracker.** For untrusted code, a shared kernel is too much exposure. Google's **gVisor** puts a user-space kernel between the container and the host, and AWS's **Firecracker** runs each workload in a tiny virtual machine that boots in about 125 ms. AWS Lambda and Fargate use Firecracker, so customers get container-like speed with VM-like isolation.
+- **Docker Engine, containerd and runc.** `docker` is a client; the Docker daemon hands containers to **containerd**, which manages images and lifecycles, and containerd calls **runc** to set up namespaces and cgroups and start the process. Kubernetes talks to containerd or CRI-O directly through its Container Runtime Interface, and dropped its built-in Docker support (dockershim) in version 1.24. Images are portable across all of them because they follow the OCI (Open Container Initiative) image format. <Src id="docker-engine" />
+- **BuildKit.** Docker's default builder since Docker 23. It runs independent stages in parallel, supports cache mounts (`RUN --mount=type=cache,target=/root/.npm`) so package downloads survive across builds, and can export the layer cache to a registry so CI machines share it. <Src id="docker-buildkit" />
+- **Amazon ECR.** A managed registry with **tag immutability** (refuse to overwrite an existing tag), **lifecycle policies** (for example keep the last 30 images and expire untagged ones after 14 days, since registries otherwise grow forever), and image scanning for known vulnerabilities. <Src id="aws-ecr-mutability" />
+- **gVisor and Firecracker.** For untrusted code, a shared kernel is too much exposure. Google's **gVisor** puts a user-space kernel between the container and the host, and AWS's **Firecracker** runs each workload in a tiny virtual machine that boots in about 125 ms. AWS Lambda and Fargate use Firecracker, so customers get container-like speed with VM-like isolation. <Src id="firecracker" />
 
 ## Trade-offs
 
@@ -192,7 +213,7 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 - Copying the whole source before installing dependencies, which throws away the layer cache on every commit.
 - Writing data that matters to the container's filesystem and losing it on the next deploy.
 - Running containers without memory limits, so one leaking process starves everything on the host.
-- Baking secrets into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
+- Baking [secrets](/modules/security-basics) into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
 
 ## Common follow-up questions
 

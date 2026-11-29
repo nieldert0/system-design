@@ -66,15 +66,36 @@ sources:
     url: https://datatracker.ietf.org/doc/html/rfc9700
     license: IETF Trust
     use: reworded
+  - id: aws-cognito-tokens
+    title: "Amazon Cognito user pool token lifetimes"
+    url: https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-with-identity-providers.html
+    license: cited
+    use: reworded
+
+  - id: keycloak-admin
+    title: "Keycloak Documentation, Server Administration Guide"
+    url: https://www.keycloak.org/docs/latest/server_admin/
+    license: cited
+    use: reworded
+  - id: google-oidc
+    title: "Google Identity, OpenID Connect"
+    url: https://developers.google.com/identity/openid-connect/openid-connect
+    license: cited
+    use: reworded
+  - id: zanzibar-paper
+    title: "Google Research, Zanzibar: Google’s Consistent, Global Authorization System"
+    url: https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the difference between authentication and authorization?
     options:
-      - Authentication checks who you are; authorization checks what you may do
-      - Authentication is for APIs; authorization is for websites
-      - Authorization always comes first
-      - They are the same
-    correct: 0
-    explanation: Prove identity first, then check permissions on each action.
+      - Authentication runs on every request; authorization runs once at login
+      - Authentication proves identity; authorization decides what that identity may do
+      - Authentication is for services; authorization is only for people
+      - They are the same step, just named differently
+    correct: 1
+    explanation: Prove identity first, then check permissions. Authentication happens once at login (or per request via a token); authorization happens on every action against a specific object.
   - prompt: Why can any service verify a JWT without calling the auth server?
     options:
       - JWTs never expire
@@ -85,20 +106,20 @@ quiz:
     explanation: The signature proves who issued it; the claims say who the user is and when it expires.
   - prompt: What does OpenID Connect add to OAuth 2.0?
     options:
-      - Rate limiting
-      - A database
-      - Payment processing
+      - A shared session cookie between apps
+      - Stronger encryption of the access token
+      - Rate limits on the token endpoint
       - An ID token that tells the app who the user is
     correct: 3
-    explanation: OAuth delegates access; OIDC adds an identity layer, used for "Sign in with ..." buttons.
+    explanation: OAuth delegates access; OIDC adds an identity layer on top. The ID token is the JWT that says who logged in and when, which is what "Sign in with ..." buttons use.
   - prompt: In role-based access control, permissions are attached to...
     options:
-      - Each HTTP request individually
-      - Database tables only
+      - Each individual object, one rule at a time
+      - Database tables, as table grants
       - Roles, and users are given roles
-      - IP addresses
+      - IP address ranges
     correct: 2
-    explanation: For example, an "editor" role can publish; users get the role instead of each permission.
+    explanation: For example, an "editor" role can publish; users get the role instead of each permission, which makes it easy to audit who can do what.
   - prompt: "In the worked example, access tokens live 15 minutes. An admin disables a user at 10:00 whose token was issued at 9:58. Without a deny list, until when can that token still call APIs?"
     options:
       - Not at all, it stops at 10:00
@@ -107,14 +128,14 @@ quiz:
       - Forever
     correct: 1
     explanation: Services check the signature and exp locally, so a revoked user keeps access until exp. The refresh will fail, but the current token works for up to 13 more minutes.
-  - prompt: "The worked example runs 20,000 requests a second across 40 services. Why does it verify JWTs locally instead of calling the auth service on each request?"
+  - prompt: An app asks for read-only access to a user's calendar. Why does OAuth issue a scoped access token rather than have the app store the user's password and read whatever it likes?
     options:
-      - JWTs are smaller than session IDs
-      - "Local checks cost microseconds and remove 20,000 calls a second to one service that every request would otherwise depend on"
-      - The auth service cannot store sessions
-      - Local verification is more secure
+      - Access tokens are shorter than passwords
+      - A scope limits the app to the permission the user granted, so a compromised app cannot read mail or delete events
+      - Passwords cannot be sent over TLS
+      - Scopes make the token expire sooner
     correct: 1
-    explanation: The trade is fewer network calls and no single point of failure, paid for with delayed revocation.
+    explanation: Delegated access with a narrow scope bounds the blast radius; the user can revoke that grant without changing their password or affecting other apps.
   - prompt: "GET /invoices/1043 returns another customer's invoice to any logged-in user. Which control is missing?"
     options:
       - Authentication at the gateway
@@ -157,13 +178,13 @@ The cost is a lookup on every request, which is why the session store is usually
 
 ### Tokens (JWT)
 
-A **<Term id="jwt">JSON Web Token</Term>** is a compact, signed JSON object in three base64url parts, `header.payload.signature`. The payload holds claims such as the user ID (`sub`), the issuer (`iss`), the intended audience (`aud`) and the expiry (`exp`). <Src id="wiki-jwt" />
+A **<Term id="jwt">JSON Web Token</Term>** is a compact, signed JSON object in three base64url parts (base64 that is safe to put in a URL or header), `header.payload.signature`. The payload holds claims such as the user ID (`sub`), the issuer (`iss`), the intended audience (`aud`) and the expiry (`exp`). <Src id="wiki-jwt" />
 
 Signed with an asymmetric algorithm such as RS256 or ES256, the auth server holds the private key and publishes the public keys at a <Term id="jwks">JWKS</Term> URL. Any service can fetch and cache those keys once, then verify a token's signature and claims locally in microseconds, with no network call. That is why JWTs suit APIs and <Term id="microservices">microservices</Term>. The payload is only encoded, not encrypted, so anyone holding the token can read it; keep secrets out.
 
 The catch is revocation. A JWT stays valid until `exp`, whatever happens on the server. The usual answer is a short-lived **access token** (5 to 15 minutes) plus a longer-lived <Term id="refresh-token">refresh token</Term> that the auth server checks, and can revoke, each time the client asks for a new access token. <Src id="owasp-jwt" />
 
-In a typical token flow, the client logs in at the auth server and gets back a signed, short-lived access token. It sends that token with every API call as `Authorization: Bearer <token>`. The API checks the signature, `iss`, `aud` and `exp`, and then whether this user may perform this action. <Src id="wiki-jwt" />
+In a typical token flow, the client logs in at the auth server and gets back a signed, short-lived access token. It sends that token with every API call as `Authorization: Bearer <token>`; whoever holds the token is treated as the user, which is why it must stay secret. The API checks the signature, `iss`, `aud` and `exp`, and then whether this user may perform this action. <Src id="wiki-jwt" />
 
 <TokenAuthFlow />
 
@@ -197,7 +218,7 @@ Whatever the model, the check has to be against the **specific object**: not "ma
 
 An API platform serves **20,000 requests a second** across **40 services** behind an [API gateway](/modules/reverse-proxies-api-gateways). Users log in about **50 times a second**. Let us compare sessions and JWTs and then replay a revocation.
 
-**Option 1, a central session store.** Every request needs a session lookup. At 20,000 a second and about 0.5 ms per Redis round trip, the store handles 20,000 lookups a second, which one Redis primary with replicas can do. But every request in all 40 services now depends on that store: if it is slow, everything is slow, and if it is down, every user is logged out at once. Revocation is instant: delete the key.
+**Option 1, a central session store.** Every request needs a session lookup. At 20,000 a second and about 0.5 ms per Redis round trip, the store handles 20,000 lookups a second, which one Redis primary with replicas can do: a single Redis instance serves well over 100,000 simple operations a second, so this uses about a fifth of one instance, and the replicas exist for failover and to spread reads rather than for throughput. But every request in all 40 services now depends on that store: if it is slow, everything is slow, and if it is down, every user is logged out at once. Revocation is instant: delete the key.
 
 **Option 2, JWTs verified locally.** The auth service issues an access token with a **15-minute** `exp` and a **30-day** refresh token. Each client refreshes about every 15 minutes, so with 300,000 active users the auth service sees 300,000 / 900 s ≈ **333 refreshes a second**, plus 50 logins. That is the only traffic it gets. The other 20,000 requests a second are verified in each service with the cached JWKS public key, at a few tens of microseconds each. The auth service handles about 2% of the load it would in option 1 and is no longer on the hot path.
 
@@ -212,10 +233,10 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 
 ## In the real world
 
-- **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML, RBAC and fine-grained authorization policies.
-- **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token.
-- **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them.
-- **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA.
+- **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML (an older XML-based single sign-on standard common in enterprises), RBAC and fine-grained authorization policies. <Src id="keycloak-admin" />
+- **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token. <Src id="aws-cognito-tokens" />
+- **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them. <Src id="google-oidc" />
+- **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA. <Src id="zanzibar-paper" />
 
 ## Trade-offs
 
@@ -244,7 +265,7 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 - **Checking authentication but not object ownership**, so any logged-in user can read `/invoices/1043` by changing the number. This is called an <Term id="idor">insecure direct object reference</Term>.
 - **Long-lived JWTs with no revocation plan**, such as 30-day access tokens, so a stolen token works for a month.
 - **Trusting a JWT without checking everything**: accepting `alg: none`, not pinning the expected algorithm, or skipping the `aud` check so a token minted for another service is accepted.
-- **Storing tokens in localStorage**, where any XSS bug can read them; an `HttpOnly` cookie cannot be read by scripts.
+- **Storing tokens in localStorage**, where any [XSS](/modules/security-basics) bug can read them; an `HttpOnly` cookie cannot be read by scripts.
 - **Using OAuth access tokens as proof of identity.** An access token says what an app may do, not who logged in; use the OIDC ID token for that.
 
 ## Common follow-up questions

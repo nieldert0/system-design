@@ -21,6 +21,21 @@ sources:
     url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Evolution_of_HTTP
     license: CC BY-SA 2.5
     use: reworded
+  - id: nginx-http-core
+    title: Module ngx_http_core_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_core_module.html
+    license: cited
+    use: reworded
+  - id: letsencrypt-faq
+    title: FAQ, Let's Encrypt
+    url: https://letsencrypt.org/docs/faq/
+    license: cited
+    use: reworded
+  - id: rfc8446
+    title: "RFC 8446, TLS 1.3, IETF"
+    url: https://www.rfc-editor.org/rfc/rfc8446
+    license: cited
+    use: reworded
 quiz:
   - prompt: What kind of protocol is HTTP?
     options:
@@ -112,23 +127,23 @@ A request names a method (verb) and a resource (path). The methods you will use 
 
 *Idempotent means calling it many times has the same effect as calling it once. Safe means it does not change server state.
 
-Idempotency is what makes retries safe. If a PUT times out, sending it again is harmless, because the second one sets the same value. A POST that creates an order may create two. APIs fix this with an <Term id="idempotency-key">idempotency key</Term>, covered in the follow-up questions.
+Idempotency is what makes retries safe. If a PUT times out, sending it again is harmless, because the second one sets the same value. A POST that creates an order may create two, the classic double-charge that [designing a payment system](/modules/payment-system) guards against with idempotency keys. APIs fix this with an <Term id="idempotency-key">idempotency key</Term>, covered in the follow-up questions.
 
-Status codes come in families: 2xx success (200 OK, 201 Created), 3xx redirect (301, 304 Not Modified), 4xx the client's fault (400, 401 unauthenticated, 403 forbidden, 404, 429 too many requests), 5xx the server's fault (500, 502 bad gateway, 503 unavailable, 504 gateway timeout). Clients should retry 503 and 504 with backoff, and never blindly retry 4xx.
+Status codes come in families: 2xx success (200 OK, 201 Created), 3xx redirect (301, 304 Not Modified), 4xx the client's fault (400, 401 unauthenticated, 403 forbidden, 404, 429 too many requests, which [rate limiting](/modules/rate-limiting) decides), 5xx the server's fault (500, 502 bad gateway, 503 unavailable, 504 gateway timeout). Clients should retry 503 and 504 with <Term id="exponential-backoff">backoff</Term>, and never blindly retry 4xx; the retry rules are in [handling failure](/modules/handling-failure).
 
 Headers carry everything else. `Cache-Control: max-age=60` tells browsers and CDNs how long a response stays fresh, `Authorization` carries credentials, `Content-Type` says the body's format, and `Connection: keep-alive` (the default since HTTP/1.1) keeps the TCP connection open for the next request.
 
 ### The TLS handshake
 
-Before any HTTP is sent, client and server run a handshake. The client says which TLS versions and ciphers it supports and sends a key share. The server picks a cipher, sends its own key share, and presents its **certificate**: a document binding the hostname to a public key, signed by a <Term id="certificate-authority">certificate authority (CA)</Term> that the client's operating system or browser already trusts. The client checks the signature chain, the hostname and the expiry date, and both sides derive the same session keys from the key shares without ever sending them. From then on, every record is encrypted and integrity-checked with those keys. <Src id="mdn-tls" />
+Before any HTTP is sent, client and server run a handshake. The client says which TLS versions and ciphers (encryption and key-exchange algorithms) it supports and sends a key share, a Diffie-Hellman public value from which both sides can compute the same secret without ever sending it. The server picks a cipher, sends its own key share, and presents its **certificate**: a document binding the hostname to a public key, signed by a <Term id="certificate-authority">certificate authority (CA)</Term> that the client's operating system or browser already trusts. The client checks the signature chain, the hostname and the expiry date, and both sides derive the same session keys from the key shares. From then on, every record is encrypted and integrity-checked with those keys. <Src id="mdn-tls" />
 
-TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed two. TLS 1.3 also supports session resumption and "0-RTT" data, where a returning client sends its first request along with the handshake, at the cost of that early data being replayable, so it should only carry idempotent requests.
+TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed two. TLS 1.3 also supports session resumption and "0-RTT" data, where a returning client sends its first request along with the handshake, at the cost of that early data being replayable, so it should only carry idempotent requests. <Src id="rfc8446" />
 
 <TlsHandshakeFlow />
 
 ### Where TLS ends
 
-TLS protects one hop between two endpoints. In most systems the first endpoint is not your app server but a load balancer, CDN or [reverse proxy](/modules/reverse-proxies-api-gateways) that **terminates TLS**: it decrypts, routes on the HTTP contents, and either forwards plain HTTP inside the private network or opens a new TLS connection to the backend. Inside service meshes, services often use <Term id="mtls">mTLS</Term> (mutual TLS), where both sides present certificates, so each service can prove its identity to the other.
+TLS protects one hop between two endpoints. In most systems the first endpoint is not your app server but a load balancer, CDN or [reverse proxy](/modules/reverse-proxies-api-gateways) that **terminates TLS** (see [load balancers](/modules/load-balancers)): it decrypts, routes on the HTTP contents, and either forwards plain HTTP inside the private network or opens a new TLS connection to the backend. Inside service meshes, services often use <Term id="mtls">mTLS</Term> (mutual TLS), where both sides present certificates, so each service can prove its identity to the other.
 
 ### Versions
 
@@ -146,16 +161,16 @@ A shopper in Paris opens a product page from a server in a US East region, **80 
 
 **Step 2, TLS 1.3 and HTTP/2.** TLS drops to 1 RTT, so first byte is 3 × 80 + 10 = **250 ms**. HTTP/2 sends all 30 resource requests at once on the existing connection: one more round of about 90 ms, plus transfer time. Roughly 250 + 90 ≈ **350 ms**, a third of before, with no change to the server.
 
-**Step 3, a returning visit.** The connection was closed, but the browser has a TLS session ticket. With TLS 1.3 resumption and HTTP/3, the QUIC and TLS handshakes share one RTT: first byte is 2 × 80 + 10 = **170 ms**. If the browser still has an open, kept-alive connection, it is just 1 RTT plus server time: **90 ms**.
+**Step 3, a returning visit.** The connection was closed, but the browser has a TLS session ticket, a resumable secret saved from the previous visit so the next handshake can skip the expensive key exchange. With TLS 1.3 resumption and HTTP/3, the QUIC and TLS handshakes share one RTT: first byte is 2 × 80 + 10 = **170 ms**. If the browser still has an open, kept-alive connection, it is just 1 RTT plus server time: **90 ms**.
 
 **Step 4, move the endpoint.** A CDN edge in Paris, 5 ms away, terminates TLS and serves cached resources. Handshakes cost 5 ms each, and the edge keeps a warm connection to the US origin for the HTML. First byte becomes about 2 × 5 + 80 + 10 ≈ **100 ms** on a fresh connection, and resources come from the edge cache in a few milliseconds.
 
-**What TLS costs the server.** A full handshake with modern elliptic-curve keys takes well under a millisecond of CPU, and bulk encryption with AES runs at gigabytes per second on CPUs with AES instructions. For a server doing 10,000 new connections a second, handshakes might take a core or two. That is why connection reuse matters more than avoiding TLS, and why terminating TLS at a few edge machines is attractive.
+**What TLS costs the server.** A full handshake with modern elliptic-curve keys costs on the order of a fraction of a millisecond of CPU, and bulk encryption with AES runs at several gigabytes per second on CPUs with AES instructions. For a server doing 10,000 new connections a second, handshakes might take a core or two. That is why connection reuse matters more than avoiding TLS, and why terminating TLS at a few edge machines is attractive.
 
 ## In the real world
 
-- **Nginx.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request.
-- **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal.
+- **NGINX.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request. <Src id="nginx-http-core" />
+- **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal. <Src id="letsencrypt-faq" />
 - **AWS Application Load Balancer.** Terminates TLS using certificates from AWS Certificate Manager, chosen by a security policy (for example one that allows only TLS 1.2 and 1.3), speaks HTTP/2 to clients, and by default forwards to targets over plain HTTP unless you configure HTTPS target groups.
 - **Envoy and Istio.** In an Istio service mesh, an Envoy sidecar next to each service handles mTLS automatically, issuing and rotating short-lived certificates, so application code makes plain HTTP calls and still gets encrypted, authenticated traffic. Istio's `PeerAuthentication` with `mode: STRICT` rejects any plaintext.
 

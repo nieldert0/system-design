@@ -25,10 +25,10 @@ sources:
 quiz:
   - prompt: Why is a URL shortener read-heavy?
     options:
-      - Each link is created once but followed many times
-      - Writes are blocked by the cache
-      - Links expire after one click
-      - Short keys are stored only in memory
+      - Each link is written once but read on every redirect
+      - Writes must pass through the cache first
+      - Links expire after their very first click
+      - Short keys live only in server memory
     correct: 0
     explanation: We assume 10 reads for every write, which is why the design is cache-first.
   - prompt: How many keys do 7 base62 characters give?
@@ -116,7 +116,7 @@ Show the arithmetic; the numbers drive the design. See [Back-of-the-envelope num
 - **Total links.** 10 million × 12 months × 3 years = **360 million links** to keep.
 - **Storage.** Each row holds a 7-byte key, a long URL averaging about 100 bytes, a creation and expiry timestamp, and an owner id; call it **about 500 bytes** with index overhead. 360 million × 500 B ≈ **180 GB** over three years. That fits on one database server, so sharding is a later concern, not a launch one.
 - **Bandwidth.** Writes: 4/s × 500 B = 2 KB/s. Reads: 40/s × 500 B = 20 KB/s. Tiny.
-- **Cache.** 40 reads/s × 86,400 s ≈ 3.5 million reads a day. If 20% of links get most traffic (the hot set), caching 700,000 entries at about 100 bytes each is about **70 MB**. A single small cache node holds a day of hot links.
+- **Cache.** 40 reads/s × 86,400 s ≈ 3.5 million reads a day. If 20% of that volume goes to a hot set of links, the hot set holds at most 700,000 distinct links (fewer, since popular links are read more than once); caching them at about 100 bytes each is **at most about 70 MB**. A single small cache node holds a day of hot links.
 - **Key length.** 360 million keys need log₆₂(360 million) ≈ 4.8 base62 characters. We choose **7 characters** for 62⁷ ≈ 3.5 trillion keys, about 10,000× headroom.
 
 These figures are small. The point of the estimate is to show that the hard parts are uniqueness and availability, not raw scale.
@@ -158,7 +158,7 @@ An unknown or expired key returns `404 Not Found`. Whether to send 301 or 302 is
 
 ## Data model
 
-One table carries the core design. A relational database works fine at 180 GB; a key-value store such as DynamoDB or Cassandra also fits, since every read is a lookup by primary key. See [SQL vs NoSQL](/modules/sql-vs-nosql).
+One table carries the core design. A relational database works fine at 180 GB; a [key-value store](/modules/key-value-store) such as DynamoDB or Cassandra also fits, since every read is a lookup by primary key. See [SQL vs NoSQL](/modules/sql-vs-nosql).
 
 ```sql
 CREATE TABLE links (
@@ -190,14 +190,14 @@ The redirect path:
 
 1. The browser requests `GET /aZ3kQ9x`.
 2. The web server looks up `aZ3kQ9x` in the cache. On a hit, it is done in about a millisecond.
-3. On a miss, it reads the database, stores the result in the cache with a TTL, and checks `expires_at`.
+3. On a miss, it reads the database, stores the result in the cache with a <Term id="ttl">TTL</Term>, and checks `expires_at`.
 4. It replies `302 Found` with the long URL in the `Location` header, or `404`.
 
 This is [cache-aside](/modules/cache-strategies-and-eviction), the right default for a read-heavy, rarely changing mapping.
 
 ## How it works
 
-**Step 3, the core components.** The design needs a unique key per link. One option is to hash the long URL (MD5 or SHA-256) and keep the first 7 characters; the other is a unique counter encoded in **<Term id="base62">base62</Term>** (`0-9a-zA-Z`). <Src id="primer-pastebin" /> The deep dives below compare them and settle on the counter. To follow a link, the server looks the key up in the cache, falls back to the database, and replies with a redirect. <Src id="primer-pastebin" />
+**Step 3, the core components.** The design needs a unique key per link, the problem [unique ID generation](/modules/unique-id-generation) solves. One option is to hash the long URL (MD5 or SHA-256) and keep the first 7 characters; the other is a unique counter encoded in **<Term id="base62">base62</Term>** (`0-9a-zA-Z`). <Src id="primer-pastebin" /> The deep dives below compare them and settle on the counter. To follow a link, the server looks the key up in the cache, falls back to the database, and replies with a redirect. <Src id="primer-pastebin" />
 
 **Step 4, scale.** Reads dominate, so put a cache in front of the database and read replicas behind it. Run several stateless web servers behind a [load balancer](/modules/load-balancers). Hand ID ranges to servers so the counter is not a bottleneck, and [shard](/modules/federation-sharding-denormalization) by key once one database fills up. The bottlenecks section works through each.
 
@@ -227,7 +227,7 @@ Check `expires_at` on every redirect, so an expired link returns 404 immediately
 - **Database reads.** With a 90% hit ratio at 400 peak reads a second, the database sees 40 reads a second, trivial. If traffic grows 100×, add read replicas; replication lag is harmless because links almost never change after creation.
 - **Database size.** At 180 GB, one machine is fine. Past a few terabytes, shard by a hash of the key with [consistent hashing](/modules/consistent-hashing) so adding a shard moves only a fraction of rows. The key is the only lookup, so there are no cross-shard queries.
 - **Abuse.** Short links hide destinations, so spammers and phishers use them. <Src id="wiki-url-shortening" /> <Term id="rate-limiting">Rate-limit</Term> creation per IP and per account, check new URLs against a blocklist such as Google Safe Browsing, and keep a way to disable a key (another reason to prefer 302).
-- **Availability.** Run web servers and the cache across at least two availability zones, and replicate the database with automatic <Term id="failover">failover</Term>. Reads can be served from replicas even while the primary is failing over; only creation pauses.
+- **Availability.** Run web servers and the cache across at least two <Term id="availability-zone">availability zones</Term>, and replicate the database with automatic <Term id="failover">failover</Term>. Reads can be served from replicas even while the primary is failing over; only creation pauses.
 
 ## Trade-offs
 
@@ -268,7 +268,7 @@ With a counter, it gets two keys, which is usually fine and keeps each user's li
 
 ### How do you run this in several regions?
 
-Serve redirects from every region with local caches and read replicas, because links are created once and read many times. Either keep a single writing region or give each region its own ID ranges (for example, a region prefix in the high bits) so regions never hand out the same ID without talking to each other.
+Serve redirects from every region with local caches and read replicas, because links are created once and read many times. Either keep a single writing region or give each region its own ID ranges (for example, a region prefix in the high bits) so regions never hand out the same ID without talking to each other. This is the simplest shape of the [multi-region](/modules/multi-region-and-disaster-recovery) problem: one write region, reads everywhere.
 
 ### How would you design the ID allocator to survive failure?
 

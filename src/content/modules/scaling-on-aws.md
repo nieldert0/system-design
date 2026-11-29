@@ -17,6 +17,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Autoscaling
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
+  - id: aws-alb-health
+    title: "Application Load Balancers, Amazon Web Services"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the first thing to split off a single server as traffic grows?
     options:
@@ -26,14 +36,14 @@ quiz:
       - The logs
     correct: 1
     explanation: Web and database then scale independently, and the database gets backups and failover.
-  - prompt: Why must web servers be stateless before adding a load balancer?
+  - prompt: What does a Multi-AZ standby give you that a read replica does not?
     options:
-      - Any server can then handle any request, so servers can be added or removed freely
-      - Stateless servers use less CPU
-      - Load balancers only accept stateless servers by law
-      - It removes the need for a database
-    correct: 0
-    explanation: Sessions move to a shared store such as a cache or the database.
+      - Extra read capacity during normal traffic
+      - Automatic failover, so a primary or whole-zone failure promotes a synced copy within seconds instead of leaving writes down
+      - Lower storage cost
+      - A copy you can query for analytics
+    correct: 1
+    explanation: A standby is kept in sync for failover, not reads; a read replica serves reads but promoting it is a manual, slower step. The two solve different problems.
   - prompt: What do read replicas take off the primary database?
     options:
       - Writes
@@ -160,8 +170,8 @@ Two details make the API scale. The session id points into a shared store, not o
 - **Relational data** (users, posts, follows) in a managed SQL database such as Amazon RDS for PostgreSQL or MySQL, or Aurora. One primary takes writes; replicas take reads.
 - **Sessions** in ElastiCache (Redis), keyed `session:{sid}` with a TTL of, say, 24 hours. Losing the cache logs people out, which is acceptable; if not, store sessions in DynamoDB instead.
 - **Hot read data** in the same Redis cluster with [cache-aside](/modules/cache-strategies-and-eviction): `post:{id}`, `user:{id}`, `feed:{user_id}`.
-- **Files** in S3, keyed by content type and id (`images/901.jpg`), served through CloudFront.
-- **Background jobs** as messages in SQS (`{ "type": "resize_image", "key": "images/901.jpg" }`).
+- **Files** in S3, AWS's object store, keyed by content type and id (`images/901.jpg`), served through CloudFront, AWS's CDN.
+- **Background jobs** as messages in SQS (a managed message queue) (`{ "type": "resize_image", "key": "images/901.jpg" }`).
 
 ## High-level design
 
@@ -175,7 +185,7 @@ Two details make the API scale. The session id points into a shared store, not o
 
 ### Stage 1: one server, about 1 to 1,000 users
 
-One EC2 instance runs the web app and a database, with a Route 53 record pointing at an Elastic IP. It costs tens of dollars a month. It is a single point of failure, and the only way to grow is a bigger instance ([vertical scaling](/modules/performance-vs-scalability)). <Src id="primer-aws" />
+One EC2 instance (a virtual server) runs the web app and a database, with a Route 53 record pointing at an Elastic IP (a fixed public address you can move to a replacement instance in seconds). It costs tens of dollars a month. It is a single point of failure, and the only way to grow is a bigger instance ([vertical scaling](/modules/performance-vs-scalability)). <Src id="primer-aws" />
 
 **Symptom that ends it:** at a few hundred requests a second, the database and app fight over CPU and memory, and a disk failure loses everything.
 
@@ -193,7 +203,7 @@ Make web servers **<Term id="stateless">stateless</Term>**: sessions move to Ela
 
 ### Stage 4: take reads off the database, about 1 million users
 
-Add ElastiCache for hot objects, and [read replicas](/modules/replication) for the reads the cache misses. With 40,000 reads a second at a 90% hit ratio, replicas see 4,000 a second; two replicas run at about 40% each. The primary now handles only the 400 writes a second. Code must tolerate <Term id="replication-lag">replication lag</Term>: after a user edits their profile, read it from the primary for a few seconds (read-your-writes).
+Add ElastiCache for hot objects, and [read replicas](/modules/replication) for the reads the cache misses. With 40,000 reads a second at a 90% hit ratio, replicas see 4,000 a second; two replicas run at about 40% each. The primary now handles only the 400 writes a second. Code must tolerate <Term id="replication-lag">replication lag</Term>: after a user edits their profile, read it from the primary for a few seconds (<Term id="read-your-writes">read-your-writes</Term>).
 
 **Symptom that ends it:** daily traffic swings 5× between night and evening, so the fleet is either overloaded at 8 p.m. or idle at 4 a.m., and slow tasks like image resizing make requests time out.
 
@@ -214,7 +224,7 @@ Anything a server keeps between requests pins a user to that server: sessions in
 Read replicas scale reads, not writes: every replica still applies every write. At 400 writes a second a single RDS primary is comfortable; at 10,000 it is not. Steps in order of cost:
 
 1. Make writes cheaper: batch them, drop unneeded indexes, move counters and logs out of the main database.
-2. Move whole tables with a different access pattern elsewhere: sessions and activity streams to DynamoDB, search to OpenSearch.
+2. Move whole tables with a different access pattern elsewhere: sessions and activity streams to DynamoDB, search to OpenSearch (a managed search index).
 3. **Federate**: split by function into separate databases (users, posts, billing).
 4. **Shard**: split one table across databases by a <Term id="shard-key">shard key</Term> such as user id. This is the expensive step, because cross-shard queries and transactions become hard.
 
@@ -228,14 +238,14 @@ An availability zone is one or more data centres with independent power and netw
 - **Cache hit ratio**: the number that decides database read load. A drop from 90% to 70% triples misses, from 4,000 to 12,000 reads a second. Alarm on it, and watch for the <Term id="thundering-herd">thundering herd</Term> when a hot key expires.
 - **Autoscaling lag**: new instances take minutes to boot and warm up. Keep headroom with a 50% CPU target, bake application code into the machine image so boot is fast, and use scheduled scaling before known peaks.
 - **Static and media traffic**: if CloudFront's hit ratio is low, S3 and the network bill grow; set long cache lifetimes with versioned file names.
-- **Connections**: 120 web servers × 20 database connections each = 2,400 connections, enough to exhaust a database. Use a <Term id="connection-pool">connection pool</Term> per server and RDS Proxy in front of the database.
+- **Connections**: 120 web servers × 20 database connections each = 2,400 connections, enough to exhaust a database. Use a <Term id="connection-pool">connection pool</Term> per server and a managed connection multiplexer such as RDS Proxy in front of the database (hundreds of app connections share a few dozen database connections).
 
 ## In the real world
 
 - **EC2 Auto Scaling** target tracking keeps a metric such as `ASGAverageCPUUtilization` at a target value you choose (50% is common), scaling out quickly and in slowly. A default instance warmup (often set to a few minutes) stops new instances from skewing the metric before they serve traffic.
-- **Application Load Balancer** checks targets on a health check path (default interval 30 seconds), has cross-zone load balancing on by default, a default idle timeout of 60 seconds, and a deregistration delay of 300 seconds that lets in-flight requests finish during scale-in and deploys.
+- **Application Load Balancer** checks targets on a health check path (default interval 30 seconds), has cross-zone load balancing on by default, a default idle timeout of 60 seconds, and a deregistration delay of 300 seconds that lets in-flight requests finish during scale-in and deploys. <Src id="aws-alb-health" />
 - **Amazon RDS** supports up to 15 read replicas for MySQL and PostgreSQL, and Multi-AZ deployments keep a synchronous standby in another zone. Aurora shares storage across replicas, so replica lag is usually tens of milliseconds and failover is faster.
-- **CloudFront** caches objects for a default TTL of 24 hours unless `Cache-Control` says otherwise, and S3 supports at least 3,500 writes and 5,500 reads a second per key prefix, so a bucket scales by spreading keys across prefixes.
+- **CloudFront** caches objects for a default TTL of 24 hours unless `Cache-Control` says otherwise, and S3 supports at least 3,500 writes and 11,000 reads a second per prefix, so a bucket scales by spreading keys across prefixes. <Src id="aws-s3-prefix" />
 
 ## Trade-offs
 
@@ -268,7 +278,7 @@ For spiky or low-volume workloads and glue code: image processing triggered by S
 
 ### How would you go multi-region?
 
-Start with a second region for disaster recovery: replicate the database asynchronously (Aurora Global Database or cross-region replicas), copy S3 data, and fail over DNS with Route 53 health checks. Serving writes in both regions needs conflict handling or partitioning users by region, which is much harder; most apps run one write region and serve reads and static content everywhere.
+Start with a second region for [disaster recovery](/modules/multi-region-and-disaster-recovery): replicate the database asynchronously (Aurora Global Database or cross-region replicas), copy S3 data, and fail over DNS with Route 53 health checks. Serving writes in both regions needs conflict handling or partitioning users by region, which is much harder; most apps run one write region and serve reads and static content everywhere.
 
 ### How do you deploy without downtime?
 

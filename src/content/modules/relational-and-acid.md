@@ -39,10 +39,10 @@ quiz:
     explanation: On restart the database sees the transaction never committed and undoes the debit.
   - prompt: What does durability guarantee?
     options:
-      - Queries are fast
-      - Once a transaction has been committed, it stays committed, even after a crash
-      - Data is replicated to three regions
-      - Reads never block
+      - Every query returns within a fixed time budget
+      - A committed transaction survives a later crash or power loss
+      - Data is copied to three regions before it is read
+      - Readers never wait on writers holding locks
     correct: 1
     explanation: The commit is only acknowledged after its log record is flushed to disk.
   - prompt: How does ACID consistency differ from CAP consistency?
@@ -111,7 +111,7 @@ You open a transaction with `BEGIN`, run reads and writes, then end with `COMMIT
 
 <RollbackFlow />
 
-Atomicity and durability both come from the **<Term id="write-ahead-log">write-ahead log</Term>** (WAL). Before the database changes a data page, it appends a record of the change to a sequential log file. A commit is acknowledged only after the commit record is flushed to disk with `fsync`. The data pages themselves can be written later, lazily. After a crash, the database replays the log: changes from committed transactions are redone, and changes from transactions with no commit record are undone. <Src id="wiki-wal" />
+Atomicity and durability both come from the **<Term id="write-ahead-log">write-ahead log</Term>** (WAL), the durable log at the heart of a [storage engine](/modules/storage-engines). Before the database changes a data page, it appends a record of the change to a sequential log file. A commit is acknowledged only after the commit record is flushed to disk with `fsync`. The data pages themselves can be written later, lazily. After a crash, the database replays the log: changes from committed transactions are redone, and changes from transactions with no commit record are undone. <Src id="wiki-wal" />
 
 Appending to a log is a sequential write, which is much faster than updating random pages, and the database can batch the flushes. If 50 transactions are waiting to commit, one flush makes all 50 durable. This is called **group commit**, and it is why a database can commit far more transactions per second than its disk can do flushes.
 
@@ -164,16 +164,16 @@ COMMIT;
 - **Pessimistic lock**: `SELECT stock FROM items WHERE id = 42 FOR UPDATE`. B's select now waits until A commits and then reads 0. It costs a held lock for the length of the transaction.
 - **Serializable isolation**: PostgreSQL detects that the two transactions conflict and aborts B with a serialization failure (SQLSTATE `40001`). The app must catch that and retry. It is the most general fix, but every transaction must be retry-safe.
 
-**Step 4, what durability costs.** Say each order transaction does 3 writes and the disk takes **1 ms** per `fsync`. Without batching, one connection can commit at most 1,000 transactions a second. During the drop, 200 connections are committing at once. With group commit, one flush picks up every commit record waiting at that moment, say 20, so the log disk sustains roughly **20,000 commits a second** with the same 1 ms flushes. If you turned durability off (PostgreSQL's `synchronous_commit = off`), commits return before the flush and a crash could lose the last few hundred milliseconds of orders. For a sneaker shop that is a refund problem; for a bank it is unacceptable.
+**Step 4, what durability costs.** Say each order transaction does 3 writes and the disk takes **1 ms** per `fsync`. Without batching, one connection can commit at most 1,000 transactions a second, because each commit waits its own 1 ms flush. During the drop, 200 connections are committing at once. With group commit, one flush picks up every commit record waiting in that millisecond. Not all 200 arrive at once — spread evenly, at 20,000 commits/s about 20 land inside each 1 ms flush window — so the log disk still does 1,000 flushes/s but each now makes 20 commits durable: 1,000 × 20 ≈ **20,000 commits a second** with the same 1 ms flushes. If you turned durability off (PostgreSQL's `synchronous_commit = off`), commits return before the flush and a crash could lose the last few hundred milliseconds of orders. For a sneaker shop that is a refund problem; for a bank it is unacceptable.
 
 **Step 5, the money check.** At 2,000 orders a second on one PostgreSQL primary, the shop is well inside a single node's range, so there is no need to shard. Keep orders and inventory in the same database so this one transaction covers both. Splitting them across services would turn a 5-line transaction into a [distributed transaction](/modules/consistency-patterns) problem.
 
 ## In the real world
 
 - **PostgreSQL.** Default isolation is read committed (`default_transaction_isolation`). Repeatable read is snapshot isolation, and serializable uses Serializable Snapshot Isolation, which aborts transactions with error `40001` that the app must retry. Durability is tuned with `synchronous_commit` (`on` by default; `off` risks losing recent commits but never corrupts data) and the WAL with `wal_level` and `commit_delay` for group commit.
-- **MySQL with InnoDB.** Default isolation is **repeatable read**, not read committed, which surprises people coming from PostgreSQL. InnoDB uses MVCC plus *gap locks* on index ranges to block phantoms in locking reads. Durability is `innodb_flush_log_at_trx_commit`: `1` (default) flushes the redo log on every commit, `2` writes to the OS but flushes once a second, `0` risks a second of commits even on a MySQL crash.
+- **MySQL with InnoDB.** Default isolation is **repeatable read**, not read committed, which surprises people coming from PostgreSQL. InnoDB uses MVCC plus *gap locks* on index ranges to block phantoms in locking reads: a gap lock holds the empty space between two index entries so no other transaction can insert a row that would change the result of a range query. Durability is `innodb_flush_log_at_trx_commit`: `1` (default) flushes the redo log on every commit, `2` writes to the OS but flushes once a second, `0` risks a second of commits even on a MySQL crash.
 - **SQL Server.** Read committed by default, using locks unless you enable `READ_COMMITTED_SNAPSHOT`, which switches it to MVCC-style row versions so readers stop blocking writers. Many teams turn that on.
-- **CockroachDB and Google Spanner.** Distributed SQL databases that keep ACID across many machines. CockroachDB defaults to serializable and tells clients to retry on error `40001`. Spanner uses synchronized clocks (TrueTime) to give externally consistent transactions across regions, at the price of a few milliseconds of commit wait.
+- **CockroachDB and Google Spanner.** Distributed SQL databases that keep ACID across many machines. CockroachDB defaults to serializable and tells clients to retry on error `40001`. Spanner uses synchronized clocks (TrueTime) to give externally consistent (that is, linearizable) transactions across regions, at the price of a few milliseconds of commit wait.
 
 ## Trade-offs
 
@@ -213,7 +213,7 @@ Because it costs throughput. Under contention, transactions wait on locks or get
 
 ### How do you get ACID across two databases or two services?
 
-You mostly avoid needing it. Two-phase commit exists, but a coordinator failure can leave participants blocked holding locks. The common alternative is a **saga**: a sequence of local transactions, each with a compensating action (refund the payment if shipping fails), usually driven by a [message queue](/modules/queues-and-back-pressure). You get eventual consistency instead of atomicity.
+You mostly avoid needing it. <Term id="two-phase-commit">Two-phase commit</Term> exists, but a coordinator failure can leave participants blocked holding locks, as [distributed transactions](/modules/distributed-transactions) explains. The common alternative is a **<Term id="saga">saga</Term>**: a sequence of local transactions, each with a compensating action (refund the payment if shipping fails), usually driven by a [message queue](/modules/queues-and-back-pressure). You get eventual consistency instead of atomicity.
 
 ### What is a deadlock and how is it resolved?
 

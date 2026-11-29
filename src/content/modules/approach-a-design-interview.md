@@ -108,7 +108,7 @@ Questions that usually change the design:
 - How many users, and how many requests per second at peak?
 - How much data is stored, and for how long?
 - What is the read to write ratio?
-- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere?
+- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere? (See [consistency patterns](/modules/consistency-patterns).)
 - What are the inputs and outputs of the system?
 
 Write the answers where the interviewer can see them. They are the numbers you will design against, and you will refer back to them in step 4. Then turn them into a quick estimate: requests per second, storage per year, network bandwidth. [Back-of-the-envelope numbers](/modules/back-of-the-envelope) covers the method.
@@ -117,19 +117,19 @@ Scope out explicitly what you will not cover ("I'll skip analytics and user acco
 
 ### Step 2: Create a high-level design
 
-Sketch the main components and the connections between them, and justify each one. <Src id="primer" /> The first sketch is usually small: clients, a <Term id="load-balancer">load balancer</Term>, a few application servers and a database. Make it work end to end first: trace one write and one read through it, say what each box does with the request, and name the API calls (`POST /links`, `GET /{code}`).
+Sketch the main components and the connections between them, and justify each one. <Src id="primer" /> The first sketch is usually small: clients, an application server and a database. Make it work end to end first: trace one write and one read through it, say what each box does with the request, and name the API calls (`POST /links`, `GET /{code}`).
 
 The goal of this step is a design that is correct for the requirements, not one that is already big. If the estimate says 50 requests per second, one server and one database may genuinely be the right answer, and saying so shows judgement.
 
 ### Step 3: Design the core components
 
-Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering; for a feed it would be how the timeline is assembled.
+Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering, which [designing a chat system](/modules/chat-system) goes into; for a feed it would be how the timeline is assembled.
 
 Let the interviewer steer here. If they ask about one component, go deep on it, then come back to the structure.
 
 ### Step 4: Scale the design
 
-Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of stateless servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path.
+Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of <Term id="stateless">stateless</Term> servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path, with the caching choices themselves laid out in [where to cache](/modules/where-to-cache).
 
 For each one, say which bottleneck it fixes and what it costs. Everything is a trade-off. <Src id="primer" /> [Performance vs scalability](/modules/performance-vs-scalability) explains how to tell a slow request from a system that cannot take more load, which is the first question of this step, and [Latency vs throughput](/modules/latency-vs-throughput) gives you the vocabulary to state targets.
 
@@ -164,7 +164,7 @@ The candidate says the conclusion out loud: "Writes are small. Reads dominate, 1
 
 **Step 3, core components (12 minutes).** The candidate picks a counter-based code: each app server reserves a block of 1,000 IDs from the database at a time and encodes each ID in base62, so codes never collide and servers do not need to coordinate per request. The table is `links(code PRIMARY KEY, long_url, created_at, expires_at)`, and the redirect is a single primary-key lookup. The interviewer asks about 301 vs 302: a 301 (permanent) is cached by browsers, which cuts load but hides repeat visits from any future analytics; the candidate picks 302 (temporary) to keep the option open and notes the cost.
 
-**Step 4, scale (12 minutes).** At 20,000 redirects per second at peak, one database doing primary-key reads at maybe 5,000 per second is the bottleneck. The candidate adds a cache: if 20% of links get 80% of traffic, caching recent and popular codes in memory gives a <Term id="hit-ratio">hit ratio</Term> around 90%, so the database sees about 2,000 reads per second. Read replicas cover the rest and survive a node loss. Writes, at 200 per second, need no sharding; 3 TB over five years fits on one primary with replicas, and the candidate mentions sharding by code as the next step if growth is ten times higher. Last, the candidate names what fails first next: "If the cache cluster goes down, the database sees all 20,000 reads, so I'd run the cache replicated and rate-limit cache misses."
+**Step 4, scale (12 minutes).** At 20,000 redirects per second at peak, one database doing primary-key reads at maybe 5,000 per second is the bottleneck. The candidate adds a cache: if 20% of links get 80% of traffic, caching those popular codes plus the most recent ones gives a <Term id="hit-ratio">hit ratio</Term> around 90%, so the database sees about 2,000 reads per second. Read replicas cover the rest and survive a node loss. Writes, at 200 per second, need no sharding; 3 TB over five years fits on one primary with replicas, and the candidate mentions sharding by code as the next step if growth is ten times higher. Last, the candidate names what fails first next: "If the cache cluster goes down, the database sees all 20,000 reads, so I'd run the cache replicated and rate-limit cache misses."
 
 The whole design came from the numbers in step 1. That is what the interviewer wanted to see. [The URL shortener case study](/modules/url-shortener) goes much deeper on the same problem.
 

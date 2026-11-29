@@ -4,7 +4,6 @@ title: Replication
 section: databases
 readFirst:
   - relational-and-acid
-  - availability-patterns
 sources:
   - id: primer
     title: The System Design Primer, Master-slave and master-master replication
@@ -35,10 +34,10 @@ quiz:
     explanation: Replicas keep serving reads; writes wait for a new primary.
   - prompt: What is replication lag?
     options:
-      - The time to promote a replica
+      - The time it takes to promote a replica during failover
       - The delay before a write on the primary shows up on a replica
-      - The time to boot a server
-      - DNS propagation
+      - The time to boot a new server after a crash
+      - The extra round trip a synchronous commit waits for
     correct: 1
     explanation: Reads from a lagging replica can return stale data.
   - prompt: What is the main downside of multi-primary replication?
@@ -51,10 +50,10 @@ quiz:
     explanation: Conflict resolution is the price of writing in more than one place.
   - prompt: In the worked example, each node handles about 6,000 queries/s. Why does adding more replicas stop helping once writes reach 6,000/s?
     options:
-      - Replicas cannot serve reads
-      - Every replica must replay every write, so each one is fully busy replaying and has no capacity left for reads
-      - Five replicas exceed the network limit
-      - The primary stops replicating after four replicas
+      - Replicas only serve writes, so extra copies add no read capacity
+      - Each replica replays every write, so replay alone fills its capacity before it serves any reads
+      - The primary stops shipping changes once four replicas are connected
+      - Five replicas exceed the network bandwidth between the nodes
     correct: 1
     explanation: Replication spreads reads, never writes. Past that point you need sharding.
   - prompt: A user updates their profile and the next page load shows the old name. The app reads from async replicas with about 300 ms of lag. What is the cheapest correct fix?
@@ -105,7 +104,7 @@ The primary records each change in its log (in PostgreSQL the <Term id="write-ah
 
 The application, or a proxy in front of the database, sends writes to the primary and spreads reads across the replicas, much like a [load balancer](/modules/load-balancers) spreads requests across web servers.
 
-If the primary fails, reads keep working from the replicas but writes fail until a replica is promoted. **<Term id="failover">Failover</Term>** has three steps: detect the failure (usually missed <Term id="health-check">health checks</Term> for 10 to 30 seconds), pick the replica that is furthest ahead and promote it, and repoint writers at the new primary through DNS, a virtual IP, or a proxy. <Src id="primer" />
+If the primary fails, reads keep working from the replicas but writes fail until a replica is promoted. **<Term id="failover">Failover</Term>** has three steps: detect the failure (usually missed <Term id="health-check">health checks</Term> for 10 to 30 seconds), pick the replica that is furthest ahead and promote it, and repoint writers at the new primary through DNS, a virtual IP (an address the tool moves from the failed machine to its replacement), or a proxy. <Src id="primer" />
 
 <PromoteReplicaFlow />
 
@@ -138,13 +137,13 @@ Common resolutions are last write wins by timestamp (simple, but it silently dro
 
 ### Split brain
 
-The most dangerous failover bug is **<Term id="split-brain">split brain</Term>**: the old primary is not dead, only cut off from the monitor, so a replica is promoted while the old primary keeps accepting writes. Now two primaries diverge. Failover tools prevent it by *fencing* the old primary (cutting its network, revoking its virtual IP, or shutting it down) before promoting, and by requiring a majority of monitors to agree that it is down.
+The most dangerous failover bug is **<Term id="split-brain">split brain</Term>**: the old primary is not dead, only cut off from the monitor, so a replica is promoted while the old primary keeps accepting writes. Now two primaries diverge. Failover tools prevent it by <Term id="fencing">fencing</Term> the old primary (cutting its network, revoking its virtual IP, or shutting it down) before promoting, and by requiring a majority of monitors to agree that it is down.
 
 ## Worked example
 
 A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database node handles about **6,000 queries/s** in total. Replicas run asynchronously.
 
-**Step 1, size the replica pool.** The primary takes all 2,000 writes. Every replica must also *replay* those 2,000 writes, so each replica has about 6,000 − 2,000 = 4,000 queries/s left for reads. 18,000 ÷ 4,000 = 4.5, so you need **5 replicas**, and a sixth so that losing one does not overload the rest.
+**Step 1, size the replica pool.** The primary takes all 2,000 writes. Every replica must also *replay* those 2,000 writes — counting one replayed write against the same 6,000/s budget as one query — so each replica has about 6,000 − 2,000 = 4,000 queries/s left for reads. 18,000 ÷ 4,000 = 4.5, so you need **5 replicas**, and a sixth so that losing one does not overload the rest.
 
 **Step 2, writes grow.** A year later writes reach **6,000/s**. Each replica now spends its whole budget replaying writes and has no room for reads, and the primary is saturated too. Adding replicas does nothing, because each new replica also replays every write. Replication has hit its ceiling; the next step is sharding writes across several primaries. This is the arithmetic behind the warning that heavy writes bog down replicas. <Src id="primer" />
 
@@ -155,7 +154,7 @@ A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database no
 ## In the real world
 
 - **PostgreSQL streaming replication.** Replicas stream the WAL from the primary. `synchronous_commit` and `synchronous_standby_names` choose which standbys a commit waits for, for example `ANY 1 (r1, r2)` to wait for either. `hot_standby_feedback` stops the primary removing old rows a replica's query still needs, at the cost of table bloat. Lag is visible in `pg_stat_replication`. Automatic failover is not built in; tools like Patroni provide it, using etcd or Consul to elect a leader.
-- **MySQL.** Replicas read the binary log, asynchronously by default. The semi-synchronous plugin with `rpl_semi_sync_source_wait_for_replica_count` makes commits wait for N replicas. `replica_parallel_workers` applies changes on several threads, addressing the single-threaded replay bottleneck. Group Replication adds a Paxos-based mode with automatic failover.
+- **MySQL.** Replicas read the binary log, asynchronously by default. The semi-synchronous plugin with `rpl_semi_sync_source_wait_for_replica_count` makes commits wait for N replicas. `replica_parallel_workers` applies changes on several threads, addressing the single-threaded replay bottleneck. Group Replication adds a Paxos-based mode (Paxos is a consensus protocol that keeps working while a minority of nodes fail) with automatic failover, which is [consensus and leader election](/modules/consensus-and-leader-election) in action.
 - **Amazon Aurora.** Separates compute from storage: the storage layer keeps six copies across three availability zones and treats a write as durable once four acknowledge. Up to 15 read replicas share that storage, so replica lag is usually under 100 ms and failover typically takes around 30 seconds.
 - **Redis.** Replicas copy the primary asynchronously; Redis Sentinel monitors it and starts a failover once a configured `quorum` of sentinels agree it is down. Because replication is asynchronous, failover can lose recent writes, which is fine for a cache.
 
@@ -190,11 +189,11 @@ A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database no
 
 ### How do you decide which replica to promote?
 
-The one with the most of the log applied, so the fewest writes are lost. Tools compare each replica's log position (PostgreSQL's LSN, MySQL's GTID set) and pick the highest, then repoint the others to follow it. With semi-sync, the synchronous replica is the natural choice because it is guaranteed to have every acknowledged write.
+The one with the most of the log applied, so the fewest writes are lost. Tools compare each replica's log position (PostgreSQL's LSN, its log sequence number; MySQL's GTID set, its globally unique transaction ids) and pick the highest, then repoint the others to follow it. With semi-sync, the synchronous replica is the natural choice because it is guaranteed to have every acknowledged write.
 
 ### How does replication work across regions?
 
-Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data.
+Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data. [Multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) covers the full picture, including failover drills and recovery objectives.
 
 ### Can a replica fall so far behind that it never catches up?
 

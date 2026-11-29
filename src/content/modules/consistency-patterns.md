@@ -28,7 +28,7 @@ quiz:
       - After a write, reads will eventually see it
       - Writes are rejected
     correct: 1
-    explanation: Best effort, as in a memcached entry that may be evicted or a phone call that drops audio.
+    explanation: Best effort, as in a Memcached entry that may be evicted or a phone call that drops audio.
   - prompt: What does eventual consistency promise?
     options:
       - Reads see writes immediately
@@ -105,17 +105,17 @@ Between eventual and strong sit the **session guarantees**, which fix the glitch
 
 ### Weak consistency
 
-The system makes a best effort and moves on. A <Term id="cache">cache</Term> such as memcached is weakly consistent with the database behind it: an entry may be stale, evicted, or missing, and the cache does not try to fix that. Real-time media works the same way. If your video call drops for three seconds, you do not get those three seconds replayed when it comes back; you rejoin the live stream. That is the right choice when old data is worthless. <Src id="primer" />
+The system makes a best effort and moves on. A <Term id="cache">cache</Term> such as Memcached is weakly consistent with the database behind it: an entry may be stale, evicted, or missing, and the cache does not try to fix that. Real-time media works the same way. If your video call drops for three seconds, you do not get those three seconds replayed when it comes back; you rejoin the live stream. That is the right choice when old data is worthless. <Src id="primer" />
 
 ### Eventual consistency
 
-Writes are acknowledged by one node and copied to the others in the background (asynchronous <Term id="replication">replication</Term>). Reads are fast and local and the system stays up during failures, but a read can return an older value until the copy arrives. In a healthy system the window is milliseconds; under heavy load or a [network partition](/modules/cap-theorem), it can be seconds or minutes. <Term id="dns">DNS</Term> is the textbook example: change a record and resolvers around the world pick it up as their cached copies expire. Email, social feeds, and like counters are others. <Src id="primer" /> <Src id="wiki-ec" />
+Writes are acknowledged by one node and copied to the others in the background (asynchronous <Term id="replication">replication</Term>, the mechanism [replication](/modules/replication) covers in full). Reads are fast and local and the system stays up during failures, but a read can return an older value until the copy arrives. In a healthy system the window is milliseconds; under heavy load or a [network partition](/modules/cap-theorem), it can be seconds or minutes. <Term id="dns">DNS</Term> is the textbook example: change a record and resolvers around the world pick it up as their cached copies expire. Email, social feeds, and like counters are others. <Src id="primer" /> <Src id="wiki-ec" />
 
 "Eventually" makes no promise about the order or the duration, which is why the session guarantees below exist.
 
 ### Strong consistency
 
-The system behaves as if there were only one copy. In its strictest form, <Term id="linearizability">linearizability</Term>, once any client has seen a value, no later read by anyone returns an older one. It is built one of two ways: the write is not acknowledged until enough replicas have stored it (synchronous replication, or a majority <Term id="quorum">quorum</Term>), or every read is routed to the one node guaranteed to have the latest value (the leader). Either way, writes or reads pay extra network round trips, and when the required replicas cannot be reached the operation fails rather than return stale data. Relational databases used for bank ledgers, inventory, and unique constraints work this way. <Src id="primer" />
+The system behaves as if there were only one copy. In its strictest form, <Term id="linearizability">linearizability</Term>, once any client has seen a value, no later read by anyone returns an older one. It is built one of two ways: the write is not acknowledged until enough replicas have stored it (synchronous replication, or a majority <Term id="quorum">quorum</Term>), or every read is routed to the one node guaranteed to have the latest value (the leader), the role [consensus and leader election](/modules/consensus-and-leader-election) hands out. Either way, writes or reads pay extra network round trips, and when the required replicas cannot be reached the operation fails rather than return stale data. Relational databases used for bank ledgers, inventory, and unique constraints work this way. <Src id="primer" />
 
 <ConsistencyFlow />
 
@@ -136,13 +136,13 @@ A social app stores profiles in PostgreSQL with **one primary and four asynchron
 
 **Step 1, the bug.** Alice changes her name from "Al" to "Alice". The write commits on the primary at t = 0. Her browser reloads the profile at t = 80 ms, and the read goes to a random replica. With an average lag of 200 ms, most replicas will not have applied the change at 80 ms, so most of these reloads show "Al". To Alice, the save looks broken. This is what eventual consistency looks like from the user's side.
 
-**Step 2, fix it with strong consistency everywhere.** Send all 50,000 reads/s to the primary. The bug disappears, but the primary was sized for writes plus a share of reads, and now carries everything. The four replicas become pointless. This is the expensive, wrong fix.
+**Step 2, fix it with strong consistency everywhere.** Send all 50,000 reads/s to the primary. The bug disappears, but the primary was sized to serve its 200 writes/s plus a share of reads, say a quarter of the traffic at 12,500 reads/s. Moving every read onto it quadruples its read load while the four replicas sit idle. This is the expensive, wrong fix.
 
 **Step 3, fix it with read-your-writes.** After any write, the app stores a "last wrote at" timestamp in the user's session and routes that user's reads to the primary for the next **5 seconds** (comfortably above the 2 s p99 lag). Load on the primary: 200 writers a second, each making about 10 reads in their 5-second window, is **about 2,000 reads/s**, or 4% of total reads. The other 48,000 reads/s stay on replicas. Alice sees her new name immediately. Bob, viewing her profile from another session, may see "Al" for a few hundred milliseconds, which nobody will notice.
 
 A sharper version avoids the timer: the primary returns the write's position in its log (in PostgreSQL, the LSN), the app keeps it in the session, and a replica only serves that session once it has replayed past that position.
 
-**Step 4, the second glitch.** Bob refreshes a comment thread twice. The first request hits replica 1 (50 ms behind) and shows Alice's new reply. The second hits replica 3 (1.5 s behind) and the reply is gone. That is a violation of monotonic reads. Fix: pin each session to one replica by hashing the user id, and only move it if that replica fails. No extra load anywhere.
+**Step 4, the second glitch.** Bob refreshes a comment thread twice. The first request hits replica 1, say 50 ms behind, and shows Alice's new reply. The second hits replica 3, say 1.5 s behind, and the reply is gone. That is a violation of monotonic reads. Fix: pin each session to one replica by hashing the user id, and only move it if that replica fails. No extra load anywhere.
 
 **Step 5, where strong consistency really is needed.** Usernames must be unique. Two people try to claim "alice" 100 ms apart. If the check "does this name exist?" reads a lagging replica, both checks pass and both inserts are attempted. Here the check and the insert must happen on the primary inside one <Term id="transaction">transaction</Term> with a unique index, so the second insert fails cleanly. One feature, one model.
 
@@ -196,7 +196,7 @@ They detect and resolve them. Last-write-wins keeps the version with the later t
 
 ### How stale can an eventually consistent read actually be?
 
-Measure it. Replicas expose their lag (in PostgreSQL, compare log positions; in MySQL, `Seconds_Behind_Source`), and you can alert on the p99. Healthy single-region replicas usually lag milliseconds; cross-region replicas lag at least the one-way network delay, around 30 to 100 ms; a replica under heavy load or recovering from an outage can be minutes behind.
+Measure it. Replicas expose their lag (in PostgreSQL, compare log positions; in MySQL, `Seconds_Behind_Source`), and you can alert on the p99. Healthy single-region replicas usually lag milliseconds; cross-region replicas lag at least the one-way network delay, around 30 to 100 ms, one reason [multi-region designs](/modules/multi-region-and-disaster-recovery) keep writes close to home; a replica under heavy load or recovering from an outage can be minutes behind.
 
 ### Does a cache in front of the database change the consistency model?
 

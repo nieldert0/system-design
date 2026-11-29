@@ -27,6 +27,16 @@ sources:
     url: https://en.wikipedia.org/wiki/Serverless_computing
     license: CC BY-SA 4.0
     use: reworded
+  - id: lambda-quotas
+    title: "AWS Lambda quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/lambda/latest/dg/getting-started-limits.html
+    license: cited
+    use: reworded
+  - id: aws-lambda-pricing
+    title: "AWS Lambda pricing"
+    url: https://aws.amazon.com/lambda/pricing/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is a monolith?
     options:
@@ -122,7 +132,9 @@ A shop might have separate user, catalog, cart, order and payment services. Clie
 
 <MonolithVsMicroservices />
 
-What used to be a function call is now a network call, and that changes the engineering. Every call needs a timeout, retries that are safe to repeat, and a <Term id="circuit-breaker">circuit breaker</Term> so one slow service does not tie up every caller's threads. Debugging a slow request means following it across services with <Term id="distributed-tracing">distributed tracing</Term>. And because there is no transaction across two databases, a business operation that spans services becomes a <Term id="saga">saga</Term>: a sequence of local steps, each with a compensating step (refund, release stock) if a later one fails. The data across services is then only <Term id="eventual-consistency">eventually consistent</Term>, usually kept in sync with events on a [queue or stream](/modules/queues-and-back-pressure). <Src id="wiki-ms" />
+The diagram puts the two side by side. On the left, one box holds the user, catalog and order code over a single database, so a change to any of them ships together. On the right, the gateway fans out to three services and each one keeps its own database, so catalog can be rebuilt and deployed without touching orders.
+
+What used to be a function call is now a network call, and that changes the engineering. Every call needs a timeout, retries that are safe to repeat (an *idempotent* retry, one that does not charge the card twice when the first attempt actually succeeded), and a <Term id="circuit-breaker">circuit breaker</Term> so one slow service does not tie up every caller's threads; [Timeouts, retries and idempotency](/modules/handling-failure) works through these. Debugging a slow request means following it across services with <Term id="distributed-tracing">distributed tracing</Term>. And because there is no transaction across two databases, a business operation that spans services becomes a <Term id="saga">saga</Term>: a sequence of local steps, each with a compensating step (refund, release stock) if a later one fails. The data across services is then only <Term id="eventual-consistency">eventually consistent</Term>, usually kept in sync with events on a [queue or stream](/modules/queues-and-back-pressure). <Src id="wiki-ms" />
 
 ### Serverless
 
@@ -144,14 +156,14 @@ A shop serves **3,000 requests a second** at peak from one monolith on 20 server
 
 **Step 4, the decision.** Split out search first: it has a clear scaling reason, it mostly reads (from its own index, fed by catalog change events), and it needs no cross-service transaction. Keep checkout inside the monolith, organised as a module, until a team or scaling reason forces the issue.
 
-**Step 5, the serverless side job.** The shop also makes thumbnails for uploaded product photos, about **1 million a month**, at 512 MB of memory for 1 second each. On AWS Lambda's list price (roughly $0.20 per million requests plus about $0.0000167 per GB-second), that is 1,000,000 × 0.5 GB × 1 s = 500,000 GB-seconds ≈ **$8.30 a month**, plus $0.20 for the requests. No server sits idle waiting for uploads. Compare a function serving **1,000 requests a second around the clock** at 100 ms and 512 MB: about 2.6 billion calls and 130 million GB-seconds a month, around **$2,700 a month**, far more than a few always-on servers that could handle the same load. Serverless is a good fit for spiky, event-driven work and a poor fit for steady heavy traffic.
+**Step 5, the serverless side job.** The shop also makes thumbnails for uploaded product photos, about **1 million a month**, at 512 MB of memory for 1 second each. On AWS Lambda's list price (roughly $0.20 per million requests plus about $0.0000167 per GB-second), that is 1,000,000 × 0.5 GB × 1 s = 500,000 GB-seconds ≈ **$8.30 a month**, plus $0.20 for the requests. No server sits idle waiting for uploads. Compare a function serving **1,000 requests a second around the clock** at 100 ms and 512 MB: about 2.6 billion calls and 130 million GB-seconds a month: 130,000,000 × $0.0000167 ≈ **$2,200** of compute plus 2,600 × $0.20 ≈ **$520** of request charges, so roughly **$2,700 a month**, far more than a few always-on servers that could handle the same load. Serverless is a good fit for spiky, event-driven work and a poor fit for steady heavy traffic. <Src id="aws-lambda-pricing" />
 
 ## In the real world
 
 - **Shopify** runs one of the largest Ruby on Rails monoliths as a modular monolith. They split the code into components with enforced boundaries using their open-source tool Packwerk, which fails the build when one component reaches into another's private code. They kept one deploy and gained most of the team independence.
 - **Amazon Prime Video**'s audio and video quality monitoring team wrote in 2023 that moving from AWS Step Functions and Lambda to a single process on EC2 cut that system's infrastructure cost by about 90%, because the serverless design passed every video frame through S3 between functions. The knob that mattered was data transfer between steps, not compute.
 - **Segment** moved from more than 140 small per-destination services back into one service in 2018. The many services had near-identical code, each with its own queue and scaling settings, and a shared library change meant deploying all of them. It is the standard story of a <Term id="distributed-monolith">distributed monolith</Term>.
-- **AWS Lambda** has the knobs interviewers ask about: memory from 128 MB to 10,240 MB (CPU scales with it), a default timeout of 3 seconds and a maximum of 15 minutes, a default regional concurrency limit of 1,000 simultaneous executions, and *provisioned concurrency* to keep environments warm and hide cold starts, at the price of paying for them while idle.
+- **AWS Lambda** has the knobs interviewers ask about: memory from 128 MB to 10,240 MB (CPU scales with it), a default timeout of 3 seconds and a maximum of 1,800 seconds (30 minutes), a default regional concurrency limit of 1,000 simultaneous executions, and *provisioned concurrency* to keep environments warm and hide cold starts, at the price of paying for them while idle. <Src id="lambda-quotas" />
 
 ## Trade-offs
 
@@ -188,11 +200,11 @@ A shop serves **3,000 requests a second** at peak from one monolith on 20 server
 
 ### How do you decide where to draw service boundaries?
 
-Around business capabilities that change together and own their own data, often called bounded contexts in domain-driven design. A good test is whether a typical feature can be built and shipped by changing one service. If most features need three services to change in lockstep, the boundary is wrong. Team structure matters too: a service should be owned by one team.
+Around business capabilities that change together and own their own data: what domain-driven design calls *bounded contexts*, an area of the business with its own vocabulary and rules that you can model independently of its neighbours. A good test is whether a typical feature can be built and shipped by changing one service. If most features need three services to change in lockstep, the boundary is wrong. Team structure matters too: a service should be owned by one team.
 
 ### How do you do a transaction across services?
 
-You mostly do not. Two-phase commit across services is slow and fragile, so most systems use a saga: each service commits its local step and publishes an event, and if a later step fails, earlier steps run compensating actions. To avoid losing events between the database write and the publish, write the event into an outbox table in the same local transaction and have a relay publish it.
+You mostly do not. Two-phase commit across services is slow and fragile: it holds a lock in every service until a coordinator has heard back from all of them, so one slow or dead participant blocks the whole operation. Most systems use a saga instead: each service commits its local step and publishes an event, and if a later step fails, earlier steps run compensating actions. To avoid losing events between the database write and the publish, write the event into an outbox table in the same local transaction and have a relay publish it. [Distributed transactions](/modules/distributed-transactions) compares sagas, two-phase commit and the outbox in full.
 
 ### How do services find and call each other?
 

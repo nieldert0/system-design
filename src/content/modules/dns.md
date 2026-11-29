@@ -20,6 +20,11 @@ sources:
     url: https://en.wikipedia.org/wiki/Anycast
     license: CC BY-SA 4.0
     use: reworded
+  - id: aws-r53-alias
+    title: "Choosing between alias and non-alias records, Amazon Route 53"
+    url: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What does DNS do?
     options:
@@ -147,10 +152,10 @@ You are moving `api.example.com` from an old data centre (`198.51.100.10`) to a 
 
 ## In the real world
 
-- **Amazon Route 53.** Offers simple, weighted, latency-based, geolocation, geoproximity, failover and multivalue routing policies, attached to health checks. Its "alias" records point the bare domain at AWS resources such as load balancers and do not count as billable queries. A common default TTL for regular records is 300 seconds; alias records use the target's TTL.
-- **Cloudflare DNS and 1.1.1.1.** Cloudflare's authoritative DNS answers from hundreds of cities via anycast, and its "proxied" records return Cloudflare's own IPs so the traffic flows through its CDN; their TTL is fixed at 300 seconds ("Auto"). 1.1.1.1 is its public recursive resolver.
+- **Amazon Route 53.** Offers simple, weighted, latency-based, geolocation, geoproximity, failover and multivalue routing policies, attached to health checks. Geoproximity shifts traffic toward or away from a chosen point by distance, and multivalue returns several healthy addresses at once so a client can try the next if the first fails. Its "alias" records point the bare domain at AWS resources such as load balancers and do not count as billable queries. Route 53 has no built-in default TTL for non-alias records; you set it yourself when you create the record. Alias records have no TTL of their own and use the target resource's TTL. <Src id="aws-r53-alias" />
+- **Cloudflare DNS and 1.1.1.1.** Cloudflare's authoritative DNS answers from hundreds of cities via anycast, and its "proxied" records return Cloudflare's own IPs so the traffic flows through its CDN (see [content delivery networks](/modules/cdn)); their TTL is fixed at 300 seconds ("Auto"). 1.1.1.1 is its public recursive resolver.
 - **Kubernetes CoreDNS.** Inside a cluster, CoreDNS resolves service names such as `orders.default.svc.cluster.local` to service IPs, which is the basis of [service discovery](/modules/service-discovery) there. Its default `ndots:5` setting means short names are tried with several search suffixes first, a common source of extra lookups and latency.
-- **The 2016 Dyn attack.** A large DDoS attack from the Mirai botnet against Dyn, a managed DNS provider, made sites including Twitter, GitHub and Netflix unreachable for many users in the US, though their servers were fine. Many companies now use two DNS providers.
+- **The 2016 Dyn attack.** A large DDoS attack (a flood of junk traffic meant to exhaust a service) from the Mirai botnet against Dyn, a managed DNS provider, made sites including Twitter, GitHub and Netflix unreachable for many users in the US, though their servers were fine. Many companies now use two DNS providers.
 
 ## Trade-offs
 
@@ -175,7 +180,7 @@ You are moving `api.example.com` from an old data centre (`198.51.100.10`) to a 
 
 ### How does DNS-based failover work, and how fast is it?
 
-The DNS provider health-checks each endpoint every few seconds and stops returning an unhealthy one. Failover takes the health-check detection time plus the record's TTL, plus whatever extra caching clients do. With a 60-second TTL that is roughly one to two minutes for most users. For faster failover, use anycast or a global load balancer whose IP stays the same.
+The DNS provider health-checks each endpoint every few seconds and stops returning an unhealthy one. Failover takes the health-check detection time plus the record's TTL, plus whatever extra caching clients do. With a 60-second TTL that is roughly one to two minutes for most users. For faster failover, use anycast or a global load balancer whose IP stays the same; [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) puts this in the wider context of failing over between regions.
 
 ### What is the difference between a recursive resolver and an authoritative server?
 
@@ -183,7 +188,7 @@ An authoritative server holds the real records for a domain and only answers for
 
 ### Why can a CDN return a different IP to users in different countries?
 
-The CDN runs the authoritative servers for its hostnames and looks at where the query came from, usually the resolver's IP or a client subnet hint (EDNS Client Subnet), then answers with the nearest edge. Others use anycast and return the same IP everywhere, letting BGP routing deliver each user to the closest location.
+The CDN runs the authoritative servers for its hostnames and looks at where the query came from, usually the resolver's IP or a client subnet hint (EDNS Client Subnet, which carries a truncated copy of the user's IP address in the query), then answers with the nearest edge. Others use anycast and return the same IP everywhere, letting BGP routing deliver each user to the closest location.
 
 ### What happens if all of a domain's name servers go down?
 

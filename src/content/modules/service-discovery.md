@@ -27,6 +27,21 @@ sources:
     url: https://en.wikipedia.org/wiki/SRV_record
     license: CC BY-SA 4.0
     use: reworded
+  - id: k8s-endpoint-slices
+    title: EndpointSlices, Kubernetes documentation
+    url: https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/
+    license: cited
+    use: reworded
+  - id: consul-ports
+    title: Consul ports reference, HashiCorp
+    url: https://developer.hashicorp.com/consul/docs/reference/architecture/ports
+    license: cited
+    use: reworded
+  - id: eureka-glance
+    title: Eureka at a glance, Netflix
+    url: https://github.com/Netflix/eureka/wiki/Eureka-at-a-glance
+    license: cited
+    use: reworded
 quiz:
   - prompt: What problem does service discovery solve?
     options:
@@ -117,7 +132,7 @@ It matters most once you have [split a system into services](/modules/monolith-v
 
 There are two places the lookup can happen. <Src id="wiki-sd" />
 
-- **Client-side discovery.** The calling service queries the registry, caches the list, and does its own load balancing, for example round-robin or least-requests. There is no extra hop and the client can be smart (retry on another instance, prefer the same zone), but every service needs a discovery library, in every language you use.
+- **Client-side discovery.** The calling service queries the registry, caches the list, and does its own load balancing, for example round-robin (take each instance in turn) or least-requests (send to the instance with the fewest requests in flight). There is no extra hop and the client can be smart (retry on another instance, prefer the same zone), but every service needs a discovery library, in every language you use.
 - **Server-side discovery.** The caller sends every request to a fixed router or [load balancer](/modules/load-balancers), which looks up the registry and forwards it. Clients stay simple and language-neutral; the router is one more hop and one more thing to run and scale.
 
 A **<Term id="service-mesh">service mesh</Term>** is a way to get client-side behaviour without the library: a <Term id="sidecar">sidecar</Term> proxy runs next to each service instance, the service calls `localhost`, and the proxy handles discovery, load balancing, retries and <Term id="mtls">mutual TLS</Term>. A central control plane pushes the instance lists to every sidecar. <Src id="wiki-mesh" />
@@ -128,7 +143,7 @@ The registry can also answer <Term id="dns">DNS</Term> queries, so `orders.servi
 
 ### Consistency of the registry
 
-Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper, etcd and Consul's servers are <Term id="cp">CP</Term>: they use a consensus protocol and refuse writes when they lose a <Term id="quorum">quorum</Term>, so the list is never contradictory. Eureka is <Term id="ap">AP</Term>: every server accepts registrations and they sync with each other, so the list may be briefly stale but is always available. For discovery, a slightly stale list is usually less harmful than no list, which is why clients always cache the last good answer.
+Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper, etcd and Consul's servers are <Term id="cp">CP</Term>: they use a [consensus protocol](/modules/consensus-and-leader-election) and refuse writes when they lose a <Term id="quorum">quorum</Term>, so the list is never contradictory. Eureka is <Term id="ap">AP</Term>: every server accepts registrations and they sync with each other, so the list may be briefly stale but is always available. For discovery, a slightly stale list is usually less harmful than no list, which is why clients always cache the last good answer.
 
 ## Worked example
 
@@ -138,7 +153,7 @@ The orders service runs **40 instances** behind client-side discovery and receiv
 
 **Step 2, shrink the window.** Halve the heartbeat interval to 5 seconds and the window becomes about 16 seconds and **800 failures**. Going further means more heartbeat traffic (40 instances every second is fine, 40,000 is not) and a higher risk of removing healthy instances during a short network hiccup or a garbage-collection pause. Detection speed and false alarms pull in opposite directions.
 
-**Step 3, retry on another instance.** The better fix is in the client. A connection refused, or a timeout after 200 ms, retries once on a different instance. The 1,550 requests now succeed on the second try, at the cost of up to 200 ms extra for those few. Retries must only be used for requests that are safe to repeat, or carry an <Term id="idempotency-key">idempotency key</Term>. Many clients also eject an instance locally after a few consecutive errors (*outlier detection*), which is faster than waiting for the registry.
+**Step 3, retry on another instance.** The better fix is in the client. A connection refused, or a timeout after 200 ms, retries once on a different instance. The 1,550 requests now succeed on the second try, at the cost of up to 200 ms extra for those few. Retries must only be used for requests that are safe to repeat, or carry an <Term id="idempotency-key">idempotency key</Term> (see [Timeouts, retries and idempotency](/modules/handling-failure)). Many clients also eject an instance locally after a few consecutive errors (*outlier detection*), which is faster than waiting for the registry.
 
 **Step 4, a deploy.** A rolling deploy replaces all 40 instances, five at a time. If each instance simply exits, every batch repeats Step 1: eight batches × 5 instances × 50 req/s × 31 s ≈ **62,000 failed requests**. With graceful shutdown (deregister, wait a few seconds for callers to update, finish in-flight work, exit), callers stop sending before the instance stops listening, and failures drop to almost **zero**.
 
@@ -146,9 +161,9 @@ The orders service runs **40 instances** behind client-side discovery and receiv
 
 ## In the real world
 
-- **Kubernetes.** A *Service* gives a set of <Term id="pod">pods</Term> a stable name (`orders.shop.svc.cluster.local`, resolved by CoreDNS) and a virtual IP. The control plane keeps EndpointSlices (up to 100 endpoints each by default) listing the ready pods, and kube-proxy on every node programs iptables or IPVS rules so the virtual IP reaches one of them. A pod is only added once its *readiness probe* passes; the defaults are a check every 10 seconds (`periodSeconds`) with `failureThreshold: 3`, the same 30-second window as the worked example.
-- **HashiCorp Consul.** A Raft-replicated server cluster, with an agent on each host running health checks and spreading membership by gossip. Services can be found over an HTTP API or Consul's DNS interface on port 8600 (`orders.service.consul`). `deregister_critical_service_after` removes instances that stay failing for that long.
-- **Netflix Eureka.** An AP registry: clients renew a lease every 30 seconds and are evicted after 90 seconds without renewal, and clients fetch the registry every 30 seconds. With those defaults, a crashed instance can be called for a couple of minutes, which is why Netflix pairs Eureka with client-side retries. Its *self-preservation mode* stops evictions if too many renewals go missing at once, on the assumption that the network, not the instances, has failed.
+- **Kubernetes.** A *Service* gives a set of <Term id="pod">pods</Term> a stable name (`orders.shop.svc.cluster.local`, resolved by CoreDNS) and a virtual IP. The control plane keeps EndpointSlices (up to 100 endpoints each by default) listing the ready pods, and kube-proxy on every node programs iptables or IPVS rules so the virtual IP reaches one of them. A pod is only added once its *readiness probe* passes; the defaults are a check every 10 seconds (`periodSeconds`) with `failureThreshold: 3`, the same 30-second window as the worked example. <Src id="k8s-endpoint-slices" />
+- **HashiCorp Consul.** A Raft-replicated server cluster, with an agent on each host running health checks and spreading membership by gossip. Services can be found over an HTTP API or Consul's DNS interface on port 8600 (`orders.service.consul`). `deregister_critical_service_after` removes instances that stay failing for that long. <Src id="consul-ports" />
+- **Netflix Eureka.** An AP registry: clients renew a lease every 30 seconds and are evicted after 90 seconds without renewal, and clients fetch the registry every 30 seconds. With those defaults, a crashed instance can be called for a couple of minutes, which is why Netflix pairs Eureka with client-side retries. Its *self-preservation mode* stops evictions if too many renewals go missing at once, on the assumption that the network, not the instances, has failed. <Src id="eureka-glance" />
 - **Envoy and Istio.** Envoy receives instance lists from a control plane over its EDS (endpoint discovery) API. Istio is a service mesh that runs Envoy as a sidecar in each pod and feeds it from Kubernetes, adding retries, outlier detection and mTLS without application changes.
 
 ## Trade-offs
@@ -189,11 +204,11 @@ Separate *alive* from *ready*. An instance registers or passes its readiness che
 
 ### Client-side or server-side discovery?
 
-Client-side when you control the clients, use few languages and want no extra hop or smarter routing (zone-aware, retries). Server-side or DNS when clients are varied or external. A service mesh is the middle ground most large Kubernetes users land on: client-side behaviour, implemented once in a proxy.
+Client-side when you control the clients, use few languages and want no extra hop or smarter routing (prefer instances in the caller's own availability zone to avoid cross-zone latency, and retry on another instance). Server-side or DNS when clients are varied or external. A service mesh is the middle ground most large Kubernetes users land on: client-side behaviour, implemented once in a proxy.
 
 ### How does discovery work across regions?
 
-Each region usually runs its own registry, and callers prefer local instances. Cross-region lookups are a fallback for when the local service is down, because a cross-region call adds tens of milliseconds. Consul federates datacenters this way, and meshes support locality-aware routing.
+Each region usually runs its own registry, and callers prefer local instances. Cross-region lookups are a fallback for when the local service is down, because a cross-region call adds tens of milliseconds. Consul federates datacentres this way, and meshes support locality-aware routing.
 
 ## Go deeper
 

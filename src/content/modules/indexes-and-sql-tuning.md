@@ -156,15 +156,15 @@ LIMIT 20;
 
 **Step 3, composite index.** A power user with 40,000 orders still takes 300 ms, because the database fetches and sorts all 40,000 to return 20. Replace the index with `(user_id, created_at)`. Now entries for user 42 are already in date order; the database walks to the newest end and reads exactly 20 entries. Time is about **1 ms** for every user, however many orders they have.
 
-**Step 4, covering index.** The query still visits 20 table rows for `id`, `status` and `total`. `CREATE INDEX ON orders (user_id, created_at) INCLUDE (id, status, total)` in PostgreSQL gives an index-only scan; PostgreSQL indexes do not carry the primary key implicitly, so `id` must be included too. In MySQL InnoDB, every secondary index already stores the primary key, so adding `status` and `total` as trailing key columns is enough, about **0.3 ms**. The index is roughly 2.5 GB, which fits in cache alongside the hot part of the table.
+**Step 4, covering index.** The query still visits 20 table rows for `id`, `status` and `total`. `CREATE INDEX ON orders (user_id, created_at) INCLUDE (id, status, total)` in PostgreSQL gives an index-only scan; PostgreSQL indexes do not carry the primary key implicitly, so `id` must be included too. In MySQL InnoDB, every secondary index already stores the primary key, so adding `status` and `total` as trailing key columns is enough, about **0.3 ms**. The index is roughly 50 bytes per entry × 50 million rows ≈ **2.5 GB**, which fits in cache alongside the hot part of the table.
 
-**Step 5, the write bill.** The table takes **3,000 inserts/s** and has accumulated **9 indexes** over the years, so each insert does 1 table write plus 9 index writes. Index usage statistics (`pg_stat_user_indexes.idx_scan = 0`) show 4 indexes have not been used in a month. Dropping them takes each insert from 10 page writes to 6, about **40% less write I/O**, and frees around 6 GB of disk and cache.
+**Step 5, the write bill.** The table takes **3,000 inserts/s** and has accumulated **9 indexes** over the years, so each insert does 1 table write plus 9 index writes. Index usage statistics (`pg_stat_user_indexes.idx_scan = 0`) show 4 indexes have not been used in a month. Dropping them takes each insert from 10 page writes to 6, about **4/10 = 40% less write I/O**, and frees around 6 GB of disk and cache (four indexes at roughly 1.5 GB each).
 
 The database went from collapsing to idle without new hardware. Only after this kind of tuning does it make sense to reach for [replication](/modules/replication) or a [cache](/modules/cache-strategies-and-eviction).
 
 ## In the real world
 
-- **PostgreSQL.** Default index type is B-tree; others are GIN (for arrays, JSONB and full-text search), GiST (geometric and range data), BRIN (tiny indexes for huge, naturally ordered tables such as logs), and hash. `CREATE INDEX CONCURRENTLY` builds without blocking writes. `pg_stat_statements` ranks queries by total time, and `log_min_duration_statement` (off by default, `-1`) logs any query slower than the given milliseconds. `ANALYZE` refreshes planner statistics; autovacuum runs it automatically.
+- **PostgreSQL.** Default index type is B-tree; others are GIN (for arrays, JSONB and [full-text search](/modules/search-and-inverted-indexes)), GiST (geometric and range data, the basis for [geospatial indexing](/modules/geospatial-indexing)), BRIN (tiny indexes for huge, naturally ordered tables such as logs), and hash. `CREATE INDEX CONCURRENTLY` builds without blocking writes. `pg_stat_statements` ranks queries by total time, and `log_min_duration_statement` (off by default, `-1`) logs any query slower than the given milliseconds. `ANALYZE` refreshes planner statistics; autovacuum runs it automatically.
 - **MySQL InnoDB.** Tables are stored *as* a B-tree ordered by the primary key (a clustered index), and every secondary index stores the primary key as its row pointer. That makes a short primary key important, since it is copied into every index. The slow query log is enabled with `slow_query_log = ON` and `long_query_time` (default 10 seconds, usually lowered to around 1). The old query cache the Primer warns about was removed in MySQL 8.0.
 - **SQL Server.** Has clustered and nonclustered indexes, and `INCLUDE` columns for covering indexes. Its missing-index views (`sys.dm_db_missing_index_details`) suggest indexes from real workload, and Query Store keeps plan history so you can spot a plan that suddenly got worse.
 - **Amazon RDS Performance Insights.** Shows database load broken down by query and wait type, a hosted version of the profiling step, on RDS and Aurora for PostgreSQL and MySQL.
@@ -202,11 +202,11 @@ When it estimates a scan is cheaper, which is true when the filter matches a lar
 
 ### B-tree or hash index?
 
-A hash index answers only equality (`=`), but a B-tree answers equality, ranges, prefixes and sorted order, at nearly the same lookup cost. So B-tree is almost always the right default. Hash structures shine in key-value stores, where every lookup is by exact key.
+A hash index answers only equality (`=`), but a B-tree answers equality, ranges, prefixes and sorted order, at nearly the same lookup cost. So B-tree is almost always the right default. Hash structures shine in [key-value stores](/modules/key-value-store), where every lookup is by exact key.
 
 ### How do LSM trees differ from B-trees?
 
-An LSM tree (used by Cassandra, RocksDB and others) buffers writes in memory and flushes them as sorted files, merging files in the background. Writes are sequential and very fast, but a read may check several files, helped by Bloom filters. B-trees update pages in place, giving steadier reads at the cost of slower random writes. See [NoSQL types](/modules/nosql-types).
+An LSM tree (used by Cassandra, RocksDB and others) buffers writes in memory and flushes them as sorted files, merging files in the background. Writes are sequential and very fast, but a read may check several files, helped by [Bloom filters](/modules/probabilistic-data-structures). B-trees update pages in place, giving steadier reads at the cost of slower random writes. See [NoSQL types](/modules/nosql-types) and [storage engines](/modules/storage-engines).
 
 ### How do you add an index to a huge table in production?
 

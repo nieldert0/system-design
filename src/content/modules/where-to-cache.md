@@ -11,6 +11,21 @@ sources:
     url: https://github.com/donnemartin/system-design-primer#cache
     license: CC BY 4.0
     use: reworded
+  - id: varnish-params
+    title: varnishd run-time parameters, Varnish Cache
+    url: https://www.varnish.org/docs/reference/varnishd/
+    license: cited
+    use: reworded
+  - id: pg-runtime-resource
+    title: Resource Consumption, PostgreSQL documentation
+    url: https://www.postgresql.org/docs/current/runtime-config-resource.html
+    license: cited
+    use: reworded
+  - id: mysql-memory-use
+    title: How MySQL Uses Memory, MySQL Reference Manual
+    url: https://dev.mysql.com/doc/refman/9.2/en/memory-use.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: How can a cache help a database with a few very popular items?
     options:
@@ -96,8 +111,8 @@ A request walks down the layers until one of them has the answer. Each layer onl
 
 - **Client caching.** The browser (or a mobile app, or the operating system) keeps responses on the user's device. The server controls it with <Term id="http">HTTP</Term> headers: <Term id="cache-control">Cache-Control</Term> says how long a response may be reused, and an ETag (a fingerprint of the response) lets the browser ask "has this changed?" and get a tiny 304 Not Modified reply instead of the whole body. A hit costs zero network. The catch is that you cannot reach into a user's browser to delete a copy, so whatever you send with a long lifetime stays until it expires.
 - **CDN caching.** A CDN is a shared cache spread over many cities. It is ideal for static files and for public pages that are the same for everyone, and many CDNs let you purge a URL on demand. See [CDN](/modules/cdn) for pull versus push and cache keys. <Src id="primer" />
-- **Web server or reverse proxy caching.** A proxy such as Varnish or Nginx sits in front of your application servers and can return a stored response without calling them at all. It suits whole pages or API responses that many users share, and since you run it, you can purge it. <Src id="primer" />
-- **Application caching.** This is the layer most designs mean by "add a cache". There are two kinds. An **in-process cache** lives in each server's own memory (a hash map with a size limit, or a library such as Caffeine) and costs nanoseconds, but every server has its own copy. A **distributed cache** such as Redis or Memcached is a separate cluster of key-value servers that every application server shares; a read is a network round trip of well under a millisecond. Both keep data in RAM, which is why they beat a database read from disk, and why they hold far less. <Src id="primer" />
+- **Web server or reverse proxy caching.** A proxy such as Varnish or NGINX sits in front of your application servers and can return a stored response without calling them at all. It suits whole pages or API responses that many users share, and since you run it, you can purge it. <Src id="primer" />
+- **Application caching.** This is the layer most designs mean by "add a cache". There are two kinds. An **in-process cache** lives in each server's own memory (a hash map with a size limit, or a library such as Caffeine) and costs nanoseconds, but every server has its own copy. A **distributed cache** such as Redis or Memcached is a separate cluster of [key-value servers](/modules/key-value-store) that every application server shares; a read is a network round trip of well under a millisecond. Both keep data in RAM, which is why they beat a database read from disk, and why they hold far less. <Src id="primer" />
 - **Database caching.** The database already caches: its <Term id="buffer-pool">buffer pool</Term> keeps recently used pages of tables and indexes in memory. The default size is chosen for a generic machine, so tuning it to your working set (the part of the data that is actively read) is often the cheapest speed-up available. <Src id="primer" />
 
 ### What to store: queries or objects
@@ -127,7 +142,7 @@ An online shop serves **20,000 product-page requests a second** at peak. A full 
 
 **Step 1, no cache.** Every request hits the database: 20,000 reads/s against a 1,500 capacity. That would need roughly 14 times the database, and the home-page products would still overload the partition that holds them.
 
-**Step 2, add a CDN.** Product pages are the same for every anonymous visitor, so the CDN caches the HTML for 60 seconds, the staleness budget for prices. Suppose 90% of requests are anonymous and the CDN hits on most of those, so only **2,000 requests/s** reach the origin: logged-in users plus CDN misses. Load fell by 90% with no code change beyond a header.
+**Step 2, add a CDN.** Product pages are the same for every anonymous visitor, so the CDN caches the HTML for 60 seconds, the staleness budget for prices. Suppose the CDN answers 90% of all requests, so only **2,000 requests/s** reach the origin: logged-in users plus CDN misses. Load fell by 90% with no code change beyond a header.
 
 **Step 3, add Redis for objects.** The 2,000 origin requests read `product:{id}` objects from Redis. With a 90% hit ratio, **200 reads/s** go to the database, about 13% of its capacity. When a price changes, the writer updates the database, deletes `product:{id}` in Redis, and purges that page's URL from the CDN.
 
@@ -140,9 +155,9 @@ The lesson: every layer you add multiplies the load savings and also multiplies 
 ## In the real world
 
 - **Browsers and HTTP.** `Cache-Control: max-age=31536000, immutable` on fingerprinted file names such as `app.3f9a2c.js` is the standard for static assets: the file name changes when the content does, so a year-long lifetime is safe. HTML usually gets `no-cache` (store it, but check the ETag before reuse) or a short `max-age`.
-- **Varnish.** A reverse-proxy cache configured in its own language, VCL. Its default TTL for responses without caching headers is 120 seconds (the `default_ttl` parameter), and by default it will not cache requests that carry cookies, which is the most common reason people see a 0% hit rate. Purges and bans remove objects on demand.
+- **Varnish.** A reverse-proxy cache configured in its own language, VCL. Its default TTL for responses without caching headers is 120 seconds (the `default_ttl` parameter), and by default it will not cache requests that carry cookies, which is the most common reason people see a 0% hit rate. Purges and bans remove objects on demand. <Src id="varnish-params" />
 - **Redis and Memcached.** The usual shared application cache. Set `maxmemory` and a `maxmemory-policy` such as `allkeys-lru` in Redis, because the default `noeviction` rejects writes when full. Memcached is memory-only and multi-threaded; Redis adds data structures (lists, sorted sets) that suit feeds and leaderboards.
-- **PostgreSQL and MySQL.** PostgreSQL's `shared_buffers` defaults to a small 128 MB; a common starting point is about 25% of the machine's RAM, with the operating system's file cache doing the rest. MySQL InnoDB's `innodb_buffer_pool_size` is often set to 50-75% of RAM on a dedicated server. MySQL's old query cache was removed in 8.0 precisely because invalidating it under writes became a bottleneck.
+- **PostgreSQL and MySQL.** PostgreSQL's `shared_buffers` defaults to a small 128 MB; a common starting point is about 25% of the machine's RAM, with the operating system's file cache doing the rest. MySQL InnoDB's `innodb_buffer_pool_size` is often set to 50-75% of RAM on a dedicated server. MySQL's old query cache was removed in 8.0 precisely because invalidating it under writes became a bottleneck. <Src id="pg-runtime-resource" /> <Src id="mysql-memory-use" />
 
 ## Trade-offs
 

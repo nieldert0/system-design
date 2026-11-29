@@ -20,6 +20,16 @@ sources:
     url: https://en.wikipedia.org/wiki/QUIC
     license: CC BY-SA 4.0
     use: reworded
+  - id: linux-ip-sysctl
+    title: IP Sysctl, The Linux Kernel documentation
+    url: https://docs.kernel.org/networking/ip-sysctl.html
+    license: cited
+    use: reworded
+  - id: pgbouncer-config
+    title: Configuration, PgBouncer
+    url: https://www.pgbouncer.org/config.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: Which protocol guarantees that data arrives intact and in order?
     options:
@@ -108,7 +118,7 @@ A connection opens with a three-way handshake. The client sends SYN ("synchronis
 
 ### Reliability: sequence numbers, ACKs and retransmission
 
-Every byte has a sequence number. The receiver sends back acknowledgements saying "I have everything up to byte N". If the sender gets no acknowledgement within a timeout, or sees the same acknowledgement repeated three times (a sign a later packet arrived but one in between did not), it resends. After repeated timeouts it gives up and drops the connection. A checksum on each segment catches corruption. <Src id="primer" />
+Every byte has a sequence number. The receiver sends back acknowledgements saying "I have everything up to byte N". If the sender gets no acknowledgement within a timeout, or sees the same acknowledgement repeated three times (a sign a later packet arrived but one in between did not), it resends. After repeated timeouts it gives up and drops the connection, which is the retry behaviour [handling failure](/modules/handling-failure) generalises to application requests. A checksum on each segment catches corruption. <Src id="primer" />
 
 Because TCP hands bytes to the application strictly in order, one missing packet holds back everything behind it until the resend arrives. This is TCP <Term id="head-of-line-blocking">head-of-line blocking</Term>, and it matters once many independent streams share one connection.
 
@@ -117,13 +127,13 @@ Because TCP hands bytes to the application strictly in order, one missing packet
 Two different brakes limit how much unacknowledged data the sender may have in flight.
 
 - **Flow control** protects the receiver. The receiver advertises a window, how much buffer space it has left, and the sender never exceeds it.
-- **<Term id="congestion-control">Congestion control</Term>** protects the network. The sender keeps a congestion window that starts small (Linux defaults to 10 packets, about 14 KB), roughly doubles every round trip during **slow start**, and cuts back sharply when it detects loss, since loss usually means a router queue overflowed.
+- **<Term id="congestion-control">Congestion control</Term>** protects the network. The sender keeps a congestion window that starts small (Linux defaults to 10 packets, about 14 KB), roughly doubles every round trip during **slow start**, and cuts back sharply when it detects loss, since loss usually means a router queue overflowed. <Src id="linux-ip-sysctl" />
 
 The amount in flight is capped by the smaller of the two windows, so throughput is at most window ÷ RTT. A 64 KB window over a 100 ms path can never exceed 640 KB/s, however fat the link. <Src id="wiki-tcp" />
 
 ### UDP
 
-UDP sends each datagram on its own. There is no setup, no state on the server per client, and no waiting. The application decides what to do about loss: a voice call just plays on, a game sends the latest position and ignores the old one, and a protocol like DNS simply asks again after a timeout. UDP can also broadcast to every machine on a local network, which DHCP relies on: a new laptop has no IP address yet, so it cannot open a TCP connection, but it can shout "is there a DHCP server?" to the whole subnet. <Src id="primer" />
+UDP sends each datagram on its own. There is no setup, no state on the server per client, and no waiting. The application decides what to do about loss: a voice call just plays on, a game sends the latest position and ignores the old one, and a protocol like DNS simply asks again after a timeout. UDP can also broadcast to every machine on a local network, which DHCP (the protocol that hands a new device its IP address) relies on: a new laptop has no IP address yet, so it cannot open a TCP connection, but it can shout "is there a DHCP server?" to the whole subnet. <Src id="primer" />
 
 <UdpFlow />
 
@@ -133,24 +143,24 @@ UDP sends each datagram on its own. There is no setup, no state on the server pe
 
 ### Connection cost on servers
 
-Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it. A web server that keeps thousands of connections open to a cache such as memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
+Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as Memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
 
 ## Worked example
 
 An API service handles **5,000 requests a second**. Each request makes one query to a PostgreSQL database in the same data centre, **2 ms** round trip away. The query itself takes 3 ms.
 
-**Step 1, a new connection per request.** Every request pays the TCP handshake (one RTT, 2 ms), then, because the database requires TLS, a TLS 1.3 handshake (another 2 ms plus some CPU for key exchange), then the PostgreSQL login exchange (roughly one more RTT, 2 ms). The query is 2 ms of RTT plus 3 ms of work. Total: about **11 ms**, of which only 5 is the query. The database sets up and tears down 5,000 connections a second; PostgreSQL starts a whole operating-system process per connection, so it spends a large share of its CPU on connection churn. And every closed connection sits in TIME_WAIT on the client for about 60 seconds. Spread over 20 app servers, each one opens 250 connections a second, so 250 × 60 = **15,000** of its sockets sit in TIME_WAIT. That is more than half of the roughly 28,000 local ports in Linux's default ephemeral range, and the limit applies per client IP talking to one database address and port. Uneven traffic, or a single busy host such as a batch worker doing 1,000 connections a second (60,000 in TIME_WAIT), runs out of ports.
+**Step 1, a new connection per request.** Every request pays the TCP handshake (one RTT, 2 ms), then, because the database requires TLS, a TLS 1.3 handshake (another 2 ms plus some CPU for key exchange), then the PostgreSQL login exchange (the client sends credentials and the server replies that the session is ready, roughly one more RTT, 2 ms). The query is 2 ms of RTT plus 3 ms of work. Total: about **11 ms**, of which only 5 is the query. The database sets up and tears down 5,000 connections a second; PostgreSQL starts a whole operating-system process per connection, so it spends a large share of its CPU on connection churn. And every closed connection sits in TIME_WAIT on the client for about 60 seconds. Spread over 20 app servers, each one opens 250 connections a second, so 250 × 60 = **15,000** of its sockets (each open connection is one socket) sit in TIME_WAIT. That is more than half of the roughly 28,000 local ports in Linux's default ephemeral range (`ip_local_port_range` 32768 to 60999), and the limit applies per client IP talking to one database address and port. Uneven traffic, or a single busy host such as a batch worker doing 1,000 connections a second (60,000 in TIME_WAIT), runs out of ports.
 
 **Step 2, add a connection pool.** Each of the 20 app servers keeps a pool of 10 open connections, 200 in total. A request borrows one, runs the query, and returns it. Latency drops to **5 ms**. The database holds 200 steady connections instead of creating 5,000 a second. Is 10 per server enough? By <Term id="littles-law">Little's law</Term>, connections in use = arrival rate × time held = 5,000/s × 0.005 s = **25** on average across the fleet, so 200 leaves plenty of headroom for bursts.
 
-**Step 3, a lossy long-distance link.** Now a nightly job copies a 1 GB backup to another region, **100 ms** away, over a 1 Gbit/s link with **1% packet loss**. In theory 1 GB takes 8 seconds. Under classic Reno-style congestion control, each loss halves the congestion window, and the window regrows by about one packet per round trip. For that model, a rough rule (the Mathis formula) puts the ceiling at about 1,460 bytes ÷ (0.1 s × √0.01) ≈ **146 KB/s** for one connection, so the copy would take nearly two hours. Linux's default, CUBIC, backs off less (to about 70% of the window) and regrows faster on long paths, so it does better, but random loss on a long path still costs it a lot of throughput. Fixes: run many parallel connections, use a modern congestion control algorithm such as BBR that does not treat every loss as congestion, or fix the loss itself.
+**Step 3, a lossy long-distance link.** Now a nightly job copies a 1 GB backup to another region, **100 ms** away, over a 1 Gbit/s link with **1% packet loss**. In theory 1 GB takes 8 seconds. Under classic Reno-style congestion control, each loss halves the congestion window, and the window regrows by about one packet per round trip. For that model, a rough rule (the Mathis formula) puts the ceiling at about MSS ÷ (RTT × √loss), where MSS is the largest payload in one full-size 1,500-byte packet, about 1,460 bytes. That gives 1,460 ÷ (0.1 s × √0.01) ≈ **146 KB/s** for one connection, so the copy would take nearly two hours. Linux's default, CUBIC, backs off less (to about 70% of the window) and regrows faster on long paths, so it does better, but random loss on a long path still costs it a lot of throughput. Fixes: run many parallel connections, use a modern congestion control algorithm such as BBR that does not treat every loss as congestion, or fix the loss itself.
 
 The lesson: on short paths, the cost of TCP is the handshakes, so reuse connections. On long, lossy paths, the cost is congestion control, so parallelise or tune.
 
 ## In the real world
 
-- **Linux TCP defaults.** The initial congestion window is 10 packets, the default congestion control is CUBIC (`net.ipv4.tcp_congestion_control`), and BBR is available and used by Google and many CDNs. The ephemeral port range is set by `net.ipv4.ip_local_port_range` (default 32768 to 60999). `net.core.somaxconn` caps the queue of connections waiting to be accepted.
-- **PgBouncer.** A connection pooler for PostgreSQL. In `pool_mode = transaction` it lends a server connection to a client only for the duration of a transaction, so thousands of app connections share a few dozen database ones. `default_pool_size` (default 20) sets connections per database and user.
+- **Linux TCP defaults.** The initial congestion window is 10 packets, the default congestion control is CUBIC (`net.ipv4.tcp_congestion_control`), and BBR is available and used by Google and many CDNs. The ephemeral port range is set by `net.ipv4.ip_local_port_range` (default 32768 to 60999). `net.core.somaxconn` caps the queue of connections waiting to be accepted. <Src id="linux-ip-sysctl" />
+- **PgBouncer.** A connection pooler for PostgreSQL. In `pool_mode = transaction` it lends a server connection to a client only for the duration of a transaction, so thousands of app connections share a few dozen database ones. `default_pool_size` (default 20) sets connections per database and user. <Src id="pgbouncer-config" />
 - **HTTP/3 and QUIC at Google and Cloudflare.** Chrome, YouTube and Cloudflare serve a large share of traffic over QUIC on UDP port 443. Clients fall back to TCP when a network blocks UDP, so you always run both.
 - **Memcached and Facebook.** Facebook's memcache paper describes using UDP for cache gets, to cut per-connection overhead across thousands of servers, while keeping TCP for sets and deletes where loss would matter.
 
@@ -165,7 +175,7 @@ The lesson: on short paths, the cost of TCP is the handshakes, so reuse connecti
 | Head-of-line blocking | Yes, a loss stalls later bytes | No |
 | Typical uses | HTTP/1.1 and HTTP/2, databases, SSH, email | Voice, video, games, DNS, QUIC |
 
-TCP suits work where every byte must arrive and a little delay is fine: web pages, APIs, database traffic, file transfer, SSH. UDP suits work where late data is worthless, such as voice and video calls, live streaming and multiplayer games, or where the application wants its own reliability scheme. <Src id="primer" />
+TCP suits work where every byte must arrive and a little delay is fine: web pages, APIs, database traffic, file transfer, SSH. UDP suits work where late data is worthless, such as voice and video calls, live streaming and multiplayer games, or where the application wants its own reliability scheme, and [video streaming](/modules/video-streaming) is built on exactly that trade-off. <Src id="primer" />
 
 ## Interview tips
 

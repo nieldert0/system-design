@@ -105,9 +105,9 @@ A service is **<Term id="scalability">scalable</Term>** if adding resources (ser
 
 ### Performance lives inside one request
 
-A performance problem has a cause you can find by following one request: a slow query, a missing <Term id="index">index</Term>, a loop that makes a network call per item (often called an N+1 query), a large uncompressed page, or work that could have been done once and cached. More servers do not help, because each new server runs the same slow request.
+A performance problem has a cause you can find by following one request: a slow query, a missing <Term id="index">index</Term>, a loop that makes a network call per item (often called an <Term id="n-plus-one">N+1 query</Term>), a large uncompressed page, or work that could have been done once and cached. More servers do not help, because each new server runs the same slow request.
 
-You fix it by measuring where one request spends its time. Profiling tools and <Term id="distributed-tracing">distributed tracing</Term> show the breakdown: 5 ms in the app, 200 ms waiting on the database, 40 ms rendering. Then you remove the biggest cost. This is usually the cheapest kind of fix, since it costs engineering time but no extra hardware.
+You fix it by measuring where one request spends its time. Profiling tools and <Term id="distributed-tracing">distributed tracing</Term> show the breakdown, which [observability](/modules/observability) covers: 5 ms in the app, 200 ms waiting on the database, 40 ms rendering. Then you remove the biggest cost. This is usually the cheapest kind of fix, since it costs engineering time but no extra hardware.
 
 ### Scalability lives in what requests share
 
@@ -124,7 +124,7 @@ A scalability problem appears only under load. Each request is fine alone, but t
 
 If every request still has to pass through one shared resource, adding machines elsewhere stops helping. <Term id="amdahls-law">Amdahl's law</Term> puts a number on it: if a fraction of the work cannot be spread out, the total speed-up is capped by that fraction, however many machines you add. With 5% serial work, the best possible speed-up is 20×. <Src id="wiki-amdahl" /> In real systems coordination costs (locks, cross-node chatter, keeping copies consistent) can make throughput actually fall past some point.
 
-So scaling well is mostly about removing shared bottlenecks: <Term id="replication">read replicas</Term> or a <Term id="cache">cache</Term> for read-heavy databases, <Term id="sharding">sharding</Term> when writes or data outgrow one database, <Term id="message-queue">queues</Term> to smooth bursts, and partitioned work so no single lock or consumer sees every request.
+So scaling well is mostly about removing shared bottlenecks: <Term id="replication">read replicas</Term> or a <Term id="cache">cache</Term> for read-heavy databases, <Term id="sharding">sharding</Term> when writes or data outgrow one database, <Term id="message-queue">queues</Term> to smooth bursts, and partitioned work so no single lock or consumer sees every request. [Federation, sharding and denormalization](/modules/federation-sharding-denormalization) covers when to split the database.
 
 ## Worked example
 
@@ -132,20 +132,20 @@ An online shop needs checkout to handle **2,000 requests per second** at peak (a
 
 **Step 1, measure one request.** With a single user, checkout takes about **260 ms**. Tracing shows 12 sequential database queries of about 20 ms each (240 ms), plus 20 ms of app work. That is a performance problem in disguise: every request holds one worker thread for 260 ms.
 
-**Step 2, compute today's capacity.** One worker handles 1 / 0.26 s ≈ 3.8 requests per second. Ten servers × 50 workers = 500 workers, so about 500 × 3.8 ≈ **1,900 requests per second**, just under the target, and that is with every worker 100% busy, which in practice means long queues and terrible tail latency. To run at a safer 60% utilisation, the shop would need about 2,000 / (0.6 × 3.8 × 50) ≈ **18 servers**.
+**Step 2, compute today's capacity.** One worker handles 1 / 0.26 s ≈ 3.8 requests per second. Ten servers × 50 workers = 500 workers, so about 500 × 3.8 ≈ **1,900 requests per second**, just under the target, and that is with every worker 100% busy, which in practice means long queues and terrible tail latency. To run at a safer 60% <Term id="utilisation">utilisation</Term>, the shop would need about 2,000 / (0.6 × 3.8 × 50) ≈ **18 servers**.
 
 **Step 3, fix performance first.** Batching the 12 queries into 2 (one join for the cart and items, one for stock) brings checkout to about 2 × 20 + 20 = **60 ms**. Each worker now handles about 16 requests per second, and at 60% utilisation 2,000 / (0.6 × 16 × 50) ≈ **4 servers** are enough. The shop could even shrink the fleet. Fixing one request turned an 18-server problem into a 4-server one.
 
 **Step 4, find the shared bottleneck.** The database now receives 2 queries × 2,000 = **4,000 queries per second**. It was sized for about 3,000, and at peak its CPU sits at 95% and query latency rises from 20 ms to 150 ms. Checkout latency rises with it. Adding app servers now would make this worse, since it only sends more concurrent queries to the database. This is the scalability problem: the shared tier is full.
 
-**Step 5, scale the right tier.** The stock and product reads are 80% of queries and tolerate being a second or two stale, so they move to two read replicas and a cache. The primary now takes about 800 writes and fresh reads per second, well inside its capacity, and checkout returns to about 60 ms at peak. If the business grows 10×, the next bottleneck will be writes on the primary, and the answer then is sharding orders by customer or region, which you would mention but not build today.
+**Step 5, scale the right tier.** The stock and product reads are 80% of queries and tolerate being a second or two stale, so they move to two read replicas and a cache, [where to cache](/modules/where-to-cache) deciding which tier holds what. The primary now takes about 800 writes and fresh reads per second, well inside its capacity, and checkout returns to about 60 ms at peak. If the business grows 10×, the next bottleneck will be writes on the primary, and the answer then is sharding orders by customer or region, which you would mention but not build today.
 
 The order of work was: measure, fix the single-request cost, then scale the tier that is actually shared. That order is the whole module.
 
 ## In the real world
 
 - **AWS EC2 and RDS.** Vertical scaling is a one-click instance type change (for example from `db.r6g.large` to `db.r6g.4xlarge` on RDS), which needs a short restart. Horizontal scaling for app servers is an Auto Scaling group behind a load balancer, with a target-tracking policy such as "keep average CPU at 50%". RDS adds read replicas (up to 15 for Aurora) for read scaling, but writes still go to one primary.
-- **PostgreSQL.** A single Postgres server scales vertically very well, but each client connection is a separate operating-system process, so thousands of app threads opening connections can exhaust it before CPU does. Teams put a <Term id="connection-pool">connection pooler</Term> such as PgBouncer in front and keep `max_connections` in the low hundreds.
+- **PostgreSQL.** A single PostgreSQL server scales vertically very well, but each client connection is a separate operating-system process, so thousands of app threads opening connections can exhaust it before CPU does. Teams put a <Term id="connection-pool">connection pooler</Term> such as PgBouncer in front and keep `max_connections` in the low hundreds.
 - **Stack Overflow.** For years it famously served one of the busiest sites on the web from a handful of large, carefully tuned SQL Server and web machines, a deliberate choice of performance work and vertical scaling over a large horizontal fleet.
 - **Kubernetes Horizontal Pod Autoscaler.** It adds or removes copies (pods) of a stateless service to keep a metric near a target, by default CPU utilisation. It is horizontal scaling automated, and it only helps if the bottleneck is the pods themselves, not a database they all call.
 
@@ -193,5 +193,5 @@ Usually it does. A slow query is a performance problem at low load and becomes a
 
 - [The System Design Primer, Performance vs scalability](https://github.com/donnemartin/system-design-primer#performance-vs-scalability): the short definition, plus links to Werner Vogels' classic post on what scalability means.
 - [A Word on Scalability, Werner Vogels](https://www.allthingsdistributed.com/2006/03/a_word_on_scalability.html): Amazon's CTO on why scalability is defined by proportional growth and why redundancy is part of it.
-- [PgBouncer documentation](https://www.pgbouncer.org/): how connection pooling stops a horizontally scaled app tier from overwhelming one Postgres server.
+- [PgBouncer documentation](https://www.pgbouncer.org/): how connection pooling stops a horizontally scaled app tier from overwhelming one PostgreSQL server.
 - [Kubernetes Horizontal Pod Autoscaling](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/): the algorithm and defaults behind automated horizontal scaling.

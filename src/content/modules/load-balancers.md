@@ -16,6 +16,27 @@ sources:
     url: https://en.wikipedia.org/wiki/Load_balancing_(computing)
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: haproxy-docs
+    title: "HAProxy Documentation, Configuration Manual"
+    url: https://docs.haproxy.org/2.8/configuration.html
+    license: cited
+    use: reworded
+  - id: nginx-upstream-docs
+    title: "NGINX Documentation, ngx_http_upstream_module"
+    url: https://nginx.org/en/docs/http/ngx_http_upstream_module.html
+    license: cited
+    use: reworded
+  - id: aws-alb-target-groups
+    title: "AWS ELB User Guide, Application Load Balancer target groups"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html
+    license: cited
+    use: reworded
+  - id: envoy-outlier
+    title: "Envoy Documentation, Outlier detection"
+    url: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/outlier
+    license: cited
+    use: reworded
 quiz:
   - prompt: What does a layer 4 load balancer look at to pick a server?
     options:
@@ -35,42 +56,42 @@ quiz:
     explanation: Layer 7 reads the HTTP request, so it can route by path, header or cookie.
   - prompt: Why should servers behind a load balancer be stateless?
     options:
-      - Stateless servers are cheaper per CPU
-      - So any server can handle any request; sessions live in a shared store like Redis
-      - Load balancers cannot route stateful traffic
-      - To save disk
+      - It makes each server cheaper to run per CPU core
+      - So any server can answer any request, with sessions kept in a shared store like Redis
+      - Because load balancers are unable to route stateful traffic at all
+      - It saves disk space on every server in the pool
     correct: 1
     explanation: If session data lives on one server, losing or adding servers logs users out.
   - prompt: A single load balancer is a single point of failure. What is the common fix?
     options:
-      - Remove it
+      - Remove it and let clients connect to the servers directly
       - Run a pair or more in active-passive or active-active mode, sharing a floating or anycast IP
-      - Use bigger hardware
-      - Put it behind DNS with a 1-day TTL
+      - Use bigger, faster hardware so one balancer carries the whole load
+      - Put it behind DNS with a 1-day TTL so clients can find it
     correct: 1
     explanation: Redundant load balancers remove the single point of failure, at some extra complexity.
   - prompt: In the worked example, 4 servers each handle 1,000 requests/s and traffic is 3,000 requests/s. One server dies, and health checks run every 5 s with 3 failures needed. Roughly how many requests fail before it is removed?
     options:
-      - None, the load balancer notices instantly
+      - None, because the load balancer notices a dead server instantly
       - About 11,000, the dead server's quarter of traffic for about 15 s
-      - All 45,000 requests in those 15 s
-      - About 750
+      - All 45,000 requests that arrive during those 15 s
+      - About 750, one round of traffic before the next check
     correct: 1
     explanation: The dead server gets 750 requests/s until it is marked down after 3 × 5 s = 15 s, so about 11,000 requests fail unless retries or passive checks catch them sooner.
   - prompt: Requests take anywhere from 5 ms to 2 s depending on the endpoint. Why does least-request (fewest requests in flight) beat round robin here?
     options:
-      - It is cheaper to compute
+      - It costs less CPU to compute than round robin does
       - Round robin keeps handing new requests to a server stuck on slow ones, while least-request steers them to servers with fewer requests in flight
-      - Round robin does not support health checks
-      - Least-request encrypts traffic
+      - Round robin cannot run health checks against slow servers
+      - Least-request encrypts each connection, so slow requests cannot be replayed
     correct: 1
     explanation: Round robin balances request counts, not work. When request cost varies, counting in-flight requests tracks real load much better.
   - prompt: You enable sticky sessions and one server holds 40% of active users after a deploy. What went wrong?
     options:
-      - Nothing, stickiness always balances evenly
-      - Stickiness pins users to the servers that were up when they arrived, so servers that restart or join late stay underloaded while old ones stay hot
-      - The load balancer switched to layer 4
-      - DNS cached the old IPs
+      - Nothing, sticky sessions always balance users evenly across every server
+      - Servers that restart or join late attract few users, so old servers stay hot and new ones sit idle
+      - The load balancer silently switched itself from layer 7 down to layer 4
+      - DNS resolvers cached the old server IPs and bypassed the balancer
     correct: 1
     explanation: Sticky sessions trade balance for affinity. Moving session state to a shared store removes the need for them.
 ---
@@ -87,7 +108,7 @@ A load balancer sits in front of a group of servers and spreads requests across 
 
 Start with the failure. One web server handles about 1,000 requests a second, and your launch brings 3,000. You can buy a bigger machine, but there is always a ceiling, and when that one machine reboots for a kernel patch, the whole site is down. So you run four servers instead. Now clients need one address to connect to, something has to decide which server gets each request, and something has to notice when a server dies and stop sending it traffic.
 
-That something is a **<Term id="load-balancer">load balancer</Term>**: a component that receives every client request, forwards it to one of a pool of servers (often called *backends* or *upstreams*), and relays the response back. It does three jobs. It spreads load so no server is overloaded, it runs <Term id="health-check">health checks</Term> so unhealthy servers stop getting requests, and it removes the single server as a single point of failure. <Src id="primer" /> <Src id="wiki-lb" />
+That something is a **<Term id="load-balancer">load balancer</Term>**: a component that receives every client request, forwards it to one of a pool of servers (often called *backends* or *upstreams*), and relays the response back. It does three jobs. It spreads load so no server is overloaded, it runs <Term id="health-check">health checks</Term> so unhealthy servers stop getting requests, and it removes the single server as a single point of failure, the concern [availability patterns](/modules/availability-patterns) are built around. <Src id="primer" /> <Src id="wiki-lb" />
 
 Load balancers are what make <Term id="horizontal-scaling">horizontal scaling</Term> work. If you have not yet compared scaling up with scaling out, read [Performance vs scalability](/modules/performance-vs-scalability) first. Load balancers come as dedicated hardware appliances (F5 BIG-IP, which is fast and expensive), as software you run yourself (HAProxy, NGINX, Envoy), or as a managed cloud service (AWS Elastic Load Balancing, Google Cloud Load Balancing).
 
@@ -95,15 +116,17 @@ Load balancers are what make <Term id="horizontal-scaling">horizontal scaling</T
 
 <LoadBalancerFlow />
 
+The walkthrough shows the three things a load balancer does in order. It first spreads requests across three identical servers in turn, so each one gets a third of the traffic. Then server B stops answering the load balancer's health check. That server is taken out of rotation, and the same traffic is now shared by A and C instead. The rest of this section takes each of these jobs in turn: how much of the traffic the balancer reads, how it chooses a backend, how it knows a backend is dead, and how the balancer itself avoids becoming the single failure.
+
 ### Layer 4 and layer 7
 
 The biggest design choice is how much of the traffic the load balancer reads. The names come from the layers of the networking model covered in [How the internet works](/modules/how-the-internet-works).
 
 **Layer 4 (transport).** The load balancer looks only at <Term id="ip-address">IP addresses</Term> and ports of a <Term id="tcp">TCP</Term> or <Term id="udp">UDP</Term> connection. It picks a backend when the connection opens, then shuttles packets back and forth, usually rewriting addresses (network address translation, or NAT) so the backend's replies come back through it. It never parses HTTP, so it is fast, cheap, and works for any protocol: databases, game servers, MQTT. But it balances *connections*, not *requests*. A client that sends 10,000 requests down one long-lived connection sends all of them to the same server. <Src id="primer" />
 
-**Layer 7 (application).** The load balancer terminates the client's connection, reads the full <Term id="http">HTTP</Term> request, decides, and sends the request over its own connection to a backend. Because it sees the path, headers, and cookies, it can route `/video` to video servers and `/billing` to security-hardened servers, retry a failed request on another backend, and balance each HTTP/2 or gRPC request individually even when they share one connection. The cost is more CPU per request and the need to hold the <Term id="tls">TLS</Term> certificate, since it must decrypt traffic to read it. On modern hardware the extra latency is usually well under a millisecond. <Src id="primer" />
+**Layer 7 (application).** The load balancer terminates the client's connection, reads the full <Term id="http">HTTP</Term> request, decides, and sends the request over its own connection to a backend. Because it sees the path, headers, and cookies, it can route `/video` to video servers and `/billing` to security-hardened servers, retry a failed request on another backend, and balance each HTTP/2 or gRPC request individually even when they share one connection. That request-level forwarding is the same job a [reverse proxy](/modules/reverse-proxies-api-gateways) does, with backend health added. The cost is more CPU per request and the need to hold the <Term id="tls">TLS</Term> certificate, since it must decrypt traffic to read it. On modern hardware the extra latency is usually well under a millisecond. <Src id="primer" />
 
-Decrypting at the load balancer is called TLS termination. It saves backends the cost of encryption and means certificates live in one place instead of on every server. If traffic must stay encrypted inside the data center, the load balancer re-encrypts to the backend.
+Decrypting at the load balancer is called TLS termination. It saves backends the cost of encryption and means certificates live in one place instead of on every server. If traffic must stay encrypted inside the data centre, the load balancer re-encrypts to the backend.
 
 ### Choosing a backend
 
@@ -136,7 +159,7 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 **Step 1, normal load.** Round robin sends 3,000 / 4 = 750 requests/s to each server. By [Little's law](/modules/performance-vs-scalability), each server has about 750 × 0.02 s = **15 requests in flight** on average.
 
-**Step 2, a server dies.** Server 3 kernel-panics. The load balancer does not know yet, so it keeps sending it a quarter of traffic. Detection takes up to 3 checks × 5 s = **15 s**, during which about 750 × 15 ≈ **11,000 requests fail**. Two things shrink that: passive checks eject the server after a handful of connection errors, usually within a second, and the load balancer can retry an idempotent `GET` on another server so the user never sees the failure.
+**Step 2, a server dies.** Server 3 kernel-panics. The load balancer does not know yet, so it keeps sending it a quarter of traffic. Detection takes up to 3 checks × 5 s = **15 s**, during which about 750 × 15 ≈ **11,000 requests fail**. Two things shrink that: passive checks eject the server after a handful of connection errors, usually within a second, and the load balancer can retry a `GET` on another server, which is safe because a `GET` is *idempotent*: sending it twice has the same effect as sending it once, so the retry does not double-charge or double-write anything, as [timeouts, retries and idempotency](/modules/handling-failure) explains. The user never sees the failure.
 
 **Step 3, the survivors.** Once server 3 is removed, 3,000 requests/s land on 3 servers: **1,000 each, exactly their limit**. Any spike now pushes latency up and requests start queuing. This is why you plan capacity as N+1: with a 3,000 requests/s peak and 1,000 per server, you need 3 servers for load plus 1 spare, which is what we had, with no headroom left. Running 5 servers keeps each at 750 even with one down.
 
@@ -146,10 +169,10 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 ## In the real world
 
-- **HAProxy.** A software load balancer known for speed and detailed stats. `balance roundrobin` is the default; `balance leastconn` and `balance source` (client IP hash) are common alternatives. Health checks are set per server with `check inter 2s fall 3 rise 2`: probe every 2 s, down after 3 failures, up after 2 successes. `mode tcp` is layer 4 and `mode http` is layer 7.
-- **NGINX.** The `upstream` block defaults to round robin, with `least_conn`, `ip_hash`, and `hash $key consistent` as options. Open-source NGINX only does passive checks (`max_fails=1 fail_timeout=10s` by default); active health checks are an NGINX Plus feature.
-- **AWS Elastic Load Balancing.** The Application Load Balancer is layer 7: it routes by path and host, uses round robin by default with "least outstanding requests" as an option, and checks targets every 30 s by default with an unhealthy threshold of 2. The Network Load Balancer is layer 4, preserves client IPs, and handles millions of connections per second. Connection draining is called deregistration delay and defaults to 300 s.
-- **Envoy.** The proxy behind most service meshes. Its default policy is round robin, and `LEAST_REQUEST` uses power of two choices. It combines active health checks with *outlier detection*, which ejects a host after 5 consecutive 5xx responses by default.
+- **HAProxy.** A software load balancer known for speed and detailed stats. `balance roundrobin` is the default; `balance leastconn` and `balance source` (client IP hash) are common alternatives. Health checks are set per server with `check inter 2s fall 3 rise 2`: probe every 2 s, down after 3 failures, up after 2 successes. `mode tcp` is layer 4 and `mode http` is layer 7. <Src id="haproxy-docs" />
+- **NGINX.** The `upstream` block defaults to round robin, with `least_conn`, `ip_hash`, and `hash $key consistent` as options. Open-source NGINX only does passive checks (`max_fails=1 fail_timeout=10s` by default); active health checks are an NGINX Plus feature. <Src id="nginx-upstream-docs" />
+- **AWS Elastic Load Balancing.** The Application Load Balancer is layer 7: it routes by path and host, uses round robin by default with "least outstanding requests" as an option, and checks targets every 30 s by default with an unhealthy threshold of 2. The Network Load Balancer is layer 4, preserves client IPs, and handles millions of connections per second. Connection draining is called deregistration delay and defaults to 300 s. <Src id="aws-alb-target-groups" />
+- **Envoy.** The proxy behind most service meshes. Its default policy is round robin, and `LEAST_REQUEST` uses power of two choices. It combines active health checks with *outlier detection*, which ejects a host after 5 consecutive 5xx responses by default. <Src id="envoy-outlier" />
 
 ## Trade-offs
 

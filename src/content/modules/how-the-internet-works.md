@@ -156,21 +156,21 @@ A user in **Singapore** opens `https://shop.example.com`, served from a single r
 
 **Step 4, HTTP request.** The GET goes out and the first bytes of HTML come back: **230 ms**, plus say 20 ms of server time.
 
-Time to first byte is about 40 + 230 + 230 + 250 = **750 ms**. The 30 KB itself is about 21 packets, and TCP starts by sending only about 10 packets before waiting for an acknowledgement, so the rest of the HTML needs another round trip: about **980 ms** before the browser has the whole document. Then it discovers CSS, JavaScript and images, and on a fresh connection to a new host, the whole sequence starts again.
+Time to first byte is about 40 + 230 + 230 + 250 = **750 ms**. The 30 KB itself is about 21 packets, and TCP starts by sending only about 10 packets before waiting for an acknowledgement (the initial congestion window, covered in [TCP and UDP](/modules/tcp-and-udp)), so the rest of the HTML needs another round trip: about **980 ms** before the browser has the whole document. Then it discovers CSS, JavaScript and images, and on a fresh connection to a new host, the whole sequence starts again.
 
 Bandwidth barely appeared. A 100 Mbit/s link moves 30 KB in about 2.4 ms. This page load is **latency-bound**: the cost is the number of round trips multiplied by the RTT.
 
 **Fix it two ways.**
 
-- **Cut the RTT.** Put a <Term id="cdn">CDN</Term> edge in Singapore 5 ms away. The edge terminates TCP and TLS locally, so steps 2 to 4 cost about 3 × 5 = 15 ms, and the edge keeps a warm, already-open connection back to Virginia for anything it must fetch. First byte drops from 750 ms to well under 100 ms for cached content.
-- **Cut the round trips.** Reuse connections (HTTP keep-alive), use TLS 1.3 rather than TLS 1.2 (one round trip instead of two), and HTTP/3, which merges the transport and TLS handshakes into one.
+- **Cut the RTT.** Put a <Term id="cdn">CDN</Term> edge in Singapore 5 ms away — see [content delivery networks](/modules/cdn). The edge terminates TCP and TLS locally, so steps 2 to 4 cost about 3 × 5 = 15 ms, and the edge keeps a warm, already-open connection back to Virginia for anything it must fetch. First byte drops from 750 ms to well under 100 ms for cached content.
+- **Cut the round trips.** Reuse connections with HTTP keep-alive (holding one TCP connection open for the next request instead of reopening it), use TLS 1.3 rather than TLS 1.2 (one round trip instead of two), and HTTP/3, which merges the transport and TLS handshakes into one.
 
 This is the mental model to bring to any interview latency question: count round trips, multiply by distance, and only then think about bandwidth.
 
 ## In the real world
 
-- **Cloud regions and availability zones.** AWS, Google Cloud and Azure group data centres into regions (`us-east-1` in Virginia, `ap-southeast-1` in Singapore). Round trips inside a region, across its availability zones, are typically 1 to 2 ms; across an ocean they are 100 to 250 ms. That is why chatty services stay in one region and only replicated data crosses oceans.
-- **Cloudflare and anycast.** Cloudflare announces the same IP addresses from hundreds of cities using BGP. Each user's packets go to whichever location is closest in routing terms, so one address serves the whole world. The knob a practitioner mentions is the number of points of presence and the resulting median RTT to users.
+- **Cloud regions and availability zones.** AWS, Google Cloud and Azure group data centres into regions (`us-east-1` in Virginia, `ap-southeast-1` in Singapore). Inside a region, the **<Term id="availability-zone">availability zones</Term>** are separate buildings with their own power and network, a few kilometres apart, and the round trip between them is typically 1 to 2 ms; across an ocean it is 100 to 250 ms. That is why chatty services stay in one region and only replicated data crosses oceans.
+- **Cloudflare and anycast.** Cloudflare announces the same IP addresses from hundreds of cities using BGP. Each user's packets go to whichever location is closest in routing terms, so one address serves the whole world. The knob a practitioner mentions is the number of points of presence (PoPs, the local facility in each city where a CDN peers with nearby ISPs) and the resulting median RTT to users.
 - **Home routers and carrier-grade NAT.** Nearly every home network runs NAT on private `192.168.x.x` addresses. Mobile carriers often add a second layer (carrier-grade NAT), so thousands of phones share one public IP. This is why servers cannot simply connect *to* a phone, and why real-time apps keep a connection open from the client side.
 - **The 2021 Facebook outage.** A configuration change withdrew the BGP routes to Facebook's DNS servers, so the rest of the internet no longer knew how to reach them. The servers were running; nobody could find a path to them. It is the standard example of routing as a single point of failure.
 
@@ -197,7 +197,7 @@ This is the mental model to bring to any interview latency question: count round
 
 ### What happens when you type a URL and press Enter?
 
-The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response, the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
+The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response — see [load balancers](/modules/load-balancers) — the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
 
 ### What is the difference between L4 and L7 load balancing?
 
@@ -209,7 +209,7 @@ Each router has a forwarding table that maps address ranges to a next hop, and i
 
 ### Why do companies run multiple regions if one is enough for capacity?
 
-Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency.
+Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency — see [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
 ## Go deeper
 

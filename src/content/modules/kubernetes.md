@@ -42,15 +42,36 @@ sources:
     url: https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/
     license: CC BY 4.0
     use: reworded
+
+  - id: aws-eks-pricing
+    title: "Amazon EKS pricing"
+    url: https://aws.amazon.com/eks/pricing/
+    license: cited
+    use: reworded
+  - id: k8s-deployment
+    title: "Kubernetes Documentation, Deployments"
+    url: https://kubernetes.io/docs/concepts/workloads/controllers/deployment/
+    license: cited
+    use: reworded
+  - id: k8s-hpa-defaults
+    title: "Kubernetes Documentation, Horizontal Pod Autoscaling"
+    url: https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/
+    license: cited
+    use: reworded
+  - id: borg-paper
+    title: "Google Research, Large-scale cluster management at Google with Borg"
+    url: https://research.google/pubs/large-scale-cluster-management-at-google-with-borg/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is a pod?
     options:
-      - A container image
-      - A physical server
+      - A single container image pulled from a registry and started on a node
+      - A physical machine in the cluster that hosts one application
       - The smallest deployable unit, one or more containers that share network and storage
-      - A load balancer
+      - A virtual IP that load-balances traffic across the containers behind it
     correct: 2
-    explanation: Most pods run one main container; helpers (sidecars) can share the pod.
+    explanation: Most pods run one main container; helpers (sidecars) can share the pod's network and volumes.
   - prompt: You declare "3 replicas" in a Deployment. One pod crashes. What happens?
     options:
       - Nothing until an engineer acts
@@ -132,7 +153,7 @@ The central idea is **desired state**. You do not tell Kubernetes "start a conta
 A **<Term id="control-plane">control plane</Term>** manages a set of worker **nodes** (the machines that run your containers). The control plane has four main parts: <Src id="k8s-components" />
 
 - The **API server** is the front door. Every change, from `kubectl apply` to a controller updating status, goes through it.
-- **etcd** is a consistent key-value store that holds all cluster state. It uses the Raft consensus protocol across 3 or 5 members, so it survives the loss of a minority of them.
+- **etcd** is a consistent key-value store that holds all cluster state. It uses the [Raft consensus protocol](/modules/consensus-and-leader-election) across 3 or 5 members: one member is elected leader and orders every write, and a write counts as committed only once a majority of members have stored it, so the store survives the loss of a minority of them.
 - The **scheduler** picks a node for each new pod.
 - **Controllers** watch the state and act on it (more below).
 
@@ -163,7 +184,7 @@ The kubelet runs two kinds of <Term id="health-check">health check</Term> agains
 
 ### Services and traffic
 
-A **Service** gives a set of pods one stable DNS name and virtual IP and spreads traffic across the ones that are *ready*, so callers never track pod IPs. This is [service discovery](/modules/service-discovery) built into the platform. A component on every node (kube-proxy, or an eBPF-based replacement such as Cilium) programs the node so that connections to the Service's IP go to one of its pods. An **Ingress** or the newer **Gateway API** routes outside HTTP traffic to Services, much like a [reverse proxy](/modules/reverse-proxies-api-gateways). <Src id="k8s-service" />
+A **Service** gives a set of pods one stable DNS name and virtual IP and spreads traffic across the ones that are *ready*, so callers never track pod IPs. This is [service discovery](/modules/service-discovery) built into the platform. A component on every node (kube-proxy, or an eBPF-based replacement such as Cilium, which programs the kernel's packet handling directly instead of writing iptables rules) programs the node so that connections to the Service's IP go to one of its pods. An **Ingress** or the newer **Gateway API** routes outside HTTP traffic to Services, much like a [reverse proxy](/modules/reverse-proxies-api-gateways). <Src id="k8s-service" />
 
 ### Scaling
 
@@ -189,14 +210,14 @@ An API runs as a Deployment of **6 replicas**. Each pod requests **500m CPU** an
 
 ## In the real world
 
-- **Managed control planes (EKS, GKE, AKS).** The cloud runs the API server and etcd for you, with upgrades and backups. EKS charges about $0.10 per cluster-hour for the control plane; GKE Autopilot goes further and bills per pod request, managing the nodes as well. Most teams should not run etcd themselves.
-- **Deployment rollout knobs.** A Deployment's `strategy.rollingUpdate` defaults to `maxSurge: 25%` (extra pods allowed during the rollout) and `maxUnavailable: 25%` (pods allowed to be down). `revisionHistoryLimit` (default 10) keeps old ReplicaSets so `kubectl rollout undo` can roll back.
-- **HPA behaviour.** Defaults are a 15-second sync period, a 10% tolerance (no change if the ratio is within 0.9 to 1.1), and a 300-second scale-down stabilisation window. The sync period is a cluster-wide controller-manager flag, `--horizontal-pod-autoscaler-sync-period`; per-HPA scaling policies and stabilisation windows are set under `spec.behavior`. KEDA extends the HPA to scale on queue length, Kafka lag or other external metrics, including down to zero.
-- **Google Borg.** Kubernetes' ancestor. The 2015 Borg paper reports clusters of tens of thousands of machines, and introduced ideas Kubernetes kept: declarative jobs, priority and preemption, and packing batch work into the gaps left by services' reservations.
+- **Managed control planes (EKS, GKE, AKS).** The cloud runs the API server and etcd for you, with upgrades and backups. EKS charges about $0.10 per cluster-hour for the control plane; GKE Autopilot goes further and bills per pod request, managing the nodes as well. Most teams should not run etcd themselves. <Src id="aws-eks-pricing" />
+- **Deployment rollout knobs.** A Deployment's `strategy.rollingUpdate` defaults to `maxSurge: 25%` (extra pods allowed during the rollout) and `maxUnavailable: 25%` (pods allowed to be down). `revisionHistoryLimit` (default 10) keeps old ReplicaSets so `kubectl rollout undo` can roll back. <Src id="k8s-deployment" />
+- **HPA behaviour.** Defaults are a 15-second sync period, a 10% tolerance (no change if the ratio is within 0.9 to 1.1), and a 300-second scale-down stabilisation window. The sync period is a cluster-wide controller-manager flag, `--horizontal-pod-autoscaler-sync-period`; per-HPA scaling policies and stabilisation windows are set under `spec.behavior`. KEDA extends the HPA to scale on queue length, Kafka lag or other external metrics, including down to zero. <Src id="k8s-hpa-defaults" />
+- **Google Borg.** Kubernetes' ancestor. The 2015 Borg paper reports clusters of tens of thousands of machines, and introduced ideas Kubernetes kept: declarative jobs, priority and preemption, and packing batch work into the gaps left by services' reservations. <Src id="borg-paper" />
 
 ## Trade-offs
 
-- **Power against complexity.** Kubernetes solves scheduling, healing and scaling, but it has many moving parts (networking plugins, ingress controllers, RBAC, upgrades every few months) and a steep learning curve. A handful of services may be better served by a managed platform such as Cloud Run, ECS or plain VMs behind a [load balancer](/modules/load-balancers).
+- **Power against complexity.** Kubernetes solves scheduling, healing and scaling, but it has many moving parts (networking plugins, ingress controllers, <Term id="rbac">RBAC</Term>, upgrades every few months) and a steep learning curve. A handful of services may be better served by a managed platform such as Cloud Run, ECS or plain VMs behind a [load balancer](/modules/load-balancers).
 - **Managed against self-run.** Managed offerings run the control plane for you; self-hosting means operating etcd, certificates and upgrades yourself.
 - **Stateless is easy, stateful is harder.** Databases on Kubernetes need StatefulSets, persistent volumes and careful handling of failover; many teams keep them on managed database services. <Src id="k8s-sts" />
 - **Requests set too high waste money; too low hurt latency.** The scheduler packs by request, so inflated requests leave nodes mostly idle, while low requests let busy neighbours squeeze each other's CPU.
@@ -227,7 +248,7 @@ A rolling update starts new pods (up to `maxSurge`), waits until they pass readi
 
 ### How do you run a database on Kubernetes?
 
-With a StatefulSet, which gives each replica a stable identity and its own persistent volume that follows it if the pod moves, usually managed by an operator (a controller that knows how to do failover and backups for that database, such as CloudNativePG for Postgres). It works, but you now own the database's failure modes; most teams use a managed database unless they have a strong reason not to.
+With a StatefulSet, which gives each replica a stable identity and its own persistent volume that follows it if the pod moves, usually managed by an operator (a controller that knows how to do failover and backups for that database, such as CloudNativePG for PostgreSQL). It works, but you now own the database's failure modes; most teams use a managed database unless they have a strong reason not to.
 
 ### What is the difference between requests and limits, and what should you set?
 
