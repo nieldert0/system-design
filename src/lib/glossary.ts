@@ -2003,5 +2003,13 @@ export const glossary: GlossaryEntry[] = [
 			'Recovery time objective: the longest a system may stay down after a disaster before service must be restored.',
 		module: 'multi-region-and-disaster-recovery',
 		source: { title: 'Wikipedia, Disaster recovery', url: 'https://en.wikipedia.org/wiki/Disaster_recovery', license: 'CC BY-SA 4.0' }
+	},
+	{
+		id: 'sloppy-quorum',
+		term: 'Sloppy quorum',
+		definition:
+			'A write or read quorum that counts acknowledgements from stand-in nodes outside the key\'s usual replicas when those replicas are unreachable, so the request still succeeds, at the cost of the strict overlap a normal quorum guarantees until the data is handed back.',
+		module: 'key-value-store',
+		source: { title: 'Dynamo: Amazon\'s Highly Available Key-value Store', url: 'https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf', license: 'ACM, cited' }
 	}
 ];
