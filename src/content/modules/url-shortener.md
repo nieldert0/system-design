@@ -158,7 +158,7 @@ An unknown or expired key returns `404 Not Found`. Whether to send 301 or 302 is
 
 ## Data model
 
-One table carries the core design. A relational database works fine at 180 GB; a key-value store such as DynamoDB or Cassandra also fits, since every read is a lookup by primary key. See [SQL vs NoSQL](/modules/sql-vs-nosql).
+One table carries the core design. A relational database works fine at 180 GB; a [key-value store](/modules/key-value-store) such as DynamoDB or Cassandra also fits, since every read is a lookup by primary key. See [SQL vs NoSQL](/modules/sql-vs-nosql).
 
 ```sql
 CREATE TABLE links (
@@ -197,7 +197,7 @@ This is [cache-aside](/modules/cache-strategies-and-eviction), the right default
 
 ## How it works
 
-**Step 3, the core components.** The design needs a unique key per link. One option is to hash the long URL (MD5 or SHA-256) and keep the first 7 characters; the other is a unique counter encoded in **<Term id="base62">base62</Term>** (`0-9a-zA-Z`). <Src id="primer-pastebin" /> The deep dives below compare them and settle on the counter. To follow a link, the server looks the key up in the cache, falls back to the database, and replies with a redirect. <Src id="primer-pastebin" />
+**Step 3, the core components.** The design needs a unique key per link, the problem [unique ID generation](/modules/unique-id-generation) solves. One option is to hash the long URL (MD5 or SHA-256) and keep the first 7 characters; the other is a unique counter encoded in **<Term id="base62">base62</Term>** (`0-9a-zA-Z`). <Src id="primer-pastebin" /> The deep dives below compare them and settle on the counter. To follow a link, the server looks the key up in the cache, falls back to the database, and replies with a redirect. <Src id="primer-pastebin" />
 
 **Step 4, scale.** Reads dominate, so put a cache in front of the database and read replicas behind it. Run several stateless web servers behind a [load balancer](/modules/load-balancers). Hand ID ranges to servers so the counter is not a bottleneck, and [shard](/modules/federation-sharding-denormalization) by key once one database fills up. The bottlenecks section works through each.
 
@@ -268,7 +268,7 @@ With a counter, it gets two keys, which is usually fine and keeps each user's li
 
 ### How do you run this in several regions?
 
-Serve redirects from every region with local caches and read replicas, because links are created once and read many times. Either keep a single writing region or give each region its own ID ranges (for example, a region prefix in the high bits) so regions never hand out the same ID without talking to each other.
+Serve redirects from every region with local caches and read replicas, because links are created once and read many times. Either keep a single writing region or give each region its own ID ranges (for example, a region prefix in the high bits) so regions never hand out the same ID without talking to each other. This is the simplest shape of the [multi-region](/modules/multi-region-and-disaster-recovery) problem: one write region, reads everywhere.
 
 ### How would you design the ID allocator to survive failure?
 

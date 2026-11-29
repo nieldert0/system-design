@@ -236,7 +236,7 @@ CREATE INDEX ledger_account ON ledger_entries (account_id, created_at);
 CREATE UNIQUE INDEX ledger_dedupe ON ledger_entries (ref, kind, txn_id);  -- replay is a no-op
 ```
 
-An outbox table holds events written in the same transaction as a state change, so publishing to the merchant's webhook is reliable even if the process dies after commit. <Src id="stripe-ledger" />
+An outbox table holds events written in the same transaction as a state change, so publishing to the merchant's webhook is reliable even if the process dies after commit, the outbox at the heart of [event-driven architecture](/modules/event-driven-architecture). <Src id="stripe-ledger" />
 
 ## High-level design
 
@@ -247,7 +247,7 @@ An outbox table holds events written in the same transaction as a state change, 
 3. **Ledger** — an append-only, partition-by-time table, plus account snapshots for fast balances.
 4. **Outbox and event publisher** — turns committed state changes into webhooks and reconciliation inputs.
 5. **Processor adapters** — one per card acquirer (the bank on our side that submits charges into the card networks) or local payment method, each with its own retry, timeout, and idempotency semantics.
-6. **Reconciliation** — a daily job that ingests the processor's settlement file and matches it against the ledger.
+6. **Reconciliation** — a [daily batch job](/modules/batch-and-stream-processing) that ingests the processor's settlement file and matches it against the ledger.
 7. **Payouts** — a scheduled saga that moves a merchant's payable balance to its bank account.
 
 <PaymentFlow />

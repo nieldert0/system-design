@@ -20,6 +20,32 @@ sources:
     url: https://en.wikipedia.org/wiki/Push_technology#Long_polling
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: slack-engineering
+    title: "Slack Engineering blog"
+    url: https://slack.engineering/
+    license: cited
+    use: reworded
+  - id: discord-elixir
+    title: "Discord Blog, How Discord Scaled Elixir to 5,000,000 Concurrent Users"
+    url: https://discord.com/blog/how-discord-scaled-elixir-to-5-000-000-concurrent-users
+    license: cited
+    use: reworded
+  - id: nginx-websocket
+    title: "NGINX Documentation, WebSocket proxying"
+    url: https://nginx.org/en/docs/http/websocket.html
+    license: cited
+    use: reworded
+  - id: aws-alb-idle
+    title: "AWS ELB User Guide, Application Load Balancer connection idle timeout"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+    license: cited
+    use: reworded
+  - id: socketio-docs
+    title: "Socket.IO documentation"
+    url: https://socket.io/docs/v4/
+    license: cited
+    use: reworded
 quiz:
   - prompt: How does long polling differ from short polling?
     options:
@@ -123,7 +149,7 @@ Every open SSE or WebSocket connection is pinned to one server process. That cre
 
 ## Worked example
 
-A messaging app has **1 million users online**. Each receives about **one message a minute** and expects it within a couple of seconds.
+A messaging app has **1 million users online**, the same fan-out problem [a chat system](/modules/chat-system) solves. Each receives about **one message a minute** and expects it within a couple of seconds.
 
 **Step 1, short polling every 5 seconds.** Each user sends 12 requests a minute, so the servers handle 1,000,000 ÷ 5 = **200,000 requests a second**. Only one poll in 12 finds a message, so about **92%** of responses are empty. Say 400 bytes of headers on the request and another 400 on the response, so 200,000 × 800 bytes ≈ **160 MB/s** of header overhead, and every request authenticates the user and checks storage. Average delay is 2.5 seconds, worst case 5. Polling every second would cut delay but quintuple the load to 1 million requests a second.
 
@@ -131,14 +157,14 @@ A messaging app has **1 million users online**. Each receives about **one messag
 
 **Step 3, WebSockets.** One connection per user, 1 million concurrent connections, and almost no requests: messages flow down at 1,000,000 ÷ 60 ≈ **16,700 messages a second**, each a few bytes of framing plus the payload. Heartbeats every 30 seconds add about 33,000 tiny frames a second. How many servers? An event-driven server (Node.js, Go, Erlang) can hold around **100,000 idle connections** comfortably, with memory per connection of tens of kilobytes for TCP buffers and app state. 1 million ÷ 100,000 = **10 connection servers**, plus headroom, say 15. Raise the file-descriptor limit on each, since every connection is one <Term id="file-descriptor">file descriptor</Term>.
 
-**Step 4, a deploy.** You restart one of the 15 servers. Its roughly 67,000 clients reconnect. If they all retry instantly, the remaining servers see 67,000 TLS handshakes and authentications in the same second: a reconnect storm, the real-time version of the <Term id="thundering-herd">thundering herd</Term>. Fix it with **randomised exponential backoff**: wait a random 0 to 1 second (<Term id="jitter">jitter</Term>), then 0 to 2, and so on, so reconnects spread over several seconds, and have each client send the id of the last message it received so the server replays what it missed from storage.
+**Step 4, a deploy.** You restart one of the 15 servers. Its roughly 67,000 clients reconnect. If they all retry instantly, the remaining servers see 67,000 TLS handshakes and authentications in the same second: a reconnect storm, the real-time version of the <Term id="thundering-herd">thundering herd</Term>. Fix it with **randomised exponential backoff**: wait a random 0 to 1 second (<Term id="jitter">jitter</Term>), then 0 to 2, and so on, so reconnects spread over several seconds, and have each client send the id of the last message it received so the server replays what it missed from storage; this is the general retry discipline in [handling failure](/modules/handling-failure).
 
 ## In the real world
 
-- **Slack.** Each desktop and mobile client holds a WebSocket to Slack's gateway servers, which subscribe to channel servers on the user's behalf; a message posted to a channel fans out to every gateway with a member connected. Slack's engineering blog describes this split between channel servers, gateway servers and presence.
-- **Discord.** Runs its real-time gateway on Elixir (the Erlang virtual machine), where each connected user is a lightweight process; it has written about handling millions of concurrent users per cluster and uses zlib compression on the WebSocket stream to cut bandwidth.
-- **Nginx and AWS load balancers.** Proxying WebSockets in Nginx needs `proxy_http_version 1.1` and passing the `Upgrade` and `Connection` headers, and `proxy_read_timeout` (default 60 seconds) closes idle connections unless heartbeats keep them alive. An AWS Application Load Balancer supports WebSockets natively, with an idle timeout that defaults to 60 seconds.
-- **Socket.IO.** A popular Node.js library that uses WebSockets and falls back to long polling when they are blocked, with built-in reconnection, rooms, and adapters (for example a Redis adapter) that do the pub/sub fan-out between servers.
+- **Slack.** Each desktop and mobile client holds a WebSocket to Slack's gateway servers, which subscribe to channel servers on the user's behalf; a message posted to a channel fans out to every gateway with a member connected. Slack's engineering blog describes this split between channel servers, gateway servers and presence. <Src id="slack-engineering" />
+- **Discord.** Runs its real-time gateway on Elixir (the Erlang virtual machine), where each connected user is a lightweight process; it has written about handling millions of concurrent users per cluster and uses zlib compression on the WebSocket stream to cut bandwidth. <Src id="discord-elixir" />
+- **Nginx and AWS load balancers.** Proxying WebSockets in Nginx needs `proxy_http_version 1.1` and passing the `Upgrade` and `Connection` headers, and `proxy_read_timeout` (default 60 seconds) closes idle connections unless heartbeats keep them alive. An AWS Application Load Balancer supports WebSockets natively, with an idle timeout that defaults to 60 seconds. <Src id="aws-alb-idle" />
+- **Socket.IO.** A popular Node.js library that uses WebSockets and falls back to long polling when they are blocked, with built-in reconnection, rooms, and adapters (for example a Redis adapter) that do the pub/sub fan-out between servers. <Src id="socketio-docs" />
 
 ## Trade-offs
 
@@ -156,7 +182,7 @@ A messaging app has **1 million users online**. Each receives about **one messag
 
 ## Interview tips
 
-- Pick the simplest option that meets the latency need, and say why. "Notifications every few seconds: long polling or SSE. Chat: WebSockets."
+- Pick the simplest option that meets the latency need, and say why. "Notifications every few seconds: long polling or SSE (see [designing a notification system](/modules/notification-system)). Chat: WebSockets."
 - Explain fan-out: connection servers plus pub/sub, so any backend can reach any user.
 - Mention reconnects and missed messages. Clients drop off; store recent events so they can catch up.
 - Size it: connections per server, servers needed, and messages a second, as in the worked example.

@@ -90,7 +90,7 @@ Here is the problem. When a customer places an order, five things must happen: c
 
 This differs from a [work queue](/modules/queues-and-back-pressure) in who gets the message. In a work queue each message goes to *one* of the workers, because the goal is to share out work. In pub/sub each message goes to *every* subscription, because the goal is to tell everyone. Within one subscription you can still have several workers share the load, which combines the two.
 
-An **event stream** (Apache Kafka, Amazon Kinesis) is a particular way to build pub/sub. Instead of deleting each message once it is delivered, the broker appends messages to a log on disk and keeps them for a set time, often days. Each consumer remembers its own position in the log, its <Term id="consumer-offset">offset</Term>, and can read forward at its own speed or rewind to replay history. <Src id="wiki-kafka" />
+An **event stream** (Apache Kafka, Amazon Kinesis) is a particular way to build pub/sub. Instead of deleting each message once it is delivered, the broker appends messages to a log on disk and keeps them for a set time, often days. Each consumer remembers its own position in the log, its <Term id="consumer-offset">offset</Term>, and can read forward at its own speed or rewind to replay history. This is what makes a log the input to stream processing; [Batch and stream processing](/modules/batch-and-stream-processing) takes it from there. <Src id="wiki-kafka" />
 
 ## How it works
 
@@ -118,7 +118,7 @@ Two consequences follow. A group can never usefully have more active consumers t
 
 ### Replay
 
-Because the log is retained, a new service can start at offset 0 and build its own view of history, such as a search index of every order. A consumer with a bug can be fixed and reset to an earlier offset to reprocess. This is the property queues lack, and the reason a log often becomes the backbone that many systems read from. <Src id="wiki-kafka" />
+Because the log is retained, a new service can start at offset 0 and build its own view of history, such as a [search index](/modules/search-and-inverted-indexes) of every order. A consumer with a bug can be fixed and reset to an earlier offset to reprocess. This is the property queues lack, and the reason a log often becomes the backbone that many systems read from. <Src id="wiki-kafka" />
 
 | | Work queue | Pub/sub broker | Event stream (log) |
 |---|---|---|---|
@@ -169,7 +169,7 @@ A shop produces **5,000 order events per second** at peak, about 1 KB each. Thre
 - Assuming global ordering across a topic. Kafka orders only within a partition.
 - Adding more consumers than partitions and expecting more throughput; the extras sit idle.
 - Picking a partition key with skew (country, merchant, a celebrity's user ID), creating one hot partition.
-- Treating events as commands. "OrderPlaced" says what happened; "SendEmail" tells one specific service what to do and quietly re-couples the publisher to it.
+- Treating events as commands. "OrderPlaced" says what happened; "SendEmail" tells one specific service what to do and quietly re-couples the publisher to it. [Event-driven architecture](/modules/event-driven-architecture) builds on this event-not-command distinction.
 
 ## Common follow-up questions
 
@@ -183,7 +183,7 @@ Treat events like a public API. Use a schema format such as Avro or Protobuf wit
 
 ### How do you publish an event reliably when you also write to a database?
 
-Use the <Term id="transactional-outbox">transactional outbox</Term>: write the order row and an outbox row in one transaction, then a relay (or a change-data-capture tool such as Debezium reading the database's log) publishes the outbox rows to Kafka. This avoids the case where the database commit succeeds and the publish is lost.
+Use the <Term id="transactional-outbox">transactional outbox</Term>: write the order row and an outbox row in one transaction, then a relay (or a change-data-capture tool such as Debezium reading the database's log) publishes the outbox rows to Kafka. This avoids the case where the database commit succeeds and the publish is lost. [Distributed transactions](/modules/distributed-transactions) covers the outbox together with sagas and two-phase commit.
 
 ### What happens when a consumer falls behind past retention?
 

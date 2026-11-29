@@ -71,6 +71,22 @@ sources:
     url: https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-with-identity-providers.html
     license: cited
     use: reworded
+
+  - id: keycloak-admin
+    title: "Keycloak Documentation, Server Administration Guide"
+    url: https://www.keycloak.org/docs/latest/server_admin/
+    license: cited
+    use: reworded
+  - id: google-oidc
+    title: "Google Identity, OpenID Connect"
+    url: https://developers.google.com/identity/openid-connect/openid-connect
+    license: cited
+    use: reworded
+  - id: zanzibar-paper
+    title: "Google Research, Zanzibar: Google’s Consistent, Global Authorization System"
+    url: https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the difference between authentication and authorization?
     options:
@@ -217,10 +233,10 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 
 ## In the real world
 
-- **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML (an older XML-based single sign-on standard common in enterprises), RBAC and fine-grained authorization policies.
+- **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML (an older XML-based single sign-on standard common in enterprises), RBAC and fine-grained authorization policies. <Src id="keycloak-admin" />
 - **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token. <Src id="aws-cognito-tokens" />
-- **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them.
-- **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA.
+- **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them. <Src id="google-oidc" />
+- **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA. <Src id="zanzibar-paper" />
 
 ## Trade-offs
 
@@ -249,7 +265,7 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 - **Checking authentication but not object ownership**, so any logged-in user can read `/invoices/1043` by changing the number. This is called an <Term id="idor">insecure direct object reference</Term>.
 - **Long-lived JWTs with no revocation plan**, such as 30-day access tokens, so a stolen token works for a month.
 - **Trusting a JWT without checking everything**: accepting `alg: none`, not pinning the expected algorithm, or skipping the `aud` check so a token minted for another service is accepted.
-- **Storing tokens in localStorage**, where any XSS bug can read them; an `HttpOnly` cookie cannot be read by scripts.
+- **Storing tokens in localStorage**, where any [XSS](/modules/security-basics) bug can read them; an `HttpOnly` cookie cannot be read by scripts.
 - **Using OAuth access tokens as proof of identity.** An access token says what an app may do, not who logged in; use the OIDC ID token for that.
 
 ## Common follow-up questions

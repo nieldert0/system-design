@@ -200,11 +200,11 @@ Ideally, you never rehash rows: you start with many logical shards (say 256) on 
 
 ### How do you generate unique ids across shards?
 
-Not with each shard's auto-increment, which collides. Use UUIDs (simple, but random and 128 bits), or a <Term id="snowflake-id">Snowflake-style id</Term> made of a timestamp, a machine or shard number, and a sequence. Embedding the shard number in the id, as Instagram did, also tells you where a row lives without a lookup.
+Not with each shard's auto-increment, which collides. Use UUIDs (simple, but random and 128 bits), or a <Term id="snowflake-id">Snowflake-style id</Term> made of a timestamp, a machine or shard number, and a sequence. Embedding the shard number in the id, as Instagram did, also tells you where a row lives without a lookup. This is the problem [unique ID generation](/modules/unique-id-generation) solves in depth.
 
 ### How do you handle a query that needs data from every shard?
 
-Avoid it on the hot path. Scatter-gather is fine for rare admin queries. For frequent ones, maintain a separate read model: stream changes into a search index, an analytics store, or a denormalized table sharded by the other key. For example, keep orders sharded by `user_id` and a copy sharded by `merchant_id` for the merchant dashboard.
+Avoid it on the hot path. Scatter-gather is fine for rare admin queries. For frequent ones, maintain a separate read model: stream changes into a [search index](/modules/search-and-inverted-indexes), an analytics store, or a denormalized table sharded by the other key. For example, keep orders sharded by `user_id` and a copy sharded by `merchant_id` for the merchant dashboard.
 
 ### When would you denormalize instead of adding a cache?
 
@@ -212,7 +212,7 @@ When the expensive part is the join itself and the data is read on almost every 
 
 ### How do you do a transaction across two shards?
 
-Avoid needing one by choosing a shard key that keeps related rows together. When unavoidable, use <Term id="two-phase-commit">two-phase commit</Term> if the database supports it (Citus and Vitess have options), or a saga of local transactions with compensating actions. See [relational databases and ACID](/modules/relational-and-acid).
+Avoid needing one by choosing a shard key that keeps related rows together. When unavoidable, use <Term id="two-phase-commit">two-phase commit</Term> if the database supports it (Citus and Vitess have options), or a saga of local transactions with compensating actions. See [relational databases and ACID](/modules/relational-and-acid), and [distributed transactions](/modules/distributed-transactions) for the protocols themselves.
 
 ## Go deeper
 

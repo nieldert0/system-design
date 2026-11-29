@@ -26,6 +26,22 @@ sources:
     url: https://www.fastly.com/documentation/guides/concepts/purging/
     license: cited
     use: reworded
+
+  - id: aws-data-transfer
+    title: "Amazon EC2 On-Demand Pricing, Data Transfer"
+    url: https://aws.amazon.com/ec2/pricing/on-demand/
+    license: cited
+    use: reworded
+  - id: cloudflare-cache-docs
+    title: "Cloudflare Docs, Cache"
+    url: https://developers.cloudflare.com/cache/
+    license: cited
+    use: reworded
+  - id: netflix-open-connect
+    title: "Netflix Open Connect"
+    url: https://openconnect.netflix.com/en/
+    license: cited
+    use: reworded
 quiz:
   - prompt: How does a CDN improve performance?
     options:
@@ -97,7 +113,7 @@ A CDN keeps copies of your content in data centers all over the world, so users 
 
 Start with the failure. Your servers are in Virginia and a user in Singapore loads your home page. The round trip across the Pacific is about 230 ms, a new HTTPS connection needs two or three round trips before the first byte arrives, and the page pulls 60 images and scripts. Loading takes several seconds before your code does any work. Meanwhile, at peak, your servers spend most of their bandwidth sending the same logo and JavaScript bundle to millions of people.
 
-A **<Term id="cdn">content delivery network (CDN)</Term>** solves both problems. It is a network of caching proxy servers, called *edge servers*, in hundreds of locations (*points of presence*, or PoPs) worldwide. Users connect to a nearby edge, a few milliseconds away. If the edge has a copy of the file, it answers directly; if not, it fetches it from your <Term id="origin-server">origin server</Term>, keeps a copy, and answers. Users get lower <Term id="latency">latency</Term>, and your origin stops serving requests the CDN can answer. <Src id="primer" /> <Src id="wiki-cdn" />
+A **<Term id="cdn">content delivery network (CDN)</Term>** solves both problems. It is a network of caching [reverse proxies](/modules/reverse-proxies-api-gateways), called *edge servers*, in hundreds of locations (*points of presence*, or PoPs) worldwide. Users connect to a nearby edge, a few milliseconds away. If the edge has a copy of the file, it answers directly; if not, it fetches it from your <Term id="origin-server">origin server</Term>, keeps a copy, and answers. Users get lower <Term id="latency">latency</Term>, and your origin stops serving requests the CDN can answer. <Src id="primer" /> <Src id="wiki-cdn" />
 
 CDNs started with static files: images, video, CSS, JavaScript, downloads. Modern CDNs (CloudFront, Cloudflare, Fastly, Akamai) also accelerate dynamic content that cannot be cached, by terminating TLS close to the user and forwarding requests to the origin over warm, long-lived connections on a well-run backbone. Many also run code at the edge and absorb DDoS attacks. <Src id="primer" />
 
@@ -143,7 +159,7 @@ With hundreds of edges, a single expired file can trigger hundreds of simultaneo
 
 A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segments to users worldwide from an origin in one region. Monthly requests are about **10 billion**, roughly 3,800/s on average and 4× that at peak.
 
-**Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. Users in Asia and Europe see 150-250 ms round trips on every connection.
+**Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. <Src id="aws-data-transfer" /> Users in Asia and Europe see 150-250 ms round trips on every connection.
 
 **Step 2, a CDN at a 90% byte <Term id="hit-ratio">hit ratio</Term>.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
 
@@ -156,9 +172,9 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 ## In the real world
 
 - **Amazon CloudFront.** A pull CDN with more than 600 PoPs plus regional edge caches as a middle tier, and Origin Shield as an optional extra layer. Cache behaviour is set per path with cache policies; the default TTL is 24 hours when the origin sends no `Cache-Control`. Invalidations are charged per path after the first 1,000 a month, which is one more reason to version file names. <Src id="aws-cloudfront" />
-- **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge.
+- **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge. <Src id="cloudflare-cache-docs" />
 - **Fastly.** Built on Varnish, configured in VCL or through its API. Purges propagate globally in about 150 ms, and *surrogate keys* let you tag responses (for example `product-42`) and purge every URL with that tag at once, which suits news and e-commerce sites with content that changes. <Src id="fastly-purge" />
-- **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet.
+- **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet, the same segmented delivery [video streaming](/modules/video-streaming) describes at the application layer. <Src id="netflix-open-connect" />
 
 ## Trade-offs
 
@@ -204,7 +220,7 @@ Purge it by path, or tag responses with a key (Fastly surrogate keys, Cloudflare
 
 ### What happens if the CDN goes down?
 
-If DNS points straight at the CDN, users cannot reach the site. Large sites keep DNS records with short TTLs so they can switch to a second CDN or to the origin, and make sure the origin could survive at least part of the traffic. A CDN can also be told to serve stale content when the origin is down (`stale-if-error`), which protects you from the opposite failure.
+If DNS points straight at the CDN, users cannot reach the site. Large sites keep DNS records with short TTLs so they can switch to a second CDN or to the origin, and make sure the origin could survive at least part of the traffic. A CDN can also be told to serve stale content when the origin is down (`stale-if-error`), which protects you from the opposite failure, one form of the graceful degradation [availability patterns](/modules/availability-patterns) cover.
 
 ## Go deeper
 

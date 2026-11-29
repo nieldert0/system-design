@@ -91,7 +91,7 @@ quiz:
 	import PresignedUploadFlow from '#lib/diagrams/PresignedUploadFlow.svelte';
 </script>
 
-Object storage keeps files as whole objects under a key, in a service that scales to any size and replicates for you. It is where user uploads, media, backups and data-lake files belong, rather than in your database or on your web servers' disks.
+Object storage keeps files as whole objects under a key, in a service that scales to any size and replicates for you. It is where user uploads, media, backups and [data-lake files](/modules/batch-and-stream-processing) belong, rather than in your database or on your web servers' disks.
 
 ## What it is
 
@@ -111,13 +111,13 @@ It differs from the other two kinds of storage you meet:
 
 You `PUT` an object under a key, `GET` it back by key, `DELETE` it, and `LIST` keys by prefix. There is no in-place edit: to change an object you write a new one under the same key, which replaces it. With **versioning** turned on, the old version is kept and can be restored. <Src id="wiki-obj" />
 
-`GET` supports byte ranges (`Range: bytes=0-1048575`), so a video player can stream part of a file. Large uploads use **<Term id="multipart-upload">multipart upload</Term>**: split the file into parts (for example 100 MB each), upload them in parallel and retry only the parts that fail, then ask the service to stitch them together into one object.
+`GET` supports byte ranges (`Range: bytes=0-1048575`), so a video player can stream part of a file. This is what makes [video streaming](/modules/video-streaming) possible from a bucket. Large uploads use **<Term id="multipart-upload">multipart upload</Term>**: split the file into parts (for example 100 MB each), upload them in parallel and retry only the parts that fail, then ask the service to stitch them together into one object.
 
 Since December 2020, S3 gives strong read-after-write consistency: once a `PUT` succeeds, every `GET` and `LIST` sees it. Older guides warning about eventual consistency on S3 are out of date. Google Cloud Storage and Azure Blob are also strongly consistent for object reads.
 
 ### Durability
 
-Behind the API, the service stores each object redundantly across many disks, racks and, by default, several data centres (availability zones). Some systems keep full copies; most large ones use **<Term id="erasure-coding">erasure coding</Term>**, which splits an object into, say, 10 data fragments plus 4 parity fragments spread over 14 disks. Any 10 fragments can rebuild the object, so it survives losing 4 disks while using 1.4 times the space, against 3 times for three full copies. Background processes check fragments and repair lost ones continuously. That is how S3 is designed for 99.999999999% (eleven nines) durability: store 10 million objects and you would expect to lose one about every 10,000 years. <Src id="wiki-obj" /> <Src id="wiki-erasure" />
+Behind the API, the service stores each object redundantly across many disks, racks and, by default, several data centres (availability zones), a building block of [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery). Some systems keep full copies; most large ones use **<Term id="erasure-coding">erasure coding</Term>**, which splits an object into, say, 10 data fragments plus 4 parity fragments spread over 14 disks. Any 10 fragments can rebuild the object, so it survives losing 4 disks while using 1.4 times the space, against 3 times for three full copies. Background processes check fragments and repair lost ones continuously. That is how S3 is designed for 99.999999999% (eleven nines) durability: store 10 million objects and you would expect to lose one about every 10,000 years. <Src id="wiki-obj" /> <Src id="wiki-erasure" />
 
 Durability is not availability. The same S3 Standard class is designed for 99.99% availability, so requests can briefly fail even though no data is lost, and clients retry.
 

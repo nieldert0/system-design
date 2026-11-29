@@ -281,7 +281,7 @@ Range requests matter for the tail and for seeking. A player seeking to 40 minut
 - **Transcoding bursts.** Uploads arrive unevenly, and a creator event can triple them for an hour. Queue the jobs, scale workers on queue depth, and keep a small on-demand pool to protect publish latency when spot capacity dries up. Long-tail videos can wait; the priority queue is what keeps the promise.
 - **Storage cost.** 157 PB a year is the biggest bill. Erasure coding and deduplication of identical sources help at the margins; lifecycle tiering and deleting refused uploads help more. Also consider storing only the renditions actually watched: a rarely viewed 4K rung is a lot of bytes for a handful of views.
 - **Manifest requests.** Every playback starts with a manifest fetch and a segment or two; at 8 million concurrent streams during a peak premiere, manifest traffic alone is millions of requests a second. Cache the manifest at the edge with a short TTL and keep it small: bundling a video's renditions in one manifest avoids a dozen sub-requests.
-- **Metadata hot spots.** A celebrity's video page and its view counter get heavy writes. Aggregate view counts in a stream and write them periodically; never update one row per view.
+- **Metadata hot spots.** A celebrity's video page and its view counter get heavy writes. Aggregate view counts in a [stream](/modules/batch-and-stream-processing) and write them periodically; never update one row per view.
 
 ## Trade-offs
 

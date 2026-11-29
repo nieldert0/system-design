@@ -42,6 +42,27 @@ sources:
     url: https://martinfowler.com/bliki/CanaryRelease.html
     license: All rights reserved
     use: reworded
+
+  - id: github-actions-docs
+    title: "GitHub Docs, GitHub Actions"
+    url: https://docs.github.com/en/actions
+    license: cited
+    use: reworded
+  - id: argo-rollouts
+    title: "Argo Rollouts documentation"
+    url: https://argoproj.github.io/rollouts/
+    license: cited
+    use: reworded
+  - id: sre-canarying
+    title: "Google SRE Workbook, Canarying releases"
+    url: https://sre.google/workbook/canarying-releases/
+    license: cited
+    use: reworded
+  - id: launchdarkly-docs
+    title: "LaunchDarkly documentation"
+    url: https://docs.launchdarkly.com/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is continuous integration?
     options:
@@ -177,11 +198,11 @@ A checkout service handles **5,000 requests/s** at a normal error rate of **0.1%
 
 ## In the real world
 
-- **GitHub Actions, GitLab CI and Jenkins.** Pipelines are defined in the repository (`.github/workflows/*.yml`, `.gitlab-ci.yml`, `Jenkinsfile`), run on every push or pull request, and use protected branches with required status checks so nothing merges to main without a green build. Caching dependencies between runs (`actions/cache`) is the usual first fix for slow pipelines.
+- **GitHub Actions, GitLab CI and Jenkins.** Pipelines are defined in the repository (`.github/workflows/*.yml`, `.gitlab-ci.yml`, `Jenkinsfile`), run on every push or pull request, and use protected branches with required status checks so nothing merges to main without a green build. Caching dependencies between runs (`actions/cache`) is the usual first fix for slow pipelines. <Src id="github-actions-docs" />
 - **Kubernetes Deployments.** Rolling update by default with `maxSurge: 25%` and `maxUnavailable: 25%`; `minReadySeconds` makes each new pod stay ready for a while before the rollout counts it; `progressDeadlineSeconds` (default 600) marks a stuck rollout as failed; `kubectl rollout undo` rolls back to the previous ReplicaSet. <Src id="k8s-deploy" />
-- **Argo Rollouts and Flagger.** Kubernetes controllers for progressive delivery. A Rollout lists canary steps such as `setWeight: 5`, `pause: 10m`, `setWeight: 25`, with an analysis that queries Prometheus (for example "error rate under 1%") and aborts automatically if it fails.
-- **Google's canarying.** The SRE workbook describes evaluating canaries against a control group of the same size, on the same metrics, rather than against the whole fleet, so differences in load or time of day do not hide or fake a regression.
-- **LaunchDarkly and Unleash.** Feature-flag services with per-user targeting and percentage rollouts; flags are evaluated locally in the SDK from a cached rule set, so flag checks add microseconds, not a network call.
+- **Argo Rollouts and Flagger.** Kubernetes controllers for progressive delivery. A Rollout lists canary steps such as `setWeight: 5`, `pause: 10m`, `setWeight: 25`, with an analysis that queries Prometheus (for example "error rate under 1%") and aborts automatically if it fails. <Src id="argo-rollouts" />
+- **Google's canarying.** The SRE workbook describes evaluating canaries against a control group of the same size, on the same metrics, rather than against the whole fleet, so differences in load or time of day do not hide or fake a regression. <Src id="sre-canarying" />
+- **LaunchDarkly and Unleash.** Feature-flag services with per-user targeting and percentage rollouts; flags are evaluated locally in the SDK from a cached rule set, so flag checks add microseconds, not a network call. <Src id="launchdarkly-docs" />
 
 ## Trade-offs
 
@@ -222,7 +243,7 @@ Canary when you want to limit how many users see a bad change and you have good 
 
 ### How do you deploy a change that spans two services?
 
-Make each service tolerate both versions of the other. Ship the provider first with the new API added beside the old one, then ship the consumer that uses it, then remove the old API later. The same expand-and-contract idea applies to APIs and message formats as to schemas. Coordinated "deploy both at once" releases are fragile because a rollout or rollback of one is never truly simultaneous with the other.
+Make each service tolerate both versions of the other. Ship the provider first with the new API added beside the old one, then ship the consumer that uses it, then remove the old API later. The same expand-and-contract idea applies to [APIs](/modules/api-design) and message formats as to schemas. Coordinated "deploy both at once" releases are fragile because a rollout or rollback of one is never truly simultaneous with the other.
 
 ### How do you keep a pipeline fast as the codebase grows?
 

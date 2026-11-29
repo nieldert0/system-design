@@ -22,6 +22,32 @@ sources:
     url: https://en.wikipedia.org/wiki/Robots.txt
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: google-robots-intro
+    title: "Google Search Central, robots.txt introduction"
+    url: https://developers.google.com/search/docs/crawling-indexing/robots/intro
+    license: cited
+    use: reworded
+  - id: rfc-9309
+    title: "RFC 9309, Robots Exclusion Protocol"
+    url: https://www.rfc-editor.org/rfc/rfc9309
+    license: cited
+    use: reworded
+  - id: common-crawl-site
+    title: "Common Crawl"
+    url: https://commoncrawl.org/
+    license: cited
+    use: reworded
+  - id: scrapy-settings
+    title: "Scrapy Documentation, Settings"
+    url: https://docs.scrapy.org/en/latest/topics/settings.html
+    license: cited
+    use: reworded
+  - id: apache-nutch
+    title: "Apache Nutch"
+    url: https://nutch.apache.org/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the URL frontier?
     options:
@@ -203,7 +229,7 @@ CREATE TABLE hosts (
 
 ## High-level design
 
-**Step 2, draw the boxes.** A **<Term id="url-frontier">URL frontier</Term>** decides what to fetch next; a pool of fetcher workers downloads pages; a parser extracts links and text; a dedupe stage checks URLs and content against what has been seen; a page store holds the content; and the indexer consumes it. <Src id="primer-crawler" />
+**Step 2, draw the boxes.** A **<Term id="url-frontier">URL frontier</Term>** decides what to fetch next; a pool of fetcher workers downloads pages; a parser extracts links and text; a dedupe stage checks URLs and content against what has been seen; a page store holds the content; and the [indexer](/modules/search-and-inverted-indexes) consumes it. <Src id="primer-crawler" />
 
 <CrawlerFlow />
 
@@ -242,7 +268,7 @@ With tens of thousands of back queues active, the 1,600-pages-a-second target is
 
 ### 2. Deduplication: URLs and content
 
-**URL dedupe** stops the loop from refetching. Normalize first, then check the fingerprint. A Bloom filter answers "definitely new" or "probably seen" from memory. "Definitely new" is always right, so those URLs are inserted into the `urls` table without a lookup. "Probably seen" can be wrong: about 1% of genuinely new URLs get it. Dropping them outright would lose those pages permanently, because the filter only ever gains bits and every rediscovery of the same URL hits the same positions. So a "probably seen" answer is confirmed against the `urls` table, which is the source of truth, before the link is discarded.
+**URL dedupe** stops the loop from refetching. Normalize first, then check the fingerprint. A [Bloom filter](/modules/probabilistic-data-structures) answers "definitely new" or "probably seen" from memory. "Definitely new" is always right, so those URLs are inserted into the `urls` table without a lookup. "Probably seen" can be wrong: about 1% of genuinely new URLs get it. Dropping them outright would lose those pages permanently, because the filter only ever gains bits and every rediscovery of the same URL hits the same positions. So a "probably seen" answer is confirmed against the `urls` table, which is the source of truth, before the link is discarded.
 
 **Content dedupe** catches mirrors, printer-friendly copies, and session-id variants. An exact hash (SHA-256 of the body) catches byte-identical pages. For near-duplicates, compute a **<Term id="simhash">SimHash</Term>**: a 64-bit fingerprint in which similar documents differ in only a few bits. Two pages whose SimHashes differ by 3 bits or fewer are treated as duplicates. Finding near-matches among billions uses a few tables keyed by different blocks of the fingerprint, so only pages sharing a block are compared.
 
@@ -261,10 +287,10 @@ Recrawling every page weekly wastes capacity on pages that never change and is t
 
 ## In the real world
 
-- **Googlebot** fetches `robots.txt` and generally caches it for up to 24 hours, reads only the first 500 KiB of it, and ignores the `crawl-delay` rule; instead it adjusts its crawl rate automatically, slowing down when a server returns errors or slows. RFC 9309 standardised the protocol in 2022.
-- **Common Crawl** runs public crawls of billions of pages, publishes them as WARC files (a standard archive format holding raw HTTP responses) on Amazon S3, and identifies its crawler as `CCBot`.
-- **Scrapy**, the Python crawling framework, exposes the knobs directly: `ROBOTSTXT_OBEY` (true in new projects), `CONCURRENT_REQUESTS_PER_DOMAIN` (default 8), `DOWNLOAD_DELAY` (default 0), and the AutoThrottle extension that adapts delay to server latency.
-- **Apache Nutch**, the open-source crawler behind early Hadoop, sets `fetcher.server.delay` to 5 seconds between requests to the same host by default and partitions its fetch list by host.
+- **Googlebot** fetches `robots.txt` and generally caches it for up to 24 hours, reads only the first 500 KiB of it, and ignores the `crawl-delay` rule; instead it adjusts its crawl rate automatically, slowing down when a server returns errors or slows. RFC 9309 standardised the protocol in 2022. <Src id="google-robots-intro" /> <Src id="rfc-9309" />
+- **Common Crawl** runs public crawls of billions of pages, publishes them as WARC files (a standard archive format holding raw HTTP responses) on Amazon S3, and identifies its crawler as `CCBot`. <Src id="common-crawl-site" />
+- **Scrapy**, the Python crawling framework, exposes the knobs directly: `ROBOTSTXT_OBEY` (true in new projects), `CONCURRENT_REQUESTS_PER_DOMAIN` (default 8), `DOWNLOAD_DELAY` (default 0), and the AutoThrottle extension that adapts delay to server latency. <Src id="scrapy-settings" />
+- **Apache Nutch**, the open-source crawler behind early Hadoop, sets `fetcher.server.delay` to 5 seconds between requests to the same host by default and partitions its fetch list by host. <Src id="apache-nutch" />
 
 ## Trade-offs
 
@@ -297,7 +323,7 @@ Send them to a separate rendering tier that runs headless browsers. Rendering co
 
 ### How do you distribute the crawler across data centres?
 
-Assign hosts to regions by where they are served from, so fetches cross less of the internet. Each region runs its own frontier partition and workers; the seen-URL set is partitioned by URL hash, and links discovered in one region for a host owned by another are forwarded to that region.
+Assign hosts to regions by where they are served from, so fetches cross less of the internet. Each region runs its own frontier partition and workers; the seen-URL set is partitioned by URL hash, and links discovered in one region for a host owned by another are forwarded to that region, a [multi-region](/modules/multi-region-and-disaster-recovery) layout chosen for latency rather than failover.
 
 ### What happens when a worker crashes mid-fetch?
 

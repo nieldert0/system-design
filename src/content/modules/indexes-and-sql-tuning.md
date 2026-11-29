@@ -164,7 +164,7 @@ The database went from collapsing to idle without new hardware. Only after this 
 
 ## In the real world
 
-- **PostgreSQL.** Default index type is B-tree; others are GIN (for arrays, JSONB and full-text search), GiST (geometric and range data), BRIN (tiny indexes for huge, naturally ordered tables such as logs), and hash. `CREATE INDEX CONCURRENTLY` builds without blocking writes. `pg_stat_statements` ranks queries by total time, and `log_min_duration_statement` (off by default, `-1`) logs any query slower than the given milliseconds. `ANALYZE` refreshes planner statistics; autovacuum runs it automatically.
+- **PostgreSQL.** Default index type is B-tree; others are GIN (for arrays, JSONB and [full-text search](/modules/search-and-inverted-indexes)), GiST (geometric and range data, the basis for [geospatial indexing](/modules/geospatial-indexing)), BRIN (tiny indexes for huge, naturally ordered tables such as logs), and hash. `CREATE INDEX CONCURRENTLY` builds without blocking writes. `pg_stat_statements` ranks queries by total time, and `log_min_duration_statement` (off by default, `-1`) logs any query slower than the given milliseconds. `ANALYZE` refreshes planner statistics; autovacuum runs it automatically.
 - **MySQL InnoDB.** Tables are stored *as* a B-tree ordered by the primary key (a clustered index), and every secondary index stores the primary key as its row pointer. That makes a short primary key important, since it is copied into every index. The slow query log is enabled with `slow_query_log = ON` and `long_query_time` (default 10 seconds, usually lowered to around 1). The old query cache the Primer warns about was removed in MySQL 8.0.
 - **SQL Server.** Has clustered and nonclustered indexes, and `INCLUDE` columns for covering indexes. Its missing-index views (`sys.dm_db_missing_index_details`) suggest indexes from real workload, and Query Store keeps plan history so you can spot a plan that suddenly got worse.
 - **Amazon RDS Performance Insights.** Shows database load broken down by query and wait type, a hosted version of the profiling step, on RDS and Aurora for PostgreSQL and MySQL.
@@ -202,11 +202,11 @@ When it estimates a scan is cheaper, which is true when the filter matches a lar
 
 ### B-tree or hash index?
 
-A hash index answers only equality (`=`), but a B-tree answers equality, ranges, prefixes and sorted order, at nearly the same lookup cost. So B-tree is almost always the right default. Hash structures shine in key-value stores, where every lookup is by exact key.
+A hash index answers only equality (`=`), but a B-tree answers equality, ranges, prefixes and sorted order, at nearly the same lookup cost. So B-tree is almost always the right default. Hash structures shine in [key-value stores](/modules/key-value-store), where every lookup is by exact key.
 
 ### How do LSM trees differ from B-trees?
 
-An LSM tree (used by Cassandra, RocksDB and others) buffers writes in memory and flushes them as sorted files, merging files in the background. Writes are sequential and very fast, but a read may check several files, helped by Bloom filters. B-trees update pages in place, giving steadier reads at the cost of slower random writes. See [NoSQL types](/modules/nosql-types) and [storage engines](/modules/storage-engines).
+An LSM tree (used by Cassandra, RocksDB and others) buffers writes in memory and flushes them as sorted files, merging files in the background. Writes are sequential and very fast, but a read may check several files, helped by [Bloom filters](/modules/probabilistic-data-structures). B-trees update pages in place, giving steadier reads at the cost of slower random writes. See [NoSQL types](/modules/nosql-types) and [storage engines](/modules/storage-engines).
 
 ### How do you add an index to a huge table in production?
 

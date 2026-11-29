@@ -133,7 +133,7 @@ A compensation is not a rollback. T1 really committed, other people may have see
 
 There are two ways to coordinate a saga: <Src id="ms-saga" />
 
-- **Choreography.** No central controller. Each service listens for events and reacts: the order service publishes OrderCreated, payment listens and publishes PaymentCaptured, inventory listens and publishes either ItemReserved or ReserveFailed, and so on. Simple for 2 or 3 steps, but the flow is spread across services and hard to see or change.
+- **Choreography.** No central controller. Each service listens for events and reacts, the [event-driven architecture](/modules/event-driven-architecture) pattern: the order service publishes OrderCreated, payment listens and publishes PaymentCaptured, inventory listens and publishes either ItemReserved or ReserveFailed, and so on. Simple for 2 or 3 steps, but the flow is spread across services and hard to see or change.
 - **Orchestration.** A saga orchestrator (often part of the order service, or a workflow engine such as Temporal or AWS Step Functions) tells each service what to do and tracks the saga's state in its own database. The flow lives in one place, which is easier to read, test and monitor, at the cost of one more component.
 
 Sagas give up the **I** in ACID: isolation. While a saga is running, other readers can see its partial results. The usual defence is a **semantic lock**: mark records with a state such as PENDING so that readers and other sagas know the outcome is not final.
@@ -175,7 +175,7 @@ Then the order is marked **CONFIRMED** and the confirmation email is sent, the s
 - **Google Spanner and CockroachDB.** Both run 2PC internally across shards, and each shard is itself a Paxos or Raft group, so a coordinator's state survives a machine failure and transactions block for an election, not for a human. Spanner adds synchronised clocks (TrueTime) to order transactions globally.
 - **Temporal and AWS Step Functions.** Workflow engines used as saga orchestrators. You write the steps and compensations as code (Temporal) or a state machine (Step Functions), and the engine persists progress, retries failed steps with backoff, and runs compensations after a crash.
 - **Debezium.** Open-source change data capture. Its outbox event router reads inserts into an outbox table from the PostgreSQL or MySQL log and publishes them to Kafka topics, so services do not need a polling relay.
-- **Payments.** Card networks split a payment into authorise and capture. Shops authorise at checkout and capture when the item ships, which is a two-step saga where the compensation for an authorisation is simply a void, with no money moved.
+- **Payments.** Card networks split a payment into authorise and capture, the two-step flow a [payment system](/modules/payment-system) is built around. Shops authorise at checkout and capture when the item ships, which is a two-step saga where the compensation for an authorisation is simply a void, with no money moved.
 
 ## Trade-offs
 
@@ -209,7 +209,7 @@ Then the order is marked **CONFIRMED** and the confirmation email is sent, the s
 
 ### What if a compensation fails?
 
-Retry it, with backoff, until it succeeds, which is why compensations must be idempotent and should be designed to always be possible (a refund of a captured charge always succeeds eventually). If it still fails after many attempts, park the saga in a failed state and alert a human; a <Term id="dead-letter-queue">dead-letter queue</Term> of stuck sagas is normal in payment systems.
+Retry it, with backoff, until it succeeds, which is why compensations must be idempotent and should be designed to always be possible (a refund of a captured charge always succeeds eventually). If it still fails after many attempts, park the saga in a failed state and alert a human; a <Term id="dead-letter-queue">dead-letter queue</Term> of stuck sagas is normal in payment systems, the same tool [queues and back pressure](/modules/queues-and-back-pressure) give every consumer.
 
 ### Does three-phase commit fix 2PC's blocking?
 

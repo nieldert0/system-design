@@ -26,6 +26,27 @@ sources:
     url: https://sre.google/sre-book/data-integrity/
     license: CC BY-NC-ND 4.0
     use: reworded
+
+  - id: route53-failover
+    title: "Amazon Route 53 Developer Guide, Configuring DNS failover"
+    url: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html
+    license: cited
+    use: reworded
+  - id: aurora-global-db
+    title: "Amazon Aurora User Guide, Using Amazon Aurora Global Database"
+    url: https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html
+    license: cited
+    use: reworded
+  - id: spanner-replication
+    title: "Google Cloud Spanner documentation, Replication"
+    url: https://cloud.google.com/spanner/docs/replication
+    license: cited
+    use: reworded
+  - id: netflix-chaos
+    title: "Netflix Technology Blog, Chaos Engineering"
+    url: https://netflixtechblog.com/tagged/chaos-engineering
+    license: cited
+    use: reworded
 quiz:
   - prompt: What do RPO and RTO measure?
     options:
@@ -118,7 +139,7 @@ AWS describes four strategies, from cheapest to most expensive. They apply to an
 
 ### Active-passive
 
-In **active-passive** (pilot light and warm standby are forms of it), one region takes all writes and the other is a replica. Replication across regions is almost always **asynchronous**, because waiting for a commit to cross a continent would add a round trip of tens of milliseconds to every write. So the standby is always slightly behind. That lag is your RPO: whatever had not reached the standby when the primary died is lost. <Src id="aws-dr" />
+In **active-passive** (pilot light and warm standby are forms of it), one region takes all writes and the other is a replica. [Replication](/modules/replication) across regions is almost always **asynchronous**, because waiting for a commit to cross a continent would add a round trip of tens of milliseconds to every write. So the standby is always slightly behind. That lag is your RPO: whatever had not reached the standby when the primary died is lost. <Src id="aws-dr" />
 
 <Term id="failover">Failover</Term> is a sequence: detect the failure, decide to fail over (often a human decision, because a false alarm causes its own outage), promote the standby database to accept writes, scale up compute, and move traffic, usually by changing DNS or a global load balancer. Each step adds to RTO.
 
@@ -162,11 +183,11 @@ A ticketing service runs warm standby: primary in **us-east-1**, standby in **us
 
 ## In the real world
 
-- **AWS Route 53.** Health checks run from several AWS locations, and failover routing points a record at a secondary target when the primary's health check fails. A short TTL (for example 60 s) keeps the switch fast. AWS Global Accelerator and Route 53 Application Recovery Controller give anycast addresses (one IP announced from many locations, so each user reaches the nearest) and controlled, pre-checked failover.
-- **Amazon Aurora Global Database.** One primary region and up to several read-only secondary regions, with storage-level replication that typically lags under a second, and a managed failover that promotes a secondary.
+- **AWS Route 53.** Health checks run from several AWS locations, and failover routing points a record at a secondary target when the primary's health check fails. A short TTL (for example 60 s) keeps the switch fast. AWS Global Accelerator and Route 53 Application Recovery Controller give anycast addresses (one IP announced from many locations, so each user reaches the nearest) and controlled, pre-checked failover. <Src id="route53-failover" />
+- **Amazon Aurora Global Database.** One primary region and up to several read-only secondary regions, with storage-level replication that typically lags under a second, and a managed failover that promotes a secondary. <Src id="aurora-global-db" />
 - **DynamoDB global tables.** Multi-region, multi-writer tables replicated asynchronously, with last-writer-wins conflict resolution. AWS has also added a multi-region strong-consistency mode for tables that need an RPO of zero. <Src id="aws-ddb-global" />
-- **Google Spanner and CockroachDB.** Consensus across regions (Paxos in Spanner, Raft in CockroachDB) for consistent multi-region writes, with placement settings that keep a user's data near them to reduce latency.
-- **Netflix chaos exercises.** Netflix runs regular region evacuations, moving all traffic out of an AWS region on purpose, so failover is a routine operation rather than a once-a-year emergency.
+- **Google Spanner and CockroachDB.** [Consensus](/modules/consensus-and-leader-election) across regions (Paxos in Spanner, Raft in CockroachDB) for consistent multi-region writes, with placement settings that keep a user's data near them to reduce latency. <Src id="spanner-replication" />
+- **Netflix chaos exercises.** Netflix runs regular region evacuations, moving all traffic out of an AWS region on purpose, so failover is a routine operation rather than a once-a-year emergency. <Src id="netflix-chaos" />
 
 ## Trade-offs
 

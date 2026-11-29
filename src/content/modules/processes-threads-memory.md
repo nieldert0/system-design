@@ -168,7 +168,7 @@ Modern runtimes blur the line. Go's goroutines and Java 21's virtual threads let
 
 ## Worked example
 
-You run a chat service on one machine with 8 cores and 16 GB of RAM. Each user holds a long-lived connection that is idle 99% of the time. How many users fit, under each model?
+You run a chat service on one machine with 8 cores and 16 GB of RAM — the full design is in [designing a chat system](/modules/chat-system). Each user holds a long-lived connection that is idle 99% of the time. How many users fit, under each model?
 
 1. **Budget the memory.** The OS, the page cache (recently read disk data the kernel keeps in RAM) and the app's own heap need about 4 GB, leaving 12 GB for per-connection cost.
 2. **Thread per connection.** Each thread reserves 8 MB of stack but touches, say, 1 MB once the request handlers and buffers are in use, plus about 10 KB of kernel bookkeeping. 12 GB / 1 MB is about **12,000 connections**. Long before that, 12,000 threads waking on messages push context switches into the hundreds of thousands per second, and the scheduler starts to show up in the CPU profile.
@@ -209,7 +209,7 @@ The lesson: count memory per connection and CPU per request separately, because 
 
 - Say whether a workload is CPU-bound or I/O-bound; it decides threads versus an event loop and how many cores you need.
 - When estimating capacity, count memory per connection, not just requests per second.
-- "Stateless app servers" means no user data lives in process memory, so any copy can serve any request and a crashed process loses nothing important. That is what lets you scale out with a load balancer.
+- "Stateless app servers" means no user data lives in process memory, so any copy can serve any request and a crashed process loses nothing important. That is what lets you scale out with a load balancer (see [load balancers](/modules/load-balancers)).
 - If asked about a slow server, check CPU, memory and swap first (`top`, `free -m`, and `vmstat 1`, which prints swap-in rate and the run queue once a second), then disk and network.
 
 ## Common follow-up questions
@@ -228,7 +228,7 @@ A kernel thread is scheduled by the OS and reserves a megabyte-scale stack. A go
 
 ### What happens when a Linux machine runs out of memory?
 
-First the kernel drops page cache, which is free to discard. Then it swaps anonymous pages to disk if swap exists, and latency degrades badly. If it still cannot find memory, the OOM killer picks a victim based on `oom_score`, mostly how much memory it uses, and sends SIGKILL. In a container, the cgroup's own limit triggers this independently of the host.
+First the kernel drops page cache, which is free to discard. Then it swaps anonymous pages to disk if swap exists, and latency degrades badly. If it still cannot find memory, the OOM killer picks a victim based on `oom_score`, mostly how much memory it uses, and sends SIGKILL. In a container, the cgroup's own limit triggers this independently of the host (see [Docker](/modules/docker)).
 
 ### Why is Redis single-threaded and still so fast?
 

@@ -120,7 +120,7 @@ A message that fails should be retried, but not forever. A message whose payload
 
 A bounded queue protects the system in two ways. First, if the queue outgrows memory, the broker spills to disk and everything slows down further, so an unbounded queue gets slower exactly when it is under the most load. Second, every job in the queue has to wait behind all the jobs ahead of it: at 10,000 queued jobs and 100 jobs/s of capacity, a new job waits 100 seconds before anyone looks at it. If that job is "send a login code", it is useless by then. <Src id="primer" />
 
-So you set a limit. When the queue is full, the producer rejects new work with HTTP 503 Service Unavailable (or 429 if it is one client's fault), ideally with a `Retry-After` header, and the client retries later with <Term id="exponential-backoff">exponential backoff</Term>: wait 1 s, then 2 s, then 4 s, each with random jitter so thousands of clients do not all retry in the same instant. <Src id="primer" />
+So you set a limit. When the queue is full, the producer rejects new work with HTTP 503 Service Unavailable (or 429 if it is one client's fault), ideally with a `Retry-After` header, and the client retries later with <Term id="exponential-backoff">exponential backoff</Term>: wait 1 s, then 2 s, then 4 s, each with random jitter so thousands of clients do not all retry in the same instant. See [Timeouts, retries and idempotency](/modules/handling-failure) for how to bound those retries so they do not amplify the outage. <Src id="primer" />
 
 <BackPressureFlow />
 
@@ -189,7 +189,7 @@ Most queues do not promise order across workers, because several workers process
 
 ### How do you write to the database and publish a message atomically?
 
-You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle.
+You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle. [Distributed transactions](/modules/distributed-transactions) places the outbox alongside sagas and two-phase commit as ways to keep several services consistent.
 
 ### Push or pull consumers?
 

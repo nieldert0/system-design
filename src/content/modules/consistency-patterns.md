@@ -109,13 +109,13 @@ The system makes a best effort and moves on. A <Term id="cache">cache</Term> suc
 
 ### Eventual consistency
 
-Writes are acknowledged by one node and copied to the others in the background (asynchronous <Term id="replication">replication</Term>). Reads are fast and local and the system stays up during failures, but a read can return an older value until the copy arrives. In a healthy system the window is milliseconds; under heavy load or a [network partition](/modules/cap-theorem), it can be seconds or minutes. <Term id="dns">DNS</Term> is the textbook example: change a record and resolvers around the world pick it up as their cached copies expire. Email, social feeds, and like counters are others. <Src id="primer" /> <Src id="wiki-ec" />
+Writes are acknowledged by one node and copied to the others in the background (asynchronous <Term id="replication">replication</Term>, the mechanism [replication](/modules/replication) covers in full). Reads are fast and local and the system stays up during failures, but a read can return an older value until the copy arrives. In a healthy system the window is milliseconds; under heavy load or a [network partition](/modules/cap-theorem), it can be seconds or minutes. <Term id="dns">DNS</Term> is the textbook example: change a record and resolvers around the world pick it up as their cached copies expire. Email, social feeds, and like counters are others. <Src id="primer" /> <Src id="wiki-ec" />
 
 "Eventually" makes no promise about the order or the duration, which is why the session guarantees below exist.
 
 ### Strong consistency
 
-The system behaves as if there were only one copy. In its strictest form, <Term id="linearizability">linearizability</Term>, once any client has seen a value, no later read by anyone returns an older one. It is built one of two ways: the write is not acknowledged until enough replicas have stored it (synchronous replication, or a majority <Term id="quorum">quorum</Term>), or every read is routed to the one node guaranteed to have the latest value (the leader). Either way, writes or reads pay extra network round trips, and when the required replicas cannot be reached the operation fails rather than return stale data. Relational databases used for bank ledgers, inventory, and unique constraints work this way. <Src id="primer" />
+The system behaves as if there were only one copy. In its strictest form, <Term id="linearizability">linearizability</Term>, once any client has seen a value, no later read by anyone returns an older one. It is built one of two ways: the write is not acknowledged until enough replicas have stored it (synchronous replication, or a majority <Term id="quorum">quorum</Term>), or every read is routed to the one node guaranteed to have the latest value (the leader), the role [consensus and leader election](/modules/consensus-and-leader-election) hands out. Either way, writes or reads pay extra network round trips, and when the required replicas cannot be reached the operation fails rather than return stale data. Relational databases used for bank ledgers, inventory, and unique constraints work this way. <Src id="primer" />
 
 <ConsistencyFlow />
 
@@ -196,7 +196,7 @@ They detect and resolve them. Last-write-wins keeps the version with the later t
 
 ### How stale can an eventually consistent read actually be?
 
-Measure it. Replicas expose their lag (in PostgreSQL, compare log positions; in MySQL, `Seconds_Behind_Source`), and you can alert on the p99. Healthy single-region replicas usually lag milliseconds; cross-region replicas lag at least the one-way network delay, around 30 to 100 ms; a replica under heavy load or recovering from an outage can be minutes behind.
+Measure it. Replicas expose their lag (in PostgreSQL, compare log positions; in MySQL, `Seconds_Behind_Source`), and you can alert on the p99. Healthy single-region replicas usually lag milliseconds; cross-region replicas lag at least the one-way network delay, around 30 to 100 ms, one reason [multi-region designs](/modules/multi-region-and-disaster-recovery) keep writes close to home; a replica under heavy load or recovering from an outage can be minutes behind.
 
 ### Does a cache in front of the database change the consistency model?
 

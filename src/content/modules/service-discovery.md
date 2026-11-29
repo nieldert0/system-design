@@ -143,7 +143,7 @@ The registry can also answer <Term id="dns">DNS</Term> queries, so `orders.servi
 
 ### Consistency of the registry
 
-Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper, etcd and Consul's servers are <Term id="cp">CP</Term>: they use a consensus protocol and refuse writes when they lose a <Term id="quorum">quorum</Term>, so the list is never contradictory. Eureka is <Term id="ap">AP</Term>: every server accepts registrations and they sync with each other, so the list may be briefly stale but is always available. For discovery, a slightly stale list is usually less harmful than no list, which is why clients always cache the last good answer.
+Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper, etcd and Consul's servers are <Term id="cp">CP</Term>: they use a [consensus protocol](/modules/consensus-and-leader-election) and refuse writes when they lose a <Term id="quorum">quorum</Term>, so the list is never contradictory. Eureka is <Term id="ap">AP</Term>: every server accepts registrations and they sync with each other, so the list may be briefly stale but is always available. For discovery, a slightly stale list is usually less harmful than no list, which is why clients always cache the last good answer.
 
 ## Worked example
 
@@ -153,7 +153,7 @@ The orders service runs **40 instances** behind client-side discovery and receiv
 
 **Step 2, shrink the window.** Halve the heartbeat interval to 5 seconds and the window becomes about 16 seconds and **800 failures**. Going further means more heartbeat traffic (40 instances every second is fine, 40,000 is not) and a higher risk of removing healthy instances during a short network hiccup or a garbage-collection pause. Detection speed and false alarms pull in opposite directions.
 
-**Step 3, retry on another instance.** The better fix is in the client. A connection refused, or a timeout after 200 ms, retries once on a different instance. The 1,550 requests now succeed on the second try, at the cost of up to 200 ms extra for those few. Retries must only be used for requests that are safe to repeat, or carry an <Term id="idempotency-key">idempotency key</Term>. Many clients also eject an instance locally after a few consecutive errors (*outlier detection*), which is faster than waiting for the registry.
+**Step 3, retry on another instance.** The better fix is in the client. A connection refused, or a timeout after 200 ms, retries once on a different instance. The 1,550 requests now succeed on the second try, at the cost of up to 200 ms extra for those few. Retries must only be used for requests that are safe to repeat, or carry an <Term id="idempotency-key">idempotency key</Term> (see [Timeouts, retries and idempotency](/modules/handling-failure)). Many clients also eject an instance locally after a few consecutive errors (*outlier detection*), which is faster than waiting for the registry.
 
 **Step 4, a deploy.** A rolling deploy replaces all 40 instances, five at a time. If each instance simply exits, every batch repeats Step 1: eight batches × 5 instances × 50 req/s × 31 s ≈ **62,000 failed requests**. With graceful shutdown (deregister, wait a few seconds for callers to update, finish in-flight work, exit), callers stop sending before the instance stops listening, and failures drop to almost **zero**.
 

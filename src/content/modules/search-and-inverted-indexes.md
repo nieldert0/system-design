@@ -154,7 +154,7 @@ Here dl is the document's length in terms and avgdl the average. **k1** (default
 
 ### Segments and merging
 
-Rewriting a giant sorted index for each new document would be hopeless, so Lucene-based engines write the index as many immutable **<Term id="index-segment">segments</Term>**, each a small complete inverted index. New documents are buffered in memory and flushed as a new segment; a search runs over every segment and merges the results. This is the same idea as an <Term id="lsm-tree">LSM tree</Term>. <Src id="es-docs" />
+Rewriting a giant sorted index for each new document would be hopeless, so Lucene-based engines write the index as many immutable **<Term id="index-segment">segments</Term>**, each a small complete inverted index. New documents are buffered in memory and flushed as a new segment; a search runs over every segment and merges the results. This is the same idea as an <Term id="lsm-tree">LSM tree</Term>; [storage engines](/modules/storage-engines) explains the merge path both share. <Src id="es-docs" />
 
 Immutability has consequences. A delete only marks the document in a per-segment bitmap; an update is a delete plus a new insert. A background **merge** process combines small segments into bigger ones and drops deleted documents for real, which keeps the segment count (and per-query overhead) low at the cost of disk I/O. Force-merging a read-only index down to one segment makes it fastest to search.
 
@@ -238,7 +238,7 @@ Write to the database first, then publish a change event through a [message queu
 
 ### How does autocomplete work?
 
-Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST (a finite-state transducer, the compact automaton the engine also uses for its term dictionary) of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke.
+Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST (a finite-state transducer, the compact automaton the engine also uses for its term dictionary) of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke. The full design is in [typeahead](/modules/typeahead).
 
 ### How do you search tens of billions of documents?
 

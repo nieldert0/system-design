@@ -127,9 +127,9 @@ A request names a method (verb) and a resource (path). The methods you will use 
 
 *Idempotent means calling it many times has the same effect as calling it once. Safe means it does not change server state.
 
-Idempotency is what makes retries safe. If a PUT times out, sending it again is harmless, because the second one sets the same value. A POST that creates an order may create two. APIs fix this with an <Term id="idempotency-key">idempotency key</Term>, covered in the follow-up questions.
+Idempotency is what makes retries safe. If a PUT times out, sending it again is harmless, because the second one sets the same value. A POST that creates an order may create two, the classic double-charge that [designing a payment system](/modules/payment-system) guards against with idempotency keys. APIs fix this with an <Term id="idempotency-key">idempotency key</Term>, covered in the follow-up questions.
 
-Status codes come in families: 2xx success (200 OK, 201 Created), 3xx redirect (301, 304 Not Modified), 4xx the client's fault (400, 401 unauthenticated, 403 forbidden, 404, 429 too many requests), 5xx the server's fault (500, 502 bad gateway, 503 unavailable, 504 gateway timeout). Clients should retry 503 and 504 with <Term id="exponential-backoff">backoff</Term>, and never blindly retry 4xx.
+Status codes come in families: 2xx success (200 OK, 201 Created), 3xx redirect (301, 304 Not Modified), 4xx the client's fault (400, 401 unauthenticated, 403 forbidden, 404, 429 too many requests, which [rate limiting](/modules/rate-limiting) decides), 5xx the server's fault (500, 502 bad gateway, 503 unavailable, 504 gateway timeout). Clients should retry 503 and 504 with <Term id="exponential-backoff">backoff</Term>, and never blindly retry 4xx; the retry rules are in [handling failure](/modules/handling-failure).
 
 Headers carry everything else. `Cache-Control: max-age=60` tells browsers and CDNs how long a response stays fresh, `Authorization` carries credentials, `Content-Type` says the body's format, and `Connection: keep-alive` (the default since HTTP/1.1) keeps the TCP connection open for the next request.
 
@@ -143,7 +143,7 @@ TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed 
 
 ### Where TLS ends
 
-TLS protects one hop between two endpoints. In most systems the first endpoint is not your app server but a load balancer, CDN or [reverse proxy](/modules/reverse-proxies-api-gateways) that **terminates TLS**: it decrypts, routes on the HTTP contents, and either forwards plain HTTP inside the private network or opens a new TLS connection to the backend. Inside service meshes, services often use <Term id="mtls">mTLS</Term> (mutual TLS), where both sides present certificates, so each service can prove its identity to the other.
+TLS protects one hop between two endpoints. In most systems the first endpoint is not your app server but a load balancer, CDN or [reverse proxy](/modules/reverse-proxies-api-gateways) that **terminates TLS** (see [load balancers](/modules/load-balancers)): it decrypts, routes on the HTTP contents, and either forwards plain HTTP inside the private network or opens a new TLS connection to the backend. Inside service meshes, services often use <Term id="mtls">mTLS</Term> (mutual TLS), where both sides present certificates, so each service can prove its identity to the other.
 
 ### Versions
 

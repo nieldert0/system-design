@@ -109,7 +109,7 @@ Here is the problem. Your database comfortably serves about 2,000 reads a second
 
 The answers to the first two are the **cache update strategy**: cache-aside, read-through, write-through, write-behind, or refresh-ahead. The answer to the third is the **eviction policy**: LRU, LFU, FIFO, or expiry by <Term id="ttl">TTL</Term>. Which update strategy fits depends on how often data is read compared with written and how much staleness you can tolerate. The eviction policy decides what share of reads the cache can actually answer, its <Term id="hit-ratio">hit ratio</Term>. <Src id="primer" /> <Src id="wiki-evict" />
 
-If you have not yet decided *where* the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This module assumes an application-level cache such as Redis or Memcached.
+If you have not yet decided *where* the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This module assumes an application-level cache such as [Redis](/modules/key-value-store) or Memcached.
 
 ## How it works
 
@@ -174,7 +174,7 @@ Three fixes, which you can combine:
 - **Redis.** Eviction is set by `maxmemory` (the memory cap) and `maxmemory-policy`. The default policy is `noeviction`, which rejects writes when memory is full, so a cache deployment must change it. Common choices are `allkeys-lru` (any key can be evicted), `volatile-lru` (only keys with a TTL), `allkeys-lfu`, and `volatile-ttl` (evict keys closest to expiry). Redis's LRU is approximate: it samples `maxmemory-samples` keys (default 5) and evicts the oldest of the sample, which saves memory and is close to true LRU. <Src id="redis-eviction" />
 - **Memcached.** Uses LRU per slab class (memory is split into pools by item size), with a segmented LRU that keeps hot, warm, and cold lists so a burst of one-off reads cannot push out steadily used items. There is no persistence, so every restart is a cold cache. <Src id="memcached-protocol" />
 - **Facebook's memcache fleet.** Their 2013 paper describes *leases*: on a miss, memcache hands one client a token to refill the key and tells the others to wait briefly. That single mechanism fixes both thundering herds and stale sets from racing writers, and it is the production version of request coalescing.
-- **Caffeine (Java in-process cache).** Uses W-TinyLFU, which combines a small LRU window with a <Term id="count-min-sketch">frequency sketch</Term> (a compact estimate of how often each key is requested). Its benchmarks show higher hit ratios than plain LRU on most real traces, which is why it replaced Guava's cache in many services.
+- **Caffeine (Java in-process cache).** Uses W-TinyLFU, which combines a small LRU window with a <Term id="count-min-sketch">frequency sketch</Term> (a compact estimate of how often each key is requested), one of the [probabilistic data structures](/modules/probabilistic-data-structures). Its benchmarks show higher hit ratios than plain LRU on most real traces, which is why it replaced Guava's cache in many services.
 
 ## Trade-offs
 
@@ -210,7 +210,7 @@ You usually do not make it perfectly consistent; you bound the staleness. Write 
 
 ### What if the cache goes down completely?
 
-The database takes the full read load, which may be several times what it can handle. Protect it with a circuit breaker or a <Term id="rate-limiting">rate limit</Term> in front of the database, serve stale data from a local in-process cache where acceptable, and run the cache as a replicated cluster so one node failure is not a full outage.
+The database takes the full read load, which may be several times what it can handle. Protect it with a [circuit breaker](/modules/handling-failure) or a <Term id="rate-limiting">rate limit</Term> in front of the database, serve stale data from a local in-process cache where acceptable, and run the cache as a replicated cluster so one node failure is not a full outage.
 
 ### LRU or LFU?
 

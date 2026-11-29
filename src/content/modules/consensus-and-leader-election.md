@@ -139,7 +139,7 @@ The randomness matters. If every follower timed out at the same moment, they wou
 
 <RaftElectionFlow />
 
-**Log replication.** Clients send writes to the leader. The leader appends each write to its log with the current term number and sends it to the followers in an AppendEntries message (heartbeats are just empty AppendEntries). When a majority, the leader included, has written the entry to disk, it is **committed**: the leader applies it to its state, replies to the client, and tells the followers in the next message so they apply it too.
+**Log replication.** Clients send writes to the leader. The leader appends each write to its log with the current term number and sends it to the followers in an AppendEntries message (heartbeats are just empty AppendEntries). When a majority, the leader included, has written the entry to disk, it is **committed**: the leader applies it to its state, replies to the client, and tells the followers in the next message so they apply it too. That is [replication](/modules/replication) with an agreed order.
 
 **Safety.** Two rules keep the log correct across leader changes. First, a node only votes for a candidate whose log is at least as complete as its own, so a node missing committed entries cannot win, since any commit majority and any election majority overlap. Second, each AppendEntries carries the index and term of the entry just before the new ones; a follower whose log does not match rejects it, and the leader walks back until they agree and overwrites the follower's conflicting tail. Uncommitted entries from an old leader can be thrown away this way; committed ones never are. <Src id="raft-paper" />
 
@@ -189,7 +189,7 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 | Behaviour in a partition | Minority side stops accepting writes | Can keep writing, risks split-brain |
 | Cost | 3 or 5 nodes minimum | 2 nodes can work |
 
-- **Latency against safety.** Every committed write waits for a majority to fsync (flush the entry to disk, so it survives a power cut). Inside one data centre that is a millisecond or two; across regions 50 to 100 ms apart, every write pays a cross-region round trip.
+- **Latency against safety.** Every committed write waits for a majority to fsync (flush the entry to disk, so it survives a power cut). Inside one data centre that is a millisecond or two; across regions 50 to 100 ms apart, every write pays a cross-region round trip, which shapes how [multi-region deployments](/modules/multi-region-and-disaster-recovery) place their coordinators.
 - **Election speed against false elections.** Shorter election timeouts recover faster, but a network blip or a long pause triggers needless elections, each a short write outage. Set the timeout well above the round-trip time; etcd's tuning guide suggests a heartbeat close to the RTT between members and an election timeout of about 10 times the heartbeat.
 - **Throughput ceiling.** All writes for one group go through one leader. To scale, split the data into many groups (as CockroachDB does), rather than adding nodes to one group.
 

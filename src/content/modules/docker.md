@@ -31,6 +31,22 @@ sources:
     url: https://firecracker-microvm.github.io/
     license: cited
     use: reworded
+
+  - id: docker-engine
+    title: "Docker Docs, Docker Engine"
+    url: https://docs.docker.com/engine/
+    license: cited
+    use: reworded
+  - id: docker-buildkit
+    title: "Docker Docs, BuildKit"
+    url: https://docs.docker.com/build/buildkit/
+    license: cited
+    use: reworded
+  - id: aws-ecr-mutability
+    title: "Amazon ECR User Guide, Image tag mutability"
+    url: https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is a container?
     options:
@@ -166,9 +182,9 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 
 ## In the real world
 
-- **Docker Engine, containerd and runc.** `docker` is a client; the Docker daemon hands containers to **containerd**, which manages images and lifecycles, and containerd calls **runc** to set up namespaces and cgroups and start the process. Kubernetes talks to containerd or CRI-O directly through its Container Runtime Interface, and dropped its built-in Docker support (dockershim) in version 1.24. Images are portable across all of them because they follow the OCI (Open Container Initiative) image format.
-- **BuildKit.** Docker's default builder since Docker 23. It runs independent stages in parallel, supports cache mounts (`RUN --mount=type=cache,target=/root/.npm`) so package downloads survive across builds, and can export the layer cache to a registry so CI machines share it.
-- **Amazon ECR.** A managed registry with **tag immutability** (refuse to overwrite an existing tag), **lifecycle policies** (for example keep the last 30 images and expire untagged ones after 14 days, since registries otherwise grow forever), and image scanning for known vulnerabilities.
+- **Docker Engine, containerd and runc.** `docker` is a client; the Docker daemon hands containers to **containerd**, which manages images and lifecycles, and containerd calls **runc** to set up namespaces and cgroups and start the process. Kubernetes talks to containerd or CRI-O directly through its Container Runtime Interface, and dropped its built-in Docker support (dockershim) in version 1.24. Images are portable across all of them because they follow the OCI (Open Container Initiative) image format. <Src id="docker-engine" />
+- **BuildKit.** Docker's default builder since Docker 23. It runs independent stages in parallel, supports cache mounts (`RUN --mount=type=cache,target=/root/.npm`) so package downloads survive across builds, and can export the layer cache to a registry so CI machines share it. <Src id="docker-buildkit" />
+- **Amazon ECR.** A managed registry with **tag immutability** (refuse to overwrite an existing tag), **lifecycle policies** (for example keep the last 30 images and expire untagged ones after 14 days, since registries otherwise grow forever), and image scanning for known vulnerabilities. <Src id="aws-ecr-mutability" />
 - **gVisor and Firecracker.** For untrusted code, a shared kernel is too much exposure. Google's **gVisor** puts a user-space kernel between the container and the host, and AWS's **Firecracker** runs each workload in a tiny virtual machine that boots in about 125 ms. AWS Lambda and Fargate use Firecracker, so customers get container-like speed with VM-like isolation. <Src id="firecracker" />
 
 ## Trade-offs
@@ -197,7 +213,7 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 - Copying the whole source before installing dependencies, which throws away the layer cache on every commit.
 - Writing data that matters to the container's filesystem and losing it on the next deploy.
 - Running containers without memory limits, so one leaking process starves everything on the host.
-- Baking secrets into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
+- Baking [secrets](/modules/security-basics) into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
 
 ## Common follow-up questions
 

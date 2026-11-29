@@ -215,7 +215,7 @@ The send path:
 2. The gateway authenticates the connection, looks up the user's session in the registry, and forwards the message to the chat service for that conversation.
 3. The chat service assigns the next `seq` for the conversation, writes the message row, and acknowledges the sender with the `message_id` and `seq`.
 4. It fans the message out to the other members' gateways, found through the session registry.
-5. Each gateway pushes a `msg` frame to any connected member; for offline members, it triggers a push notification.
+5. Each gateway pushes a `msg` frame to any connected member; for offline members, it triggers a [push notification](/modules/notification-system).
 6. As recipients' devices acknowledge and the users open the conversation, clients send `delivered` and `read` watermarks, which the chat service stores.
 
 The reconnect path, which matters as much as the send path:
@@ -244,7 +244,7 @@ The reconnect path, which matters as much as the send path:
 
 ### 1. Ordering, idempotency, and gap detection
 
-*Why a sequence, not a timestamp.* Client clocks disagree, and even server clocks can step backwards. Ordering by `created_at` would let two members see different orders. Instead, the conversation's owner assigns `seq = previous + 1` inside a single write. Because the owner is the only writer for that conversation, two sends arriving at the same instant are serialised one after another — neither can read the same previous value — so every member sees the same total order.
+*Why a sequence, not a timestamp.* Client clocks disagree, and even server clocks can step backwards. Ordering by `created_at` would let two members see different orders. Instead, the conversation's owner assigns `seq = previous + 1` inside a single write. Because the owner is the only writer for that conversation, two sends arriving at the same instant are serialised one after another — neither can read the same previous value — so every member sees the same total order. This is [unique ID generation](/modules/unique-id-generation) scoped to one conversation.
 
 *Idempotency.* A client that sends `send` and loses the connection may retry. The server deduplicates on `(conversation_id, client_msg_id)`, so a retry returns the original `message_id` and `seq` instead of creating a duplicate. This is an [idempotency key](/modules/handling-failure) at the message level.
 

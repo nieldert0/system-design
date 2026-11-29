@@ -139,7 +139,7 @@ The gateway runs a chain of steps (often called filters, plugins, or policies) o
 4. **Transform.** Rewrite paths, add or strip headers, translate REST to gRPC, or combine several backend calls into one response for a mobile client (sometimes called a backend-for-frontend).
 5. **Observe.** Log every call, emit metrics per route and client, and start a trace so the request can be followed through services with <Term id="distributed-tracing">distributed tracing</Term>.
 
-The gateway also protects backends from each other's failures with timeouts, retries, and a <Term id="circuit-breaker">circuit breaker</Term> that stops calling a service that keeps failing.
+The gateway also protects backends from each other's failures with timeouts, retries, and a <Term id="circuit-breaker">circuit breaker</Term> that stops calling a service that keeps failing, the mechanics [handling failure](/modules/handling-failure) covers.
 
 ## Worked example
 
@@ -165,13 +165,13 @@ A shopping app gets **5,000 requests/s** at peak through a gateway to four servi
 ## Trade-offs
 
 - **Another hop and another system.** Every request passes through it, adding a little latency and one more component to run, configure, and monitor. <Src id="primer" />
-- **Single point of failure.** One proxy taking all traffic is exactly the failure it was meant to remove, so you run several behind a load balancer or <Term id="anycast">anycast</Term>, which adds complexity. <Src id="primer" />
+- **Single point of failure.** One proxy taking all traffic is exactly the failure it was meant to remove, so you run several behind a load balancer or <Term id="anycast">anycast</Term>, which adds complexity, the redundancy [availability patterns](/modules/availability-patterns) describe. <Src id="primer" />
 - **Centralised control against coupling.** Putting auth and limits in one place makes them consistent, but a gateway that also holds business logic or heavy transforms becomes a bottleneck every team must deploy through.
 - **Buy against build.** A managed gateway saves operations work but sets limits (timeouts, payload sizes, price per million requests) that a self-hosted Envoy or Kong does not.
 
 ## Interview tips
 
-- Draw the edge as <Term id="dns">DNS</Term> → <Term id="cdn">CDN</Term> → load balancer → gateway → services, and say what each layer does.
+- Draw the edge as <Term id="dns">DNS</Term> → <Term id="cdn">CDN</Term> → load balancer → gateway → services, and say what each layer does, with [content delivery networks](/modules/cdn) handling the caching layer.
 - Put cross-cutting concerns at the gateway: TLS, authentication, rate limiting, logging. Keep business logic in services.
 - Distinguish the roles: a load balancer spreads load over identical servers; a reverse proxy or gateway is a front door that may route to different ones.
 - When you add a gateway, say how it is made redundant and what it does when a backend is slow (timeouts and circuit breakers).

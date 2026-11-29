@@ -107,7 +107,7 @@ A service is **<Term id="scalability">scalable</Term>** if adding resources (ser
 
 A performance problem has a cause you can find by following one request: a slow query, a missing <Term id="index">index</Term>, a loop that makes a network call per item (often called an <Term id="n-plus-one">N+1 query</Term>), a large uncompressed page, or work that could have been done once and cached. More servers do not help, because each new server runs the same slow request.
 
-You fix it by measuring where one request spends its time. Profiling tools and <Term id="distributed-tracing">distributed tracing</Term> show the breakdown: 5 ms in the app, 200 ms waiting on the database, 40 ms rendering. Then you remove the biggest cost. This is usually the cheapest kind of fix, since it costs engineering time but no extra hardware.
+You fix it by measuring where one request spends its time. Profiling tools and <Term id="distributed-tracing">distributed tracing</Term> show the breakdown, which [observability](/modules/observability) covers: 5 ms in the app, 200 ms waiting on the database, 40 ms rendering. Then you remove the biggest cost. This is usually the cheapest kind of fix, since it costs engineering time but no extra hardware.
 
 ### Scalability lives in what requests share
 
@@ -124,7 +124,7 @@ A scalability problem appears only under load. Each request is fine alone, but t
 
 If every request still has to pass through one shared resource, adding machines elsewhere stops helping. <Term id="amdahls-law">Amdahl's law</Term> puts a number on it: if a fraction of the work cannot be spread out, the total speed-up is capped by that fraction, however many machines you add. With 5% serial work, the best possible speed-up is 20×. <Src id="wiki-amdahl" /> In real systems coordination costs (locks, cross-node chatter, keeping copies consistent) can make throughput actually fall past some point.
 
-So scaling well is mostly about removing shared bottlenecks: <Term id="replication">read replicas</Term> or a <Term id="cache">cache</Term> for read-heavy databases, <Term id="sharding">sharding</Term> when writes or data outgrow one database, <Term id="message-queue">queues</Term> to smooth bursts, and partitioned work so no single lock or consumer sees every request.
+So scaling well is mostly about removing shared bottlenecks: <Term id="replication">read replicas</Term> or a <Term id="cache">cache</Term> for read-heavy databases, <Term id="sharding">sharding</Term> when writes or data outgrow one database, <Term id="message-queue">queues</Term> to smooth bursts, and partitioned work so no single lock or consumer sees every request. [Federation, sharding and denormalization](/modules/federation-sharding-denormalization) covers when to split the database.
 
 ## Worked example
 
@@ -138,7 +138,7 @@ An online shop needs checkout to handle **2,000 requests per second** at peak (a
 
 **Step 4, find the shared bottleneck.** The database now receives 2 queries × 2,000 = **4,000 queries per second**. It was sized for about 3,000, and at peak its CPU sits at 95% and query latency rises from 20 ms to 150 ms. Checkout latency rises with it. Adding app servers now would make this worse, since it only sends more concurrent queries to the database. This is the scalability problem: the shared tier is full.
 
-**Step 5, scale the right tier.** The stock and product reads are 80% of queries and tolerate being a second or two stale, so they move to two read replicas and a cache. The primary now takes about 800 writes and fresh reads per second, well inside its capacity, and checkout returns to about 60 ms at peak. If the business grows 10×, the next bottleneck will be writes on the primary, and the answer then is sharding orders by customer or region, which you would mention but not build today.
+**Step 5, scale the right tier.** The stock and product reads are 80% of queries and tolerate being a second or two stale, so they move to two read replicas and a cache, [where to cache](/modules/where-to-cache) deciding which tier holds what. The primary now takes about 800 writes and fresh reads per second, well inside its capacity, and checkout returns to about 60 ms at peak. If the business grows 10×, the next bottleneck will be writes on the primary, and the answer then is sharding orders by customer or region, which you would mention but not build today.
 
 The order of work was: measure, fix the single-request cost, then scale the tier that is actually shared. That order is the whole module.
 

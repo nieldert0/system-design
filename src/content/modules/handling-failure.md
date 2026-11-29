@@ -123,7 +123,7 @@ Timeouts should also shrink as a request goes deeper. If the user's request has 
 
 ### Retries with backoff and jitter
 
-Retry only failures that might go away: connection errors, timeouts, 503 Service Unavailable, 429 Too Many Requests (after its `Retry-After` delay). Do not retry errors that will repeat, such as 400 Bad Request, 401 Unauthorized, or 404 Not Found.
+Retry only failures that might go away: connection errors, timeouts, 503 Service Unavailable, 429 Too Many Requests (after its `Retry-After` delay, which [rate limiting](/modules/rate-limiting) sets). Do not retry errors that will repeat, such as 400 Bad Request, 401 Unauthorized, or 404 Not Found.
 
 Wait between attempts, and wait longer each time. This is <Term id="exponential-backoff">exponential backoff</Term>: base × 2^attempt, capped. With a 100 ms base the delays are 100, 200, 400, 800 ms. Backoff alone has a flaw. If 1,000 clients all failed at the same instant (because the server restarted), they all retry at exactly 100 ms, then all at 200 ms, in synchronised waves that knock the server over again. The fix is <Term id="jitter">jitter</Term>: pick the delay at random. "Full jitter" picks uniformly between 0 and the backoff value, so the 1,000 retries spread evenly across the window. In AWS's simulations, full jitter cut the total work done by the clients roughly in half compared with backoff alone. <Src id="aws-jitter" />
 
@@ -137,13 +137,13 @@ Retries multiply across layers. If the web tier retries 3 times, and the service
 
 Some operations are idempotent by nature: `GET`, `PUT /users/42 {name: "Ana"}`, `DELETE /items/7`. Sending them twice leaves the system in the same state. Others are not: `POST /charges` creates a new charge each time.
 
-To make a POST safe to retry, the client generates a unique key (usually a <Term id="uuid">UUID</Term>) once per logical operation and sends it in a header, such as Stripe's `Idempotency-Key`. The server keeps a table of keys:
+To make a POST safe to retry, the client generates a unique key (usually a <Term id="uuid">UUID</Term>, made the way [unique ID generation](/modules/unique-id-generation) describes) once per logical operation and sends it in a header, such as Stripe's `Idempotency-Key`. The server keeps a table of keys:
 
 1. On a new key, insert a row with status "in progress" (with a unique constraint on the key), run the operation, and store the response with the key.
 2. On a key that is already complete, return the stored response without doing anything.
 3. On a key that is still in progress (the first attempt has not finished), return 409 Conflict so the client tries again later.
 
-The key and the side effect must be committed together, ideally in one database transaction, or a crash between them breaks the guarantee. Keys are kept for a limited time; Stripe keeps them for 24 hours. <Src id="stripe-idem" />
+The key and the side effect must be committed together, ideally in one database transaction, or a crash between them breaks the guarantee, the same atomic-commit problem [distributed transactions](/modules/distributed-transactions) tackle across services. Keys are kept for a limited time; Stripe keeps them for 24 hours. <Src id="stripe-idem" />
 
 <RetryIdempotencyFlow />
 

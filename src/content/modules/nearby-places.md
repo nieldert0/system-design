@@ -346,7 +346,7 @@ Snapshot the covering per request but reuse the cell cache, so a drag of 200 m m
 
 ### How does the system survive losing a region?
 
-Each region runs its own cell index and document replicas for its own geography, so a lost region loses only local search. Rebuild a region's index from the replicated place tables (which are small at 200 GB) in hours rather than restoring index snapshots. Reads in the lost region fall back to the nearest region's covering at higher latency.
+Each region runs its own cell index and document replicas for its own geography, so a lost region loses only local search. Rebuild a region's index from the replicated place tables (which are small at 200 GB) in hours rather than restoring index snapshots. Reads in the lost region fall back to the nearest region's covering at higher latency, the [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) problem with a small, rebuildable dataset.
 
 ## Go deeper
 

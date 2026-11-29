@@ -203,7 +203,7 @@ A hard link is a second directory entry pointing at the same inode, so both name
 
 ### How does a process bind port 80 without running as root?
 
-Ports below 1,024 traditionally need root. Options: start as root, bind the socket, then drop to an unprivileged user (what NGINX does); grant only the `CAP_NET_BIND_SERVICE` capability; or listen on a high port like 8080 behind a load balancer or [reverse proxy](/modules/reverse-proxies-api-gateways) that owns port 80. In containers and Kubernetes the last option is the norm.
+Ports below 1,024 traditionally need root. Options: start as root, bind the socket, then drop to an unprivileged user (what NGINX does); grant only the `CAP_NET_BIND_SERVICE` capability; or listen on a high port like 8080 behind a load balancer or [reverse proxy](/modules/reverse-proxies-api-gateways) that owns port 80. In containers and Kubernetes the last option is the norm (see [Kubernetes](/modules/kubernetes)).
 
 ### Why does `df` disagree with `du`?
 

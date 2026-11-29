@@ -5,6 +5,7 @@ section: availability
 readFirst:
   - consistency-patterns
   - load-balancers
+  - replication
 sources:
   - id: primer
     title: The System Design Primer, Availability patterns
@@ -24,6 +25,22 @@ sources:
   - id: aws-rds-multiaz
     title: "Amazon RDS Multi-AZ deployments"
     url: https://aws.amazon.com/rds/features/multi-az/
+    license: cited
+    use: reworded
+
+  - id: patroni-docs
+    title: "Patroni documentation"
+    url: https://patroni.readthedocs.io/en/latest/
+    license: cited
+    use: reworded
+  - id: redis-sentinel-docs
+    title: "Redis Documentation, High availability with Redis Sentinel"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/
+    license: cited
+    use: reworded
+  - id: k8s-probes
+    title: "Kubernetes Documentation, Configure Liveness, Readiness and Startup Probes"
+    url: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
     license: cited
     use: reworded
 quiz:
@@ -150,7 +167,7 @@ This is the normal pattern for <Term id="stateless">stateless</Term> app servers
 
 Missed heartbeats cannot tell "the other server died" from "the link between us died". In the second case, a naive standby promotes itself while the old primary is still running and accepting writes, and you have two primaries writing different data. This is <Term id="split-brain">split-brain</Term>, and it can corrupt data far worse than a short outage. <Src id="wiki-split" />
 
-Two defences are standard. A third voter (a witness, or a coordination service such as etcd or ZooKeeper) means a node can only become primary with a majority of votes, so at most one side of a broken link can win. <Term id="fencing">Fencing</Term> makes sure the old primary cannot keep writing: cut its power, revoke its access to the storage, or reject its writes because they carry an older term number.
+Two defences are standard. A third voter (a witness, or a coordination service such as etcd or ZooKeeper) means a node can only become primary with a majority of votes, so at most one side of a broken link can win, the majority rule [consensus and leader election](/modules/consensus-and-leader-election) formalises. <Term id="fencing">Fencing</Term> makes sure the old primary cannot keep writing: cut its power, revoke its access to the storage, or reject its writes because they carry an older term number.
 
 ### Availability in numbers
 
@@ -180,9 +197,9 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 ## In the real world
 
 - **AWS RDS Multi-AZ.** Keeps a synchronous standby in a second availability zone. On failure, AWS repoints the instance's DNS name to the standby, typically in 60 to 120 seconds, so clients must reconnect and must not cache the DNS answer beyond its short <Term id="ttl">TTL</Term>. Multi-AZ DB clusters with two readable standbys cut that to under 35 seconds. <Src id="aws-rds-multiaz" />
-- **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing.
-- **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision.
-- **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. See [Kubernetes](/modules/kubernetes).
+- **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing. <Src id="patroni-docs" />
+- **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision. <Src id="redis-sentinel-docs" />
+- **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. <Src id="k8s-probes" /> See [Kubernetes](/modules/kubernetes).
 
 ## Trade-offs
 
@@ -221,7 +238,7 @@ Find what the current downtime is spent on and remove it. Usually that means aut
 
 ### How do clients find the new primary after a fail-over?
 
-One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the fail-over only helps clients that reconnect.
+One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the fail-over only helps clients that reconnect; see [handling failure](/modules/handling-failure) for timeout and retry design.
 
 ### What is the difference between availability and durability?
 
@@ -229,7 +246,7 @@ Availability is whether the service answers right now; durability is whether dat
 
 ### When would you go multi-region?
 
-When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes.
+When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes. The mechanics of that step are covered in [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
 ### How do you know your fail-over works?
 
