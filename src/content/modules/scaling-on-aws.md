@@ -278,7 +278,7 @@ For spiky or low-volume workloads and glue code: image processing triggered by S
 
 ### How would you go multi-region?
 
-Start with a second region for disaster recovery: replicate the database asynchronously (Aurora Global Database or cross-region replicas), copy S3 data, and fail over DNS with Route 53 health checks. Serving writes in both regions needs conflict handling or partitioning users by region, which is much harder; most apps run one write region and serve reads and static content everywhere.
+Start with a second region for [disaster recovery](/modules/multi-region-and-disaster-recovery): replicate the database asynchronously (Aurora Global Database or cross-region replicas), copy S3 data, and fail over DNS with Route 53 health checks. Serving writes in both regions needs conflict handling or partitioning users by region, which is much harder; most apps run one write region and serve reads and static content everywhere.
 
 ### How do you deploy without downtime?
 

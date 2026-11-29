@@ -239,7 +239,7 @@ The send path:
 5. A per-channel **worker** renders the template, calls the provider (APNs for iOS, FCM for Android, SES for email, Twilio for SMS), and records the result.
 6. The provider's delivery receipt arrives later at a callback endpoint and updates `deliveries.status`.
 
-The broadcast path differs only at the front: a campaign enqueues a batch job that pages through the segment in chunks and produces one notification job per user, so the write rate and queue depth stay bounded.
+The broadcast path differs only at the front: a campaign enqueues a [batch job](/modules/batch-and-stream-processing) that pages through the segment in chunks and produces one notification job per user, so the write rate and queue depth stay bounded.
 
 ## How it works
 
@@ -267,7 +267,7 @@ Provider calls fail in three flavours: a transient error (a 503, a timeout), a p
 
 *Rate limit.* Honour the provider's `Retry-After` and apply a [token bucket](/modules/rate-limiting) per provider so workers never exceed the quota in the first place.
 
-*Outages.* Wrap the provider in a <Term id="circuit-breaker">circuit breaker</Term>: after a run of failures, stop calling it for a cooldown period and let queued messages accumulate or fail fast. When the circuit is open, the system can fail over to a secondary provider if one exists, or hold messages for the primary to recover.
+*Outages.* Wrap the provider in a <Term id="circuit-breaker">circuit breaker</Term>: after a run of failures, stop calling it for a cooldown period and let queued messages accumulate or fail fast, the standard [failure-handling](/modules/handling-failure) toolkit. When the circuit is open, the system can fail over to a secondary provider if one exists, or hold messages for the primary to recover.
 
 *Poison messages.* After the retry budget is spent, move the message to a <Term id="dead-letter-queue">dead-letter queue</Term> rather than retrying forever. That keeps one broken message from blocking a partition, and leaves it available for inspection and replay once the bug is fixed.
 

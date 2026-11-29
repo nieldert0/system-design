@@ -314,7 +314,7 @@ Dynamo's design assumed a single datacenter with LAN latencies. For two regions,
 
 ### Would you use this store for bank balances?
 
-No. Quorum reads give you a per-request guarantee, not serialisable transactions, and sibling conflicts on money are unacceptable. Transactions and a double-entry ledger — as in [the payment system case study](/modules/payment-system) — need a leader or a consensus protocol. Use this design for data that can be merged or overwritten, such as carts, sessions, and feature flags.
+No. Quorum reads give you a per-request guarantee, not serialisable transactions, and sibling conflicts on money are unacceptable. Transactions and a double-entry ledger — as in [the payment system case study](/modules/payment-system) — need a leader or a [consensus protocol](/modules/consensus-and-leader-election). Use this design for data that can be merged or overwritten, such as carts, sessions, and feature flags.
 
 ## Go deeper
 

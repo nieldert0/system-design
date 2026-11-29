@@ -5,6 +5,7 @@ section: availability
 readFirst:
   - how-the-internet-works
   - load-balancers
+  - replication
 sources:
   - id: primer
     title: The System Design Primer, CAP theorem
@@ -148,8 +149,8 @@ Nobody gets a wrong answer and no seat is sold twice, but half the users see err
 ## In the real world
 
 - **Apache Cassandra.** Each query carries a consistency level. `ONE` asks one replica (fast, AP-leaning), `QUORUM` asks a majority of all replicas, `LOCAL_QUORUM` asks a majority in the local data centre (common for multi-region apps), and `ALL` asks every replica. The replication factor, the number of copies kept per keyspace, is typically 3 per data centre. Reads and writes both at `QUORUM` give read-your-latest-write behaviour, because a write majority and a read majority must overlap.
-- **Amazon DynamoDB.** Reads are eventually consistent by default; setting `ConsistentRead: true` on a `GetItem` or `Query` returns the latest value and costs twice the read capacity. Global tables replicate across regions asynchronously and resolve conflicts with last-writer-wins, so cross-region writes are AP.
-- **etcd and ZooKeeper.** These coordination stores (used by Kubernetes and Kafka, among others) are CP. They use a consensus protocol (Raft for etcd, Zab for ZooKeeper) and refuse writes when a majority is unreachable. That is why they are deployed with 3 or 5 members: 3 survives 1 failure, 5 survives 2.
+- **Amazon DynamoDB.** Reads are eventually consistent by default; setting `ConsistentRead: true` on a `GetItem` or `Query` returns the latest value and costs twice the read capacity. Global tables replicate across regions asynchronously and resolve conflicts with last-writer-wins, so cross-region writes are AP, the trade every [multi-region deployment](/modules/multi-region-and-disaster-recovery) has to make.
+- **etcd and ZooKeeper.** These coordination stores (used by Kubernetes and Kafka, among others) are CP. They use a consensus protocol (Raft for etcd, Zab for ZooKeeper), the machinery [consensus and leader election](/modules/consensus-and-leader-election) explains, and refuse writes when a majority is unreachable. That is why they are deployed with 3 or 5 members: 3 survives 1 failure, 5 survives 2.
 - **Google Spanner.** It is formally CP, but Google runs enough redundant network that partitions are very rare, so in practice it looks highly available too. Eric Brewer, who stated CAP, describes it as "effectively CA" in his 2017 paper, while making clear that during a real partition Spanner chooses consistency.
 
 ## Trade-offs
@@ -196,7 +197,7 @@ Yes, in practice. CAP availability is a strict, every-node definition. A CP syst
 
 ### What happens to an AP system when the partition heals?
 
-The replicas exchange what they missed, using mechanisms such as hinted handoff (a node stores writes meant for an unreachable peer and replays them later) and anti-entropy repair (replicas compare data and copy the differences). Conflicting versions of the same item are resolved by last-write-wins, version vectors that detect the conflict, or application merge logic.
+The replicas exchange what they missed, using mechanisms such as hinted handoff (a node stores writes meant for an unreachable peer and replays them later) and anti-entropy repair (replicas compare data and copy the differences), the repair side of [replication](/modules/replication). Conflicting versions of the same item are resolved by last-write-wins, version vectors that detect the conflict, or application merge logic.
 
 ### Where does a leader-based database such as PostgreSQL with replicas fit?
 

@@ -118,7 +118,7 @@ A connection opens with a three-way handshake. The client sends SYN ("synchronis
 
 ### Reliability: sequence numbers, ACKs and retransmission
 
-Every byte has a sequence number. The receiver sends back acknowledgements saying "I have everything up to byte N". If the sender gets no acknowledgement within a timeout, or sees the same acknowledgement repeated three times (a sign a later packet arrived but one in between did not), it resends. After repeated timeouts it gives up and drops the connection. A checksum on each segment catches corruption. <Src id="primer" />
+Every byte has a sequence number. The receiver sends back acknowledgements saying "I have everything up to byte N". If the sender gets no acknowledgement within a timeout, or sees the same acknowledgement repeated three times (a sign a later packet arrived but one in between did not), it resends. After repeated timeouts it gives up and drops the connection, which is the retry behaviour [handling failure](/modules/handling-failure) generalises to application requests. A checksum on each segment catches corruption. <Src id="primer" />
 
 Because TCP hands bytes to the application strictly in order, one missing packet holds back everything behind it until the resend arrives. This is TCP <Term id="head-of-line-blocking">head-of-line blocking</Term>, and it matters once many independent streams share one connection.
 
@@ -143,7 +143,7 @@ UDP sends each datagram on its own. There is no setup, no state on the server pe
 
 ### Connection cost on servers
 
-Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it. A web server that keeps thousands of connections open to a cache such as memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
+Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
 
 ## Worked example
 
@@ -175,7 +175,7 @@ The lesson: on short paths, the cost of TCP is the handshakes, so reuse connecti
 | Head-of-line blocking | Yes, a loss stalls later bytes | No |
 | Typical uses | HTTP/1.1 and HTTP/2, databases, SSH, email | Voice, video, games, DNS, QUIC |
 
-TCP suits work where every byte must arrive and a little delay is fine: web pages, APIs, database traffic, file transfer, SSH. UDP suits work where late data is worthless, such as voice and video calls, live streaming and multiplayer games, or where the application wants its own reliability scheme. <Src id="primer" />
+TCP suits work where every byte must arrive and a little delay is fine: web pages, APIs, database traffic, file transfer, SSH. UDP suits work where late data is worthless, such as voice and video calls, live streaming and multiplayer games, or where the application wants its own reliability scheme, and [video streaming](/modules/video-streaming) is built on exactly that trade-off. <Src id="primer" />
 
 ## Interview tips
 

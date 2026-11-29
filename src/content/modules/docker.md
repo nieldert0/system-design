@@ -213,7 +213,7 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 - Copying the whole source before installing dependencies, which throws away the layer cache on every commit.
 - Writing data that matters to the container's filesystem and losing it on the next deploy.
 - Running containers without memory limits, so one leaking process starves everything on the host.
-- Baking secrets into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
+- Baking [secrets](/modules/security-basics) into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
 
 ## Common follow-up questions
 

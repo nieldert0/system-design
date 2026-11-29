@@ -286,7 +286,7 @@ If a Redis shard is unreachable, the gateway must still answer. The two choices:
 - **<Term id="fail-open">Fail open</Term>**: allow the request without checking. The API stays up, and abusive callers get through until the shard recovers. Most public APIs choose this, because a limiter outage that blocks every customer is worse than a few minutes of unlimited traffic.
 - **Fail closed**: reject the request. Correct for limits that protect money or security, such as login attempts or payment creation, where letting a brute-force attack through is worse than an error.
 
-Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard does not add seconds to every request, fall back to a coarse local limit while the shard is down, and alert. Redis replicas with automatic <Term id="failover">failover</Term> keep the window short; a few lost counter updates during failover are harmless, since counters reset every minute anyway.
+Either way, set a tight timeout on the Redis call (say 5 ms) so a slow shard does not add seconds to every request, fall back to a coarse local limit while the shard is down, and alert, all of it the same [failure-handling](/modules/handling-failure) toolkit every service needs. Redis replicas with automatic <Term id="failover">failover</Term> keep the window short; a few lost counter updates during failover are harmless, since counters reset every minute anyway.
 
 ## Bottlenecks and scaling
 
@@ -339,7 +339,7 @@ Keep a counter of in-flight requests per caller: increment when a request starts
 
 ### How would you rate-limit across multiple regions?
 
-Keep the check regional, because a cross-region hop costs 50 to 150 ms. Either split each caller's limit between regions by their share of traffic, or let each region enforce the full limit and asynchronously share counts so a caller using many regions is caught within a few seconds. Exact global limits are rarely worth the latency.
+Keep the check regional, because a cross-region hop costs 50 to 150 ms. Either split each caller's limit between regions by their share of traffic, or let each region enforce the full limit and asynchronously share counts so a caller using many regions is caught within a few seconds. Exact global limits are rarely worth the latency; this is the [multi-region](/modules/multi-region-and-disaster-recovery) trade-off between locality and a single source of truth.
 
 ### What should a client do when it gets a 429?
 

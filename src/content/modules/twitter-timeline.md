@@ -258,7 +258,7 @@ Replicate each Redis shard so a node failure does not force millions of rebuilds
 
 ### 3. Search over hundreds of billions of tweets
 
-The tweets table cannot answer `WHERE text LIKE '%timeline%'`; that scans everything. The search service keeps its own inverted index:
+The tweets table cannot answer `WHERE text LIKE '%timeline%'`; that scans everything. The search service keeps its own [inverted index](/modules/search-and-inverted-indexes):
 
 - **Indexing.** The indexer consumes "tweet created" events, tokenizes the text (lowercase, split on spaces and punctuation, keep hashtags and mentions as tokens), and appends the tweet ID to each token's <Term id="posting-list">posting list</Term>, the ordered list of tweets containing that token.
 - **Sharding.** The index is split by time (recent tweets in an in-memory tier, older ones on disk) and, within each tier, by tweet ID across many shards. Recent tweets get most queries, so the recent tier is small and fast.
@@ -329,7 +329,7 @@ The queue absorbs the burst, so posting still succeeds. Autoscale fan-out worker
 
 ### How do you generate unique, time-sorted tweet IDs across many servers?
 
-Use a Snowflake-style scheme: 41 bits of milliseconds since a custom epoch, 10 bits of worker id, and 12 bits of sequence per millisecond. Each server generates IDs locally with no coordination beyond assigning worker ids, and IDs sort by creation time.
+Use a [Snowflake-style scheme](/modules/unique-id-generation): 41 bits of milliseconds since a custom epoch, 10 bits of worker id, and 12 bits of sequence per millisecond. Each server generates IDs locally with no coordination beyond assigning worker ids, and IDs sort by creation time.
 
 ## Go deeper
 

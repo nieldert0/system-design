@@ -133,13 +133,13 @@ Writes need a check to stay consistent. Each append says which version it expect
 
 Command Query Responsibility Segregation means using one model for writes (validate the command, append events or update normalised tables) and separate models for reads, shaped for each screen. <Src id="fowler-cqrs" />
 
-**Projections** read the event stream and update read models: a denormalised "my orders" table, a search index, a monthly totals table. Each can live in whatever store suits it. Because projections run after the write, read models are [eventually consistent](/modules/consistency-patterns): there is a gap, usually milliseconds to seconds, before a write is visible on the read side. A projection that has a bug can be fixed and rebuilt from offset 0, the first record in the log.
+**Projections** read the event stream and update read models: a denormalised "my orders" table, a [search index](/modules/search-and-inverted-indexes), a monthly totals table. Each can live in whatever store suits it. Because projections run after the write, read models are [eventually consistent](/modules/consistency-patterns): there is a gap, usually milliseconds to seconds, before a write is visible on the read side. A projection that has a bug can be fixed and rebuilt from offset 0, the first record in the log.
 
 CQRS does not require event sourcing, and event sourcing does not strictly require CQRS, but they are often paired, since an event log is hard to query directly.
 
 ### Publishing reliably
 
-A service that writes to its database and then publishes to Kafka can crash between the two, leaving the order saved but the event lost. The fix is the <Term id="transactional-outbox">transactional outbox</Term>: write the event into an outbox table in the same database transaction, and let a relay, or a *change data capture* (CDC) tool that reads the database's own change log, publish each row afterwards. Consumers then get each event at least once, so every handler must be idempotent, for example by recording processed event IDs in the same transaction as its own update.
+A service that writes to its database and then publishes to Kafka can crash between the two, leaving the order saved but the event lost. The fix is the <Term id="transactional-outbox">transactional outbox</Term>: write the event into an outbox table in the same database transaction, and let a relay, or a *change data capture* (CDC) tool that reads the database's own change log, publish each row afterwards. Consumers then get each event at least once, so every handler must be idempotent, for example by recording processed event IDs in the same transaction as its own update. [Distributed transactions](/modules/distributed-transactions) compares the outbox with sagas and two-phase commit as ways to keep services consistent.
 
 ## Worked example
 

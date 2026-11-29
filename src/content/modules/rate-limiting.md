@@ -131,7 +131,7 @@ Limits can also sit at several layers: a coarse per-IP limit at the CDN or load 
 
 ### Telling clients about it
 
-Return `429` with `Retry-After`, and on every response include headers such as `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (or the common `X-RateLimit-*` variants) so well-behaved clients can slow down before they hit the wall. Clients should retry with exponential backoff and jitter. <Src id="mdn-429" />
+Return `429` with `Retry-After`, and on every response include headers such as `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (or the common `X-RateLimit-*` variants) so well-behaved clients can slow down before they hit the wall. Clients should retry with exponential backoff and jitter (see [Timeouts, retries and idempotency](/modules/handling-failure)). <Src id="mdn-429" />
 
 ## Worked example
 

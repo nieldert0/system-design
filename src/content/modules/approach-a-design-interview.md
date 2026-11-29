@@ -108,7 +108,7 @@ Questions that usually change the design:
 - How many users, and how many requests per second at peak?
 - How much data is stored, and for how long?
 - What is the read to write ratio?
-- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere?
+- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere? (See [consistency patterns](/modules/consistency-patterns).)
 - What are the inputs and outputs of the system?
 
 Write the answers where the interviewer can see them. They are the numbers you will design against, and you will refer back to them in step 4. Then turn them into a quick estimate: requests per second, storage per year, network bandwidth. [Back-of-the-envelope numbers](/modules/back-of-the-envelope) covers the method.
@@ -123,13 +123,13 @@ The goal of this step is a design that is correct for the requirements, not one 
 
 ### Step 3: Design the core components
 
-Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering; for a feed it would be how the timeline is assembled.
+Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering, which [designing a chat system](/modules/chat-system) goes into; for a feed it would be how the timeline is assembled.
 
 Let the interviewer steer here. If they ask about one component, go deep on it, then come back to the structure.
 
 ### Step 4: Scale the design
 
-Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of <Term id="stateless">stateless</Term> servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path.
+Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of <Term id="stateless">stateless</Term> servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path, with the caching choices themselves laid out in [where to cache](/modules/where-to-cache).
 
 For each one, say which bottleneck it fixes and what it costs. Everything is a trade-off. <Src id="primer" /> [Performance vs scalability](/modules/performance-vs-scalability) explains how to tell a slow request from a system that cannot take more load, which is the first question of this step, and [Latency vs throughput](/modules/latency-vs-throughput) gives you the vocabulary to state targets.
 

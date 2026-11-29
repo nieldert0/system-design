@@ -169,7 +169,7 @@ Never return an unbounded list; a list that is small at launch grows. There are 
 
 ### Idempotency and retries
 
-Networks time out, and when they do the client cannot tell whether the request failed or only the response was lost. So clients retry, and the API must make retries safe. GET, PUT, and DELETE are idempotent by definition (doing them twice leaves the same state as doing them once); POST is not. For any POST with a side effect, the client generates a unique <Term id="idempotency-key">idempotency key</Term> and sends it in an `Idempotency-Key` header. The server records the key with the response it produced, and any repeat of that key gets the stored response instead of running again.
+Networks time out, and when they do the client cannot tell whether the request failed or only the response was lost. So clients retry, and the API must make retries safe. GET, PUT, and DELETE are idempotent by definition (doing them twice leaves the same state as doing them once); POST is not. For any POST with a side effect, the client generates a unique <Term id="idempotency-key">idempotency key</Term> and sends it in an `Idempotency-Key` header. The server records the key with the response it produced, and any repeat of that key gets the stored response instead of running again. [Timeouts, retries and idempotency](/modules/handling-failure) covers the timeout, backoff, and retry-budget side of this.
 
 ### Versioning and evolution
 

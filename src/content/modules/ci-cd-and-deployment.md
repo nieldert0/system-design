@@ -243,7 +243,7 @@ Canary when you want to limit how many users see a bad change and you have good 
 
 ### How do you deploy a change that spans two services?
 
-Make each service tolerate both versions of the other. Ship the provider first with the new API added beside the old one, then ship the consumer that uses it, then remove the old API later. The same expand-and-contract idea applies to APIs and message formats as to schemas. Coordinated "deploy both at once" releases are fragile because a rollout or rollback of one is never truly simultaneous with the other.
+Make each service tolerate both versions of the other. Ship the provider first with the new API added beside the old one, then ship the consumer that uses it, then remove the old API later. The same expand-and-contract idea applies to [APIs](/modules/api-design) and message formats as to schemas. Coordinated "deploy both at once" releases are fragile because a rollout or rollback of one is never truly simultaneous with the other.
 
 ### How do you keep a pipeline fast as the codebase grows?
 

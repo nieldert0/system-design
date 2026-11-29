@@ -111,7 +111,7 @@ You open a transaction with `BEGIN`, run reads and writes, then end with `COMMIT
 
 <RollbackFlow />
 
-Atomicity and durability both come from the **<Term id="write-ahead-log">write-ahead log</Term>** (WAL). Before the database changes a data page, it appends a record of the change to a sequential log file. A commit is acknowledged only after the commit record is flushed to disk with `fsync`. The data pages themselves can be written later, lazily. After a crash, the database replays the log: changes from committed transactions are redone, and changes from transactions with no commit record are undone. <Src id="wiki-wal" />
+Atomicity and durability both come from the **<Term id="write-ahead-log">write-ahead log</Term>** (WAL), the durable log at the heart of a [storage engine](/modules/storage-engines). Before the database changes a data page, it appends a record of the change to a sequential log file. A commit is acknowledged only after the commit record is flushed to disk with `fsync`. The data pages themselves can be written later, lazily. After a crash, the database replays the log: changes from committed transactions are redone, and changes from transactions with no commit record are undone. <Src id="wiki-wal" />
 
 Appending to a log is a sequential write, which is much faster than updating random pages, and the database can batch the flushes. If 50 transactions are waiting to commit, one flush makes all 50 durable. This is called **group commit**, and it is why a database can commit far more transactions per second than its disk can do flushes.
 
@@ -213,7 +213,7 @@ Because it costs throughput. Under contention, transactions wait on locks or get
 
 ### How do you get ACID across two databases or two services?
 
-You mostly avoid needing it. <Term id="two-phase-commit">Two-phase commit</Term> exists, but a coordinator failure can leave participants blocked holding locks. The common alternative is a **<Term id="saga">saga</Term>**: a sequence of local transactions, each with a compensating action (refund the payment if shipping fails), usually driven by a [message queue](/modules/queues-and-back-pressure). You get eventual consistency instead of atomicity.
+You mostly avoid needing it. <Term id="two-phase-commit">Two-phase commit</Term> exists, but a coordinator failure can leave participants blocked holding locks, as [distributed transactions](/modules/distributed-transactions) explains. The common alternative is a **<Term id="saga">saga</Term>**: a sequence of local transactions, each with a compensating action (refund the payment if shipping fails), usually driven by a [message queue](/modules/queues-and-back-pressure). You get eventual consistency instead of atomicity.
 
 ### What is a deadlock and how is it resolved?
 

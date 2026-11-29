@@ -5,6 +5,7 @@ section: availability
 readFirst:
   - consistency-patterns
   - load-balancers
+  - replication
 sources:
   - id: primer
     title: The System Design Primer, Availability patterns
@@ -166,7 +167,7 @@ This is the normal pattern for <Term id="stateless">stateless</Term> app servers
 
 Missed heartbeats cannot tell "the other server died" from "the link between us died". In the second case, a naive standby promotes itself while the old primary is still running and accepting writes, and you have two primaries writing different data. This is <Term id="split-brain">split-brain</Term>, and it can corrupt data far worse than a short outage. <Src id="wiki-split" />
 
-Two defences are standard. A third voter (a witness, or a coordination service such as etcd or ZooKeeper) means a node can only become primary with a majority of votes, so at most one side of a broken link can win. <Term id="fencing">Fencing</Term> makes sure the old primary cannot keep writing: cut its power, revoke its access to the storage, or reject its writes because they carry an older term number.
+Two defences are standard. A third voter (a witness, or a coordination service such as etcd or ZooKeeper) means a node can only become primary with a majority of votes, so at most one side of a broken link can win, the majority rule [consensus and leader election](/modules/consensus-and-leader-election) formalises. <Term id="fencing">Fencing</Term> makes sure the old primary cannot keep writing: cut its power, revoke its access to the storage, or reject its writes because they carry an older term number.
 
 ### Availability in numbers
 
@@ -237,7 +238,7 @@ Find what the current downtime is spent on and remove it. Usually that means aut
 
 ### How do clients find the new primary after a fail-over?
 
-One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the fail-over only helps clients that reconnect.
+One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the fail-over only helps clients that reconnect; see [handling failure](/modules/handling-failure) for timeout and retry design.
 
 ### What is the difference between availability and durability?
 
@@ -245,7 +246,7 @@ Availability is whether the service answers right now; durability is whether dat
 
 ### When would you go multi-region?
 
-When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes.
+When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes. The mechanics of that step are covered in [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
 ### How do you know your fail-over works?
 

@@ -165,7 +165,7 @@ Every user, service and process gets only the access it needs, and no more. The 
 
 ### Manage secrets
 
-API keys, database passwords and signing keys never go in source code, container images or front-end bundles. Load them at run time from a secrets manager, give each one an owner, and rotate them on a schedule and immediately after any suspected leak. Better still, use short-lived credentials that the platform issues per service, so there is no long-lived secret to leak in the first place. <Src id="owasp-secrets" />
+API keys, database passwords and signing keys never go in source code, [container images](/modules/docker) or front-end bundles. Load them at run time from a secrets manager, give each one an owner, and rotate them on a schedule and immediately after any suspected leak. Better still, use short-lived credentials that the platform issues per service, so there is no long-lived secret to leak in the first place. <Src id="owasp-secrets" />
 
 ### Defence in depth
 

@@ -183,8 +183,8 @@ A photo app has **10 million daily active users**. Each uploads **2 photos a day
 
 **Step 5, what it means for the design.**
 
-- Petabytes of photos belong in <Term id="object-storage">object storage</Term> (such as Amazon S3), never in a relational database.
-- 20 Gbps of thumbnails should come from a CDN, so the origin only serves cache misses. At a 95% CDN hit ratio the origin sees about 1 Gbps.
+- Petabytes of photos belong in <Term id="object-storage">object storage</Term> (such as Amazon S3), never in a relational database — see [object storage](/modules/object-storage).
+- 20 Gbps of thumbnails should come from a CDN, so the origin only serves cache misses — see [content delivery networks](/modules/cdn). At a 95% CDN hit ratio the origin sees about 1 Gbps.
 - Metadata at a few terabytes a year and a couple of thousand writes per second fits one database primary with replicas for a year or two, with sharding by user as the planned next step.
 - Uploads should go straight from the client to object storage with a pre-signed URL (a time-limited URL the server signs so the client can upload directly), so app servers never carry the 4 Gbps of upload bytes.
 
@@ -222,7 +222,7 @@ The conclusion matters more than the digits: storage and egress, not request rat
 
 ### How many servers do you need?
 
-Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
+Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load, and [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) takes the same reasoning up a level. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
 
 ### Will the data fit in memory?
 
@@ -230,11 +230,11 @@ Estimate the working set, the part of the data that is read often, not the whole
 
 ### How long would a full scan or backup take?
 
-Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep.
+Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep; [replication](/modules/replication) covers how those copies stay in sync.
 
 ### How do you estimate how many IDs or codes you need?
 
-Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version.
+Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version, and [unique ID generation](/modules/unique-id-generation) for how to mint those keys without collisions.
 
 ## Go deeper
 

@@ -265,7 +265,7 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 - **Checking authentication but not object ownership**, so any logged-in user can read `/invoices/1043` by changing the number. This is called an <Term id="idor">insecure direct object reference</Term>.
 - **Long-lived JWTs with no revocation plan**, such as 30-day access tokens, so a stolen token works for a month.
 - **Trusting a JWT without checking everything**: accepting `alg: none`, not pinning the expected algorithm, or skipping the `aud` check so a token minted for another service is accepted.
-- **Storing tokens in localStorage**, where any XSS bug can read them; an `HttpOnly` cookie cannot be read by scripts.
+- **Storing tokens in localStorage**, where any [XSS](/modules/security-basics) bug can read them; an `HttpOnly` cookie cannot be read by scripts.
 - **Using OAuth access tokens as proof of identity.** An access token says what an app may do, not who logged in; use the OIDC ID token for that.
 
 ## Common follow-up questions

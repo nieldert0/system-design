@@ -153,7 +153,7 @@ The central idea is **desired state**. You do not tell Kubernetes "start a conta
 A **<Term id="control-plane">control plane</Term>** manages a set of worker **nodes** (the machines that run your containers). The control plane has four main parts: <Src id="k8s-components" />
 
 - The **API server** is the front door. Every change, from `kubectl apply` to a controller updating status, goes through it.
-- **etcd** is a consistent key-value store that holds all cluster state. It uses the Raft consensus protocol across 3 or 5 members: one member is elected leader and orders every write, and a write counts as committed only once a majority of members have stored it, so the store survives the loss of a minority of them.
+- **etcd** is a consistent key-value store that holds all cluster state. It uses the [Raft consensus protocol](/modules/consensus-and-leader-election) across 3 or 5 members: one member is elected leader and orders every write, and a write counts as committed only once a majority of members have stored it, so the store survives the loss of a minority of them.
 - The **scheduler** picks a node for each new pod.
 - **Controllers** watch the state and act on it (more below).
 

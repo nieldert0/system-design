@@ -149,7 +149,7 @@ Every open SSE or WebSocket connection is pinned to one server process. That cre
 
 ## Worked example
 
-A messaging app has **1 million users online**. Each receives about **one message a minute** and expects it within a couple of seconds.
+A messaging app has **1 million users online**, the same fan-out problem [a chat system](/modules/chat-system) solves. Each receives about **one message a minute** and expects it within a couple of seconds.
 
 **Step 1, short polling every 5 seconds.** Each user sends 12 requests a minute, so the servers handle 1,000,000 ÷ 5 = **200,000 requests a second**. Only one poll in 12 finds a message, so about **92%** of responses are empty. Say 400 bytes of headers on the request and another 400 on the response, so 200,000 × 800 bytes ≈ **160 MB/s** of header overhead, and every request authenticates the user and checks storage. Average delay is 2.5 seconds, worst case 5. Polling every second would cut delay but quintuple the load to 1 million requests a second.
 
@@ -157,7 +157,7 @@ A messaging app has **1 million users online**. Each receives about **one messag
 
 **Step 3, WebSockets.** One connection per user, 1 million concurrent connections, and almost no requests: messages flow down at 1,000,000 ÷ 60 ≈ **16,700 messages a second**, each a few bytes of framing plus the payload. Heartbeats every 30 seconds add about 33,000 tiny frames a second. How many servers? An event-driven server (Node.js, Go, Erlang) can hold around **100,000 idle connections** comfortably, with memory per connection of tens of kilobytes for TCP buffers and app state. 1 million ÷ 100,000 = **10 connection servers**, plus headroom, say 15. Raise the file-descriptor limit on each, since every connection is one <Term id="file-descriptor">file descriptor</Term>.
 
-**Step 4, a deploy.** You restart one of the 15 servers. Its roughly 67,000 clients reconnect. If they all retry instantly, the remaining servers see 67,000 TLS handshakes and authentications in the same second: a reconnect storm, the real-time version of the <Term id="thundering-herd">thundering herd</Term>. Fix it with **randomised exponential backoff**: wait a random 0 to 1 second (<Term id="jitter">jitter</Term>), then 0 to 2, and so on, so reconnects spread over several seconds, and have each client send the id of the last message it received so the server replays what it missed from storage.
+**Step 4, a deploy.** You restart one of the 15 servers. Its roughly 67,000 clients reconnect. If they all retry instantly, the remaining servers see 67,000 TLS handshakes and authentications in the same second: a reconnect storm, the real-time version of the <Term id="thundering-herd">thundering herd</Term>. Fix it with **randomised exponential backoff**: wait a random 0 to 1 second (<Term id="jitter">jitter</Term>), then 0 to 2, and so on, so reconnects spread over several seconds, and have each client send the id of the last message it received so the server replays what it missed from storage; this is the general retry discipline in [handling failure](/modules/handling-failure).
 
 ## In the real world
 
@@ -182,7 +182,7 @@ A messaging app has **1 million users online**. Each receives about **one messag
 
 ## Interview tips
 
-- Pick the simplest option that meets the latency need, and say why. "Notifications every few seconds: long polling or SSE. Chat: WebSockets."
+- Pick the simplest option that meets the latency need, and say why. "Notifications every few seconds: long polling or SSE (see [designing a notification system](/modules/notification-system)). Chat: WebSockets."
 - Explain fan-out: connection servers plus pub/sub, so any backend can reach any user.
 - Mention reconnects and missed messages. Clients drop off; store recent events so they can catch up.
 - Size it: connections per server, servers needed, and messages a second, as in the worked example.

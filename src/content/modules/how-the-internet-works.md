@@ -162,7 +162,7 @@ Bandwidth barely appeared. A 100 Mbit/s link moves 30 KB in about 2.4 ms. This p
 
 **Fix it two ways.**
 
-- **Cut the RTT.** Put a <Term id="cdn">CDN</Term> edge in Singapore 5 ms away. The edge terminates TCP and TLS locally, so steps 2 to 4 cost about 3 × 5 = 15 ms, and the edge keeps a warm, already-open connection back to Virginia for anything it must fetch. First byte drops from 750 ms to well under 100 ms for cached content.
+- **Cut the RTT.** Put a <Term id="cdn">CDN</Term> edge in Singapore 5 ms away — see [content delivery networks](/modules/cdn). The edge terminates TCP and TLS locally, so steps 2 to 4 cost about 3 × 5 = 15 ms, and the edge keeps a warm, already-open connection back to Virginia for anything it must fetch. First byte drops from 750 ms to well under 100 ms for cached content.
 - **Cut the round trips.** Reuse connections with HTTP keep-alive (holding one TCP connection open for the next request instead of reopening it), use TLS 1.3 rather than TLS 1.2 (one round trip instead of two), and HTTP/3, which merges the transport and TLS handshakes into one.
 
 This is the mental model to bring to any interview latency question: count round trips, multiply by distance, and only then think about bandwidth.
@@ -197,7 +197,7 @@ This is the mental model to bring to any interview latency question: count round
 
 ### What happens when you type a URL and press Enter?
 
-The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response, the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
+The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response — see [load balancers](/modules/load-balancers) — the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
 
 ### What is the difference between L4 and L7 load balancing?
 
@@ -209,7 +209,7 @@ Each router has a forwarding table that maps address ranges to a next hop, and i
 
 ### Why do companies run multiple regions if one is enough for capacity?
 
-Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency.
+Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency — see [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
 ## Go deeper
 

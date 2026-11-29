@@ -196,7 +196,7 @@ The lookup path:
 The build path, which runs off the request path:
 
 1. When a user finishes a search, the client posts it to `/v1/query-log`, which appends to a [message queue](/modules/queues-and-back-pressure).
-2. A batch job consumes the log, folds counts into `query_counts`, and ranks queries.
+2. A [batch job](/modules/batch-and-stream-processing) consumes the log, folds counts into `query_counts`, and ranks queries.
 3. Every hour it rebuilds the trie from the top 1 million queries, weights each node's top-10 by the score, and writes a new snapshot.
 4. Servers pick up the new snapshot and swap it in, keeping the old one until the new one is loaded.
 

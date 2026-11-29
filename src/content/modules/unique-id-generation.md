@@ -120,7 +120,7 @@ A UUID is 128 bits, written as 32 hex digits such as `3f2b8c1e-9d4a-4e7b-a1c2-5f
 
 Collisions are possible in principle, so it is worth knowing how unlikely they are. By the birthday bound <Src id="wiki-birthday" />, with n random IDs from a space of 2^122, the chance of any collision is about n² / 2^123. For a trillion (10^12) IDs, that is 10^24 / 10^37 ≈ **1 in 10 trillion**. In practice, a bug in the random number generator is far more likely than a true collision.
 
-The cost is that UUIDv4s are random. Inserting them into a B-tree index puts each new key at a random leaf. Once the index is larger than memory, most inserts read a page from disk, and pages split half-full, so the index grows larger than it needs to be. They are also 16 bytes, twice a `BIGINT`, and that cost is paid again in every secondary index, because those store the primary key too. See [indexes and SQL tuning](/modules/indexes-and-sql-tuning).
+The cost is that UUIDv4s are random. Inserting them into a B-tree index puts each new key at a random leaf, the page-splitting cost [storage engines](/modules/storage-engines) discuss. Once the index is larger than memory, most inserts read a page from disk, and pages split half-full, so the index grows larger than it needs to be. They are also 16 bytes, twice a `BIGINT`, and that cost is paid again in every secondary index, because those store the primary key too. See [indexes and SQL tuning](/modules/indexes-and-sql-tuning).
 
 ### UUIDv7 and ULID: time first, then random
 
@@ -143,7 +143,7 @@ To make an ID, a worker reads its clock, and if the millisecond is the same as l
 
 <SnowflakeIdFlow />
 
-The only coordination is handing out machine IDs, once, when a worker starts. That can come from configuration, a Kubernetes StatefulSet's pod number, or a <Term id="lease">lease</Term> in ZooKeeper or etcd, so that two live workers never share a number. Two workers with the same machine ID will produce duplicates, so this step must be reliable.
+The only coordination is handing out machine IDs, once, when a worker starts. That can come from configuration, a Kubernetes StatefulSet's pod number, or a <Term id="lease">lease</Term> in ZooKeeper or etcd, as [consensus and leader election](/modules/consensus-and-leader-election) describes, so that two live workers never share a number. Two workers with the same machine ID will produce duplicates, so this step must be reliable.
 
 ### Clocks are the weak point
 

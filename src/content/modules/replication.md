@@ -4,7 +4,6 @@ title: Replication
 section: databases
 readFirst:
   - relational-and-acid
-  - availability-patterns
 sources:
   - id: primer
     title: The System Design Primer, Master-slave and master-master replication
@@ -155,7 +154,7 @@ A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database no
 ## In the real world
 
 - **PostgreSQL streaming replication.** Replicas stream the WAL from the primary. `synchronous_commit` and `synchronous_standby_names` choose which standbys a commit waits for, for example `ANY 1 (r1, r2)` to wait for either. `hot_standby_feedback` stops the primary removing old rows a replica's query still needs, at the cost of table bloat. Lag is visible in `pg_stat_replication`. Automatic failover is not built in; tools like Patroni provide it, using etcd or Consul to elect a leader.
-- **MySQL.** Replicas read the binary log, asynchronously by default. The semi-synchronous plugin with `rpl_semi_sync_source_wait_for_replica_count` makes commits wait for N replicas. `replica_parallel_workers` applies changes on several threads, addressing the single-threaded replay bottleneck. Group Replication adds a Paxos-based mode (Paxos is a consensus protocol that keeps working while a minority of nodes fail) with automatic failover.
+- **MySQL.** Replicas read the binary log, asynchronously by default. The semi-synchronous plugin with `rpl_semi_sync_source_wait_for_replica_count` makes commits wait for N replicas. `replica_parallel_workers` applies changes on several threads, addressing the single-threaded replay bottleneck. Group Replication adds a Paxos-based mode (Paxos is a consensus protocol that keeps working while a minority of nodes fail) with automatic failover, which is [consensus and leader election](/modules/consensus-and-leader-election) in action.
 - **Amazon Aurora.** Separates compute from storage: the storage layer keeps six copies across three availability zones and treats a write as durable once four acknowledge. Up to 15 read replicas share that storage, so replica lag is usually under 100 ms and failover typically takes around 30 seconds.
 - **Redis.** Replicas copy the primary asynchronously; Redis Sentinel monitors it and starts a failover once a configured `quorum` of sentinels agree it is down. Because replication is asynchronous, failover can lose recent writes, which is fine for a cache.
 
@@ -194,7 +193,7 @@ The one with the most of the log applied, so the fewest writes are lost. Tools c
 
 ### How does replication work across regions?
 
-Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data.
+Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data. [Multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) covers the full picture, including failover drills and recovery objectives.
 
 ### Can a replica fall so far behind that it never catches up?
 
