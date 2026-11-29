@@ -26,6 +26,22 @@ sources:
     url: https://aws.amazon.com/rds/features/multi-az/
     license: cited
     use: reworded
+
+  - id: patroni-docs
+    title: "Patroni documentation"
+    url: https://patroni.readthedocs.io/en/latest/
+    license: cited
+    use: reworded
+  - id: redis-sentinel-docs
+    title: "Redis Documentation, High availability with Redis Sentinel"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/
+    license: cited
+    use: reworded
+  - id: k8s-probes
+    title: "Kubernetes Documentation, Configure Liveness, Readiness and Startup Probes"
+    url: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What are the two complementary patterns for high availability?
     options:
@@ -180,9 +196,9 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 ## In the real world
 
 - **AWS RDS Multi-AZ.** Keeps a synchronous standby in a second availability zone. On failure, AWS repoints the instance's DNS name to the standby, typically in 60 to 120 seconds, so clients must reconnect and must not cache the DNS answer beyond its short <Term id="ttl">TTL</Term>. Multi-AZ DB clusters with two readable standbys cut that to under 35 seconds. <Src id="aws-rds-multiaz" />
-- **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing.
-- **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision.
-- **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. See [Kubernetes](/modules/kubernetes).
+- **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing. <Src id="patroni-docs" />
+- **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision. <Src id="redis-sentinel-docs" />
+- **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. <Src id="k8s-probes" /> See [Kubernetes](/modules/kubernetes).
 
 ## Trade-offs
 

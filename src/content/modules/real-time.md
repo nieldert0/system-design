@@ -20,6 +20,32 @@ sources:
     url: https://en.wikipedia.org/wiki/Push_technology#Long_polling
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: slack-engineering
+    title: "Slack Engineering blog"
+    url: https://slack.engineering/
+    license: cited
+    use: reworded
+  - id: discord-elixir
+    title: "Discord Blog, How Discord Scaled Elixir to 5,000,000 Concurrent Users"
+    url: https://discord.com/blog/how-discord-scaled-elixir-to-5-000-000-concurrent-users
+    license: cited
+    use: reworded
+  - id: nginx-websocket
+    title: "NGINX Documentation, WebSocket proxying"
+    url: https://nginx.org/en/docs/http/websocket.html
+    license: cited
+    use: reworded
+  - id: aws-alb-idle
+    title: "AWS ELB User Guide, Application Load Balancer connection idle timeout"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+    license: cited
+    use: reworded
+  - id: socketio-docs
+    title: "Socket.IO documentation"
+    url: https://socket.io/docs/v4/
+    license: cited
+    use: reworded
 quiz:
   - prompt: How does long polling differ from short polling?
     options:
@@ -135,10 +161,10 @@ A messaging app has **1 million users online**. Each receives about **one messag
 
 ## In the real world
 
-- **Slack.** Each desktop and mobile client holds a WebSocket to Slack's gateway servers, which subscribe to channel servers on the user's behalf; a message posted to a channel fans out to every gateway with a member connected. Slack's engineering blog describes this split between channel servers, gateway servers and presence.
-- **Discord.** Runs its real-time gateway on Elixir (the Erlang virtual machine), where each connected user is a lightweight process; it has written about handling millions of concurrent users per cluster and uses zlib compression on the WebSocket stream to cut bandwidth.
-- **Nginx and AWS load balancers.** Proxying WebSockets in Nginx needs `proxy_http_version 1.1` and passing the `Upgrade` and `Connection` headers, and `proxy_read_timeout` (default 60 seconds) closes idle connections unless heartbeats keep them alive. An AWS Application Load Balancer supports WebSockets natively, with an idle timeout that defaults to 60 seconds.
-- **Socket.IO.** A popular Node.js library that uses WebSockets and falls back to long polling when they are blocked, with built-in reconnection, rooms, and adapters (for example a Redis adapter) that do the pub/sub fan-out between servers.
+- **Slack.** Each desktop and mobile client holds a WebSocket to Slack's gateway servers, which subscribe to channel servers on the user's behalf; a message posted to a channel fans out to every gateway with a member connected. Slack's engineering blog describes this split between channel servers, gateway servers and presence. <Src id="slack-engineering" />
+- **Discord.** Runs its real-time gateway on Elixir (the Erlang virtual machine), where each connected user is a lightweight process; it has written about handling millions of concurrent users per cluster and uses zlib compression on the WebSocket stream to cut bandwidth. <Src id="discord-elixir" />
+- **Nginx and AWS load balancers.** Proxying WebSockets in Nginx needs `proxy_http_version 1.1` and passing the `Upgrade` and `Connection` headers, and `proxy_read_timeout` (default 60 seconds) closes idle connections unless heartbeats keep them alive. An AWS Application Load Balancer supports WebSockets natively, with an idle timeout that defaults to 60 seconds. <Src id="aws-alb-idle" />
+- **Socket.IO.** A popular Node.js library that uses WebSockets and falls back to long polling when they are blocked, with built-in reconnection, rooms, and adapters (for example a Redis adapter) that do the pub/sub fan-out between servers. <Src id="socketio-docs" />
 
 ## Trade-offs
 

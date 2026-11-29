@@ -26,6 +26,22 @@ sources:
     url: https://www.fastly.com/documentation/guides/concepts/purging/
     license: cited
     use: reworded
+
+  - id: aws-data-transfer
+    title: "Amazon EC2 On-Demand Pricing, Data Transfer"
+    url: https://aws.amazon.com/ec2/pricing/on-demand/
+    license: cited
+    use: reworded
+  - id: cloudflare-cache-docs
+    title: "Cloudflare Docs, Cache"
+    url: https://developers.cloudflare.com/cache/
+    license: cited
+    use: reworded
+  - id: netflix-open-connect
+    title: "Netflix Open Connect"
+    url: https://openconnect.netflix.com/en/
+    license: cited
+    use: reworded
 quiz:
   - prompt: How does a CDN improve performance?
     options:
@@ -143,7 +159,7 @@ With hundreds of edges, a single expired file can trigger hundreds of simultaneo
 
 A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segments to users worldwide from an origin in one region. Monthly requests are about **10 billion**, roughly 3,800/s on average and 4× that at peak.
 
-**Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. Users in Asia and Europe see 150-250 ms round trips on every connection.
+**Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. <Src id="aws-data-transfer" /> Users in Asia and Europe see 150-250 ms round trips on every connection.
 
 **Step 2, a CDN at a 90% byte <Term id="hit-ratio">hit ratio</Term>.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
 
@@ -156,9 +172,9 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 ## In the real world
 
 - **Amazon CloudFront.** A pull CDN with more than 600 PoPs plus regional edge caches as a middle tier, and Origin Shield as an optional extra layer. Cache behaviour is set per path with cache policies; the default TTL is 24 hours when the origin sends no `Cache-Control`. Invalidations are charged per path after the first 1,000 a month, which is one more reason to version file names. <Src id="aws-cloudfront" />
-- **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge.
+- **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge. <Src id="cloudflare-cache-docs" />
 - **Fastly.** Built on Varnish, configured in VCL or through its API. Purges propagate globally in about 150 ms, and *surrogate keys* let you tag responses (for example `product-42`) and purge every URL with that tag at once, which suits news and e-commerce sites with content that changes. <Src id="fastly-purge" />
-- **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet.
+- **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet. <Src id="netflix-open-connect" />
 
 ## Trade-offs
 

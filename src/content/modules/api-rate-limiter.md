@@ -27,6 +27,12 @@ sources:
     url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429
     license: CC BY-SA 2.5
     use: reworded
+
+  - id: redis-benchmarks
+    title: "Redis Documentation, Redis benchmark"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/
+    license: cited
+    use: reworded
 quiz:
   - prompt: Why keep the counters in a shared store like Redis instead of in each server's memory?
     options:
@@ -135,7 +141,7 @@ Show the arithmetic; see [Back-of-the-envelope numbers](/modules/back-of-the-env
 
 - **Traffic.** Assume 1 million API keys and 20 billion requests a day. 20 billion ÷ 86,400 s ≈ **230,000 requests a second** on average; plan for a peak about 2× that, **500,000 a second**.
 - **Fleet.** At 2,500 requests a second per gateway node, that is 200 gateway nodes at peak.
-- **Store operations.** Each request runs one atomic check against the counter store, so the store does 500,000 operations a second at peak. A single Redis node handles roughly 100,000 small operations a second comfortably, so 5 shards would be at full load. We use **10 shards**, each with a replica, to stay near 50% <Term id="utilisation">utilisation</Term>.
+- **Store operations.** Each request runs one atomic check against the counter store, so the store does 500,000 operations a second at peak. A single Redis node handles roughly 100,000 small operations a second comfortably, so 5 shards would be at full load. <Src id="redis-benchmarks" /> We use **10 shards**, each with a replica, to stay near 50% <Term id="utilisation">utilisation</Term>.
 - **Memory.** Only keys active in the current window hold state. Say 200,000 keys are active in any minute, each with 3 rules, and each rule keeps 2 counters of about 100 bytes with key overhead: 200,000 × 3 × 2 × 100 B ≈ **120 MB**. Memory is not the constraint; operations per second are.
 - **Latency budget.** A Redis round trip inside one availability zone is about 0.3 to 0.5 ms, which fits the 1 ms budget with room for the script to run.
 

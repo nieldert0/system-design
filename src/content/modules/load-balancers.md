@@ -16,6 +16,27 @@ sources:
     url: https://en.wikipedia.org/wiki/Load_balancing_(computing)
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: haproxy-docs
+    title: "HAProxy Documentation, Configuration Manual"
+    url: https://docs.haproxy.org/2.8/configuration.html
+    license: cited
+    use: reworded
+  - id: nginx-upstream-docs
+    title: "NGINX Documentation, ngx_http_upstream_module"
+    url: https://nginx.org/en/docs/http/ngx_http_upstream_module.html
+    license: cited
+    use: reworded
+  - id: aws-alb-target-groups
+    title: "AWS ELB User Guide, Application Load Balancer target groups"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html
+    license: cited
+    use: reworded
+  - id: envoy-outlier
+    title: "Envoy Documentation, Outlier detection"
+    url: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/outlier
+    license: cited
+    use: reworded
 quiz:
   - prompt: What does a layer 4 load balancer look at to pick a server?
     options:
@@ -148,10 +169,10 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 ## In the real world
 
-- **HAProxy.** A software load balancer known for speed and detailed stats. `balance roundrobin` is the default; `balance leastconn` and `balance source` (client IP hash) are common alternatives. Health checks are set per server with `check inter 2s fall 3 rise 2`: probe every 2 s, down after 3 failures, up after 2 successes. `mode tcp` is layer 4 and `mode http` is layer 7.
-- **NGINX.** The `upstream` block defaults to round robin, with `least_conn`, `ip_hash`, and `hash $key consistent` as options. Open-source NGINX only does passive checks (`max_fails=1 fail_timeout=10s` by default); active health checks are an NGINX Plus feature.
-- **AWS Elastic Load Balancing.** The Application Load Balancer is layer 7: it routes by path and host, uses round robin by default with "least outstanding requests" as an option, and checks targets every 30 s by default with an unhealthy threshold of 2. The Network Load Balancer is layer 4, preserves client IPs, and handles millions of connections per second. Connection draining is called deregistration delay and defaults to 300 s.
-- **Envoy.** The proxy behind most service meshes. Its default policy is round robin, and `LEAST_REQUEST` uses power of two choices. It combines active health checks with *outlier detection*, which ejects a host after 5 consecutive 5xx responses by default.
+- **HAProxy.** A software load balancer known for speed and detailed stats. `balance roundrobin` is the default; `balance leastconn` and `balance source` (client IP hash) are common alternatives. Health checks are set per server with `check inter 2s fall 3 rise 2`: probe every 2 s, down after 3 failures, up after 2 successes. `mode tcp` is layer 4 and `mode http` is layer 7. <Src id="haproxy-docs" />
+- **NGINX.** The `upstream` block defaults to round robin, with `least_conn`, `ip_hash`, and `hash $key consistent` as options. Open-source NGINX only does passive checks (`max_fails=1 fail_timeout=10s` by default); active health checks are an NGINX Plus feature. <Src id="nginx-upstream-docs" />
+- **AWS Elastic Load Balancing.** The Application Load Balancer is layer 7: it routes by path and host, uses round robin by default with "least outstanding requests" as an option, and checks targets every 30 s by default with an unhealthy threshold of 2. The Network Load Balancer is layer 4, preserves client IPs, and handles millions of connections per second. Connection draining is called deregistration delay and defaults to 300 s. <Src id="aws-alb-target-groups" />
+- **Envoy.** The proxy behind most service meshes. Its default policy is round robin, and `LEAST_REQUEST` uses power of two choices. It combines active health checks with *outlier detection*, which ejects a host after 5 consecutive 5xx responses by default. <Src id="envoy-outlier" />
 
 ## Trade-offs
 

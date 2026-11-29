@@ -22,6 +22,32 @@ sources:
     url: https://en.wikipedia.org/wiki/Robots.txt
     license: CC BY-SA 4.0
     use: reworded
+
+  - id: google-robots-intro
+    title: "Google Search Central, robots.txt introduction"
+    url: https://developers.google.com/search/docs/crawling-indexing/robots/intro
+    license: cited
+    use: reworded
+  - id: rfc-9309
+    title: "RFC 9309, Robots Exclusion Protocol"
+    url: https://www.rfc-editor.org/rfc/rfc9309
+    license: cited
+    use: reworded
+  - id: common-crawl-site
+    title: "Common Crawl"
+    url: https://commoncrawl.org/
+    license: cited
+    use: reworded
+  - id: scrapy-settings
+    title: "Scrapy Documentation, Settings"
+    url: https://docs.scrapy.org/en/latest/topics/settings.html
+    license: cited
+    use: reworded
+  - id: apache-nutch
+    title: "Apache Nutch"
+    url: https://nutch.apache.org/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the URL frontier?
     options:
@@ -261,10 +287,10 @@ Recrawling every page weekly wastes capacity on pages that never change and is t
 
 ## In the real world
 
-- **Googlebot** fetches `robots.txt` and generally caches it for up to 24 hours, reads only the first 500 KiB of it, and ignores the `crawl-delay` rule; instead it adjusts its crawl rate automatically, slowing down when a server returns errors or slows. RFC 9309 standardised the protocol in 2022.
-- **Common Crawl** runs public crawls of billions of pages, publishes them as WARC files (a standard archive format holding raw HTTP responses) on Amazon S3, and identifies its crawler as `CCBot`.
-- **Scrapy**, the Python crawling framework, exposes the knobs directly: `ROBOTSTXT_OBEY` (true in new projects), `CONCURRENT_REQUESTS_PER_DOMAIN` (default 8), `DOWNLOAD_DELAY` (default 0), and the AutoThrottle extension that adapts delay to server latency.
-- **Apache Nutch**, the open-source crawler behind early Hadoop, sets `fetcher.server.delay` to 5 seconds between requests to the same host by default and partitions its fetch list by host.
+- **Googlebot** fetches `robots.txt` and generally caches it for up to 24 hours, reads only the first 500 KiB of it, and ignores the `crawl-delay` rule; instead it adjusts its crawl rate automatically, slowing down when a server returns errors or slows. RFC 9309 standardised the protocol in 2022. <Src id="google-robots-intro" /> <Src id="rfc-9309" />
+- **Common Crawl** runs public crawls of billions of pages, publishes them as WARC files (a standard archive format holding raw HTTP responses) on Amazon S3, and identifies its crawler as `CCBot`. <Src id="common-crawl-site" />
+- **Scrapy**, the Python crawling framework, exposes the knobs directly: `ROBOTSTXT_OBEY` (true in new projects), `CONCURRENT_REQUESTS_PER_DOMAIN` (default 8), `DOWNLOAD_DELAY` (default 0), and the AutoThrottle extension that adapts delay to server latency. <Src id="scrapy-settings" />
+- **Apache Nutch**, the open-source crawler behind early Hadoop, sets `fetcher.server.delay` to 5 seconds between requests to the same host by default and partitions its fetch list by host. <Src id="apache-nutch" />
 
 ## Trade-offs
 

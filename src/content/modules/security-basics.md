@@ -51,6 +51,12 @@ sources:
     url: https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html
     license: AWS documentation
     use: reworded
+
+  - id: aws-waf-rate
+    title: "AWS WAF Developer Guide, Rate-based rule statement"
+    url: https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-rate-based.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: What does encryption in transit protect against?
     options:
@@ -196,7 +202,7 @@ The difference is about a factor of 10⁷ in attacker cost, from one design deci
 
 - **AWS KMS.** Keys are created and used inside KMS and never exported in plain form. Services such as S3, EBS and RDS use envelope encryption: KMS hands out a data key (`GenerateDataKey`), the service encrypts with it and stores only the encrypted copy of the key. Automatic rotation of customer-managed keys is off by default and, when enabled, rotates yearly by default; old key versions are kept so existing data still decrypts. <Src id="aws-kms" />
 - **HashiCorp Vault.** Beyond storing static secrets, its database secrets engine creates a fresh database user for each service on demand, with a lease (a time limit, `default_ttl` and `max_ttl` on the role) after which Vault revokes it. A leaked credential stops working on its own.
-- **AWS WAF and Cloudflare.** Both ship managed rule sets for common attacks such as SQL injection and XSS patterns, plus rate-based rules that block an IP once it exceeds a request count over a window (five minutes by default in AWS WAF). They are a useful outer layer, not a substitute for parameterised queries.
+- **AWS WAF and Cloudflare.** Both ship managed rule sets for common attacks such as SQL injection and XSS patterns, plus rate-based rules that block an IP once it exceeds a request count over a window (five minutes by default in AWS WAF). They are a useful outer layer, not a substitute for parameterised queries. <Src id="aws-waf-rate" />
 - **Let's Encrypt.** Made TLS free and automated. Certificates last 90 days, so renewal must be automated with an ACME client such as certbot (ACME is the protocol Let's Encrypt uses to prove you control the domain and fetch a certificate), and short lifetimes limit how long a stolen key stays useful.
 
 ## Trade-offs
