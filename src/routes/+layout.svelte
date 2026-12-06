@@ -11,12 +11,16 @@
 	import Search from '#lib/components/Search.svelte';
 	import { SITE_NAME } from '#lib/site.js';
 	import { hydrateProgress } from '#lib/progress-state.svelte.js';
+	import { hydrateMastery } from '#lib/mastery-state.svelte.js';
 	import { onMount } from 'svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 	let menuOpen = $state(false);
-	onMount(hydrateProgress);
+	onMount(() => {
+		hydrateProgress();
+		hydrateMastery();
+	});
 </script>
 
 <svelte:head>

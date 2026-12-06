@@ -1,0 +1,496 @@
+module: scaling-on-aws
+
+subskills:
+  - id: bottleneck-ladder
+    title: The bottleneck ladder
+    sectionAnchor: how-it-works
+    intro: 'Scale in steps: single box, split the database and move static files to S3 + CloudFront, stateless web tier behind a load balancer across AZs, cache + read replicas, then autoscaling, queues and write scaling. Each step is added only when a measured bottleneck demands it.'
+  - id: capacity-math
+    title: Capacity math for the ladder
+    sectionAnchor: capacity-estimates
+    intro: 'Turn DAU into requests per second (requests/day ÷ 86,400, times a peak factor), split reads from writes, and divide by per-server or per-replica capacity. The numbers tell you which tier breaks first and when.'
+  - id: stateless-tier
+    title: Stateless web tier
+    sectionAnchor: deep-dives
+    intro: 'A load balancer only helps once any server can serve any request: sessions move to Redis (or signed tokens) and uploads to S3. Sticky sessions hide the problem but lose users on crashes, scale-in and deploys.'
+  - id: read-scaling
+    title: Caches, replicas and their hazards
+    sectionAnchor: deep-dives
+    intro: 'A cache plus read replicas multiplies read capacity, but adds replication lag (fix read-your-own-writes by pinning the writer to the primary briefly) and stampedes when a hot key expires (fix with single-flight or early refresh).'
+  - id: elasticity-and-writes
+    title: Autoscaling, connections and write scaling
+    sectionAnchor: deep-dives
+    intro: 'Reactive autoscaling lags 3–5 minutes, so keep headroom and use scheduled scaling for known peaks. More servers means more database connections, so put RDS Proxy or PgBouncer in front. Past the write ceiling: federate by domain, move key-value tables to DynamoDB, and shard last.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [bottleneck-ladder]
+    prompt: 'A 500-user startup runs on one EC2 instance. What is the right first scaling step when the app and database start competing for CPU?'
+    options:
+      - 'Shard the database across several clusters'
+      - 'Move the database to RDS, static files to S3'
+      - 'Add a second region with active-active writes'
+      - 'Split the app into a set of microservices'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [stateless-tier]
+    prompt: 'After adding a load balancer in front of 4 servers, users get logged out every few clicks. What is the root cause?'
+    options:
+      - 'The load balancer strips session cookies'
+      - 'TLS ends at the load balancer, not the server'
+      - "Sessions live in each server's local memory"
+      - 'The servers sit in different Availability Zones'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [read-scaling]
+    prompt: 'A user saves their bio, refreshes 20 ms later and sees the old one. Reads go to an async read replica. What is happening?'
+    options:
+      - 'The replica has not applied the write yet'
+      - 'The primary lost the write on commit'
+      - 'The CDN cached the API response'
+      - 'The browser served the page from history'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [elasticity-and-writes, capacity-math]
+    prompt: 'Autoscaling grows the web tier from 10 to 80 servers, each with a 50-connection database pool. What breaks, and what fixes it?'
+    options:
+      - 'RDS hits its IOPS cap; move to a larger instance class'
+      - 'The load balancer runs out of targets; add a second one'
+      - 'CloudFront throttles the origin; raise the cache TTL'
+      - '4,000 connections swamp RDS; add RDS Proxy in front'
+    correct: 3
+
+probes:
+  # --- bottleneck-ladder ---
+  - id: ladder-1
+    subskill: bottleneck-ladder
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'At ~1 million users, dashboards show the RDS primary at 90% CPU, almost all of it from SELECT queries. Writes are modest. What is the smallest step that removes this bottleneck?'
+    options:
+      - text: 'Shard the database by user_id'
+        misconceptionTag: shard-for-reads
+        followUp:
+          prompt: 'The load is reads, not writes. Which is cheaper to add for read load?'
+          options:
+            - 'A cache and read replicas'
+            - 'A sharding scheme with routing'
+          correct: 0
+      - text: 'Add a cache and read replicas'
+      - text: 'Add more web servers to the pool'
+        misconceptionTag: wrong-tier
+        followUp:
+          prompt: 'The saturated component is the database. Do more web servers send it fewer queries?'
+          options:
+            - 'No, the same or more'
+            - 'Yes, fewer queries'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Your CTO says: "We will hit 10M users eventually, so let''s shard on day one and never think about it again." What is the strongest counter?'
+      options:
+        - 'Sharding is not supported on managed RDS, so it would mean self-hosting'
+        - 'It adds cross-shard joins and resharding pain before any metric needs it'
+      correct: 1
+      explanation: 'Every box adds failure modes and cost. Add complexity when measurements prove the simpler lever (cache, replicas, federation) is exhausted. Sharding is entirely possible on RDS; it is just premature.'
+    microExplanation: 'Name the saturated component first. Read-heavy primary load is fixed by caching and read replicas; sharding is for the write or storage ceiling, much later.'
+    referenceAnchor: how-it-works
+
+  - id: ladder-2
+    subskill: bottleneck-ladder
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: 'Spot the flaw: "In minute two of the interview I drew Kafka, 12 microservices, sharded Postgres and multi-region failover for a startup with 2,000 users."'
+    options:
+      - text: 'Kafka and sharded Postgres do not work well together'
+        misconceptionTag: tech-compat
+        followUp:
+          prompt: 'Is the problem an incompatibility, or that nothing here is justified yet?'
+          options:
+            - 'Nothing is justified yet'
+            - 'An incompatibility'
+          correct: 0
+      - text: 'Multi-region is fine, but the microservices are not'
+        misconceptionTag: partial-overbuild
+        followUp:
+          prompt: 'Which measured bottleneck at 2,000 users does multi-region remove?'
+          options:
+            - 'None that has been measured'
+            - 'CPU on the web server'
+          correct: 0
+      - text: 'No box is tied to a bottleneck measured at this scale'
+    correct: 2
+    microExplanation: 'Interviewers reward restraint: start with one box, say what breaks at each order of magnitude, and add only the component that fixes it.'
+    referenceAnchor: how-it-works
+
+  # --- capacity-math ---
+  - id: cap-1
+    subskill: capacity-math
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Peak reads are 30,000 req/s. Redis absorbs 90% of them. Each read replica comfortably serves 1,500 req/s. How many replicas do the cache misses need?'
+    answer: 2
+    unit: 'replicas'
+    tolerance: 0
+    misconceptions:
+      - min: 18
+        max: 22
+        tag: ignored-cache
+        followUp:
+          prompt: 'You divided all 30,000 reads by 1,500. How many reads miss the cache at a 90% hit rate?'
+          options:
+            - '3,000 req/s'
+            - '27,000 req/s'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Misses are 30,000 × (1 − 0.9). What do you divide that by?'
+      options:
+        - 'The per-replica capacity'
+        - 'The cache hit rate'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'The Redis cluster restarts and comes back empty during peak. What happens to the 2 replicas?'
+      options:
+        - 'They take all 30,000 req/s, 10× their capacity'
+        - 'They scale out automatically to match the load'
+      correct: 0
+      explanation: 'A cache that absorbs 90% of traffic creates a 10× cliff when it is cold. Plan for warm-up, request coalescing or load shedding; replicas do not add themselves.'
+    microExplanation: '30,000 × 0.1 = 3,000 req/s of misses; 3,000 ÷ 1,500 = 2 replicas.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-math
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'At 10M DAU and 100 requests per user per day, why do we estimate ~11,600 req/s average?'
+    options:
+      - text: '10M × 100 = 1B per day, ÷ 86,400 seconds'
+      - text: 'Each user sends about one request per second'
+        misconceptionTag: per-user-rate
+        followUp:
+          prompt: 'If 10M users each sent 1 req/s, what would the total be?'
+          options:
+            - '10 million req/s'
+            - '11,600 req/s'
+          correct: 0
+      - text: '10M users ÷ 86,400 seconds in a day'
+        misconceptionTag: dropped-multiplier
+        followUp:
+          prompt: '10,000,000 ÷ 86,400 is about 116. What factor is missing?'
+          options:
+            - 'Requests per user per day'
+            - 'The 3× peak factor'
+          correct: 0
+    correct: 0
+    microExplanation: 'Daily requests ÷ 86,400 gives the average rate; multiply by a peak factor (here 3×, ~35,000 req/s) to size capacity.'
+    referenceAnchor: capacity-estimates
+
+  # --- stateless-tier ---
+  - id: state-1
+    subskill: stateless-tier
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why is moving sessions to ElastiCache better than turning on ALB sticky sessions?'
+    options:
+      - text: 'Sticky sessions stop working once traffic is HTTPS'
+        misconceptionTag: sticky-https
+        followUp:
+          prompt: 'ALB stickiness works over HTTPS. What happens to users pinned to a server that scale-in terminates?'
+          options:
+            - 'They lose their session'
+            - 'Their session moves with them'
+          correct: 0
+      - text: 'A Redis lookup is faster than reading local RAM'
+        misconceptionTag: redis-faster
+        followUp:
+          prompt: 'Local RAM beats a network hop. So is the gain speed, or that any server can serve any request?'
+          options:
+            - 'Any server can serve any request'
+            - 'Speed'
+          correct: 0
+      - text: 'Every server becomes interchangeable, so none loses users'
+    correct: 2
+    devilsAdvocate:
+      prompt: "Doesn't a single Redis node just become the new single point of failure for logins?"
+      options:
+        - 'Yes, unless Redis is replicated across AZs with failover'
+        - 'No, because sessions can be rebuilt from the database'
+      correct: 0
+      explanation: 'Moving state out of the web tier only helps if the place it moves to is itself replicated across AZs (or sessions become signed tokens).'
+    microExplanation: 'Stateless servers are what make load balancing, autoscaling and zero-downtime deploys work. Sticky sessions keep state on the server and lose it with the server.'
+    referenceAnchor: deep-dives
+
+  - id: state-2
+    subskill: stateless-tier
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: "Sessions are in Redis, but users upload profile photos to the web server's local disk. Autoscaling adds 3 servers. What do users see?"
+    options:
+      - text: 'Photos load on some requests and 404 on others'
+      - text: 'Everything works, since sessions are external'
+        misconceptionTag: sessions-only
+        followUp:
+          prompt: 'Is a session the only state a server holds? Where does the photo file live?'
+          options:
+            - "On one server's disk"
+            - 'In Redis with the session'
+          correct: 0
+      - text: 'The load balancer syncs the files between servers'
+        misconceptionTag: lb-syncs-files
+        followUp:
+          prompt: 'Does a load balancer route requests, or replicate files?'
+          options:
+            - 'It only routes requests'
+            - 'It replicates files'
+          correct: 0
+    correct: 0
+    microExplanation: 'Stateless means no session, file or lock lives on the server. Uploads go to S3 (ideally via pre-signed URLs) so every server sees the same data, and nothing vanishes when a server is terminated.'
+    referenceAnchor: deep-dives
+
+  # --- read-scaling ---
+  - id: read-1
+    subskill: read-scaling
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A user edits their bio and sometimes sees the old one on refresh because reads go to a lagging replica. Which fix keeps replicas serving everyone else?'
+    options:
+      - text: 'Make every read replica synchronous'
+        misconceptionTag: sync-everything
+        followUp:
+          prompt: 'Synchronous replicas slow every write. Who actually needs fresh data here?'
+          options:
+            - 'Only the user who wrote'
+            - 'Every user'
+          correct: 0
+      - text: 'Send all reads to the primary instead'
+        misconceptionTag: primary-only
+        followUp:
+          prompt: 'If all reads go to the primary, what are the replicas for?'
+          options:
+            - 'Nothing; capacity drops to one node'
+            - 'Backups only, which is fine'
+          correct: 0
+      - text: 'Read from the primary just after a write'
+    correct: 2
+    microExplanation: 'Read-your-own-writes only matters for the writer. A short flag (cookie or Redis timestamp) pins their reads to the primary for a few seconds while everyone else keeps reading replicas.'
+    referenceAnchor: deep-dives
+
+  - id: read-2
+    subskill: read-scaling
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'The `feed:frontpage` key expires at 30,000 req/s. What happens in the next 50 ms, and what prevents it?'
+    options:
+      - text: 'A stampede on the database; use single-flight'
+      - text: 'Redis reloads the key from the database itself'
+        misconceptionTag: cache-self-refresh
+        followUp:
+          prompt: 'In cache-aside, who loads the value on a miss?'
+          options:
+            - 'The application'
+            - 'Redis'
+          correct: 0
+      - text: 'Only the first request misses; others wait'
+        misconceptionTag: auto-coalesce
+        followUp:
+          prompt: 'Without a lock in your code, do other requests know a load is in flight?'
+          options:
+            - 'No, each queries the database'
+            - 'Yes, Redis tells them'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not just set the hot key to never expire?'
+      options:
+        - 'It never goes stale, since every write rewrites it'
+        - 'It goes stale and still stampedes on a cold start'
+      correct: 1
+      explanation: 'No TTL trades stampedes for stale data unless every write invalidates it, and a cold restart still stampedes. Refresh hot keys in the background before they expire.'
+    microExplanation: 'A hot key expiring turns one cache miss into thousands of identical database queries. Let one request rebuild the key (single-flight, early refresh or jittered TTLs) while the others wait or get the stale value.'
+    referenceAnchor: deep-dives
+
+  # --- elasticity-and-writes ---
+  - id: elastic-1
+    subskill: elasticity-and-writes
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Autoscaling scales the app tier to 60 servers, each with a 40-connection database pool. How many connections does RDS see?'
+    answer: 2400
+    unit: 'connections'
+    tolerance: 0
+    misconceptions:
+      - min: 40
+        max: 100
+        tag: pool-is-global
+        followUp:
+          prompt: 'Is the pool shared by all servers, or does each server open its own?'
+          options:
+            - 'Each server has its own'
+            - 'One pool is shared'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply servers by the per-server pool size. What is 60 × 40?'
+      options:
+        - '2,400'
+        - '240'
+      correct: 0
+    microExplanation: '60 × 40 = 2,400 connections. Connection count grows with the web tier, which is why RDS Proxy or PgBouncer sits in front of the database.'
+    referenceAnchor: deep-dives
+
+  - id: elastic-2
+    subskill: elasticity-and-writes
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Writes are saturating our largest RDS primary, so our first move is to shard every table by user_id."'
+    options:
+      - text: 'user_id is a poor shard key for most tables'
+        misconceptionTag: bad-key-claim
+        followUp:
+          prompt: 'user_id is a common, reasonable shard key. Is the problem the key, or the order of steps?'
+          options:
+            - 'The order of steps'
+            - 'The key'
+          correct: 0
+      - text: 'Federate and move key-value tables first'
+      - text: 'Keep moving to a bigger instance class'
+        misconceptionTag: vertical-forever
+        followUp:
+          prompt: 'It is already the largest instance. Can vertical scaling go further?'
+          options:
+            - 'No, it has hit the ceiling'
+            - 'Yes, indefinitely'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A flash crowd brings 10× traffic in 30 seconds and reactive autoscaling takes 4 minutes. What carries you through?'
+      options:
+        - 'A lower CPU target so autoscaling triggers sooner'
+        - 'Edge caching, queued writes and spare headroom'
+      correct: 1
+      explanation: 'A lower target still needs minutes to boot instances. Absorb reads at the edge, buffer writes in SQS, keep headroom, and schedule scaling ahead of known launches.'
+    microExplanation: 'Past the write ceiling, go cheapest first: federation, then DynamoDB for key-value workloads, then shard the remaining huge relational tables.'
+    referenceAnchor: deep-dives
+
+teachIt:
+  bottleneck-ladder:
+    prompt: 'Explain in 2–3 sentences how you would grow a system from 1 to 10 million users in an interview.'
+    rubric:
+      - 'Starts from a single box and adds components one step at a time'
+      - 'Ties each step to a named, measured bottleneck'
+      - 'Mentions the main rungs: split DB/static, stateless + LB, cache + replicas, autoscaling/queues/write scaling'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Each step fixes the bottleneck the metrics show; you do not add sharding until writes hit the ceiling."'
+        - '"Since you will reach 10M users, draw the final architecture first and build it all up front."'
+      correct: 1
+      explanation: 'Building the final architecture up front adds cost and failure modes before any bottleneck justifies them.'
+  capacity-math:
+    prompt: 'Explain how you turn daily active users into the number of app servers you need.'
+    rubric:
+      - 'Daily requests ÷ 86,400 for the average rate'
+      - 'Multiply by a peak factor'
+      - 'Divide by per-server capacity with headroom'
+    flawCheck:
+      prompt: 'Which estimate is flawed?'
+      options:
+        - '"10M DAU × 100 requests = 1B/day ≈ 11,600 req/s, ~35,000 at peak, so ~70 servers."'
+        - '"10M DAU means 10M req/s, so we need 20,000 servers at 500 req/s each."'
+      correct: 1
+      explanation: 'Users are not requests per second. Convert daily requests to a per-second rate first.'
+  stateless-tier:
+    prompt: 'Explain why web servers must be stateless before you add a load balancer and autoscaling.'
+    rubric:
+      - 'Any server must be able to serve any request'
+      - 'Sessions go to Redis or signed tokens; uploads go to S3'
+      - 'Explains why sticky sessions fail on crash, scale-in or deploy'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Sticky sessions solve statelessness permanently, so sessions can stay on the servers."'
+        - '"Once no session or file lives on a server, autoscaling can add or kill servers freely."'
+      correct: 0
+      explanation: 'Sticky sessions keep state on one server, so users lose it whenever that server goes away.'
+  read-scaling:
+    prompt: 'Explain what a cache and read replicas buy you, and the two hazards they introduce.'
+    rubric:
+      - 'Multiplies read capacity and takes load off the primary'
+      - 'Replication lag breaks read-your-own-writes; fix by pinning the writer briefly'
+      - 'Hot key expiry causes a stampede; fix with single-flight or early refresh'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Replicas are always up to date, so users always see their own writes."'
+        - '"Replicas lag, so the user who just wrote should briefly read the primary."'
+      correct: 0
+      explanation: 'Async replicas lag behind the primary, so a user can read stale data right after writing.'
+  elasticity-and-writes:
+    prompt: 'Explain two hidden problems with autoscaling, and the order of steps once writes outgrow one primary.'
+    rubric:
+      - 'Warm-up lag of minutes; keep headroom and use scheduled scaling'
+      - 'Connection count grows with servers; use RDS Proxy or PgBouncer'
+      - 'Write scaling order: federation, DynamoDB for key-value, shard last'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Autoscaling reacts instantly, so a 10× spike needs no headroom or buffering."'
+        - '"Autoscaling needs minutes to add capacity, so keep headroom and buffer writes."'
+      correct: 0
+      explanation: 'Reactive autoscaling takes 3–5 minutes to detect load, boot and pass health checks.'
+
+capstone:
+  title: 'Grow a photo-sharing app from 50k to 5M users'
+  scenario: 'Your photo-sharing app runs on one EC2 instance with a local Postgres database and serves uploaded photos from local disk. It has 50,000 users and is about to be featured on national TV.'
+  subskills:
+    [
+      bottleneck-ladder,
+      stateless-tier,
+      read-scaling,
+      elasticity-and-writes,
+      capacity-math,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Before adding more web servers, what must change?'
+      options:
+        - 'Nothing yet; put a load balancer in front first'
+        - 'Move sessions, photos and the database off the box'
+        - 'Shard Postgres by user_id across two instances'
+      correct: 1
+      explanation: 'Postgres goes to RDS, photos to S3 + CloudFront, sessions to Redis. Without moving state out, a load balancer sends users to servers that lack their session and photos.'
+    - type: numeric
+      prompt: 'The TV spot brings a peak of 24,000 req/s. Each server handles 400 req/s. How many servers do you need at peak?'
+      answer: 60
+      unit: 'servers'
+      tolerance: 0.1
+      explanation: '24,000 ÷ 400 = 60 servers.'
+    - type: choice
+      prompt: 'Those 60 servers each open a 50-connection pool, and RDS starts refusing connections. What do you add?'
+      options:
+        - 'RDS Proxy in front of the database'
+        - 'A second Application Load Balancer'
+        - 'A longer CloudFront cache TTL'
+      correct: 0
+      explanation: '60 × 50 = 3,000 connections; a pooler multiplexes them onto a bounded pool so the database-side count stays flat.'
+    - type: choice
+      prompt: 'Reads now saturate the primary and users sometimes see an old caption right after editing. What is the complete fix?'
+      options:
+        - 'Make every replica synchronous'
+        - 'Shard the photos table by user'
+        - 'Replicas, plus pin writers briefly'
+      correct: 2
+      explanation: "A cache and read replicas scale reads; pinning a writer's reads to the primary for a few seconds restores read-your-own-writes without giving up replicas."

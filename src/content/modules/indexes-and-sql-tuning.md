@@ -1,6 +1,7 @@
 ---
 slug: indexes-and-sql-tuning
 title: Indexes and SQL tuning
+socratic: true
 section: databases
 readFirst:
   - relational-and-acid
@@ -82,6 +83,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import BTreeFlow from '#lib/diagrams/BTreeFlow.svelte';
 </script>
 
@@ -118,6 +122,31 @@ Index the columns that queries filter, join, group and sort on: columns in `WHER
 
 Some query patterns stop an index being used even when one exists: wrapping the column in a function (`WHERE LOWER(email) = ?` with an index on `email`), a leading wildcard (`LIKE '%son'`), or comparing a column with a value of a different type. The fix is to rewrite the query or index the expression itself.
 
+<SocraticStep
+label="Choose the column order"
+prompt="This runs 5,000 times a second on a 50-million-row `orders` table: `WHERE user_id = 4812 AND created_at >= '2026-01-01' ORDER BY created_at DESC LIMIT 20`. Which index makes it fastest?"
+options={[
+'`(user_id, created_at)`',
+'`(created_at, user_id)`',
+'`(user_id)` and `(created_at)` separately'
+]}
+correct={0}
+nudge="If `created_at` comes first, the index walks every user’s orders since January and throws away almost all of them. What if `user_id` comes first?"
+devilsAdvocate={{
+		prompt: 'Why is one composite index better here than the two single-column indexes?',
+		options: [
+			'With two indexes the planner must read all of the user’s orders and sort them, or merge two large index scans',
+			'Each extra index forces a separate pass over the table, so two indexes read the matching rows from disk twice'
+		],
+		correct: 0,
+		note: 'One composite index in the right order narrows to the user and returns rows already sorted, with no sort step.'
+	}}
+>
+
+Equality columns go first and the range or sort column after. With `(user_id, created_at)` the database jumps to that user’s slice, where entries are already in date order, reads the newest 20 and stops. <Src id="wiki-index" />
+
+</SocraticStep>
+
 ### What indexes cost
 
 Every index is a copy of some columns, so it uses disk and, to be fast, memory. <Src id="primer" /> Every `INSERT`, `UPDATE` of an indexed column, and `DELETE` must update every index on the table, so writes get slower as indexes pile up. <Src id="primer" /> When bulk-loading a large table, it is often faster to drop indexes, load, and rebuild them once. <Src id="primer" />
@@ -125,6 +154,31 @@ Every index is a copy of some columns, so it uses disk and, to be fast, memory. 
 ### Reading a query plan
 
 The **<Term id="query-planner">query planner</Term>** decides how to run each query: which index to use, in which order to join tables, whether to sort or read an index already in order. It decides using statistics about each table, such as row counts and how values are distributed. `EXPLAIN` shows the plan it chose and `EXPLAIN ANALYZE` also runs the query and shows real times and row counts. The words to look for are *Seq Scan* or *type: ALL* (reading the whole table), *Index Scan* (using an index), *Index Only Scan* (covering index), and a big gap between estimated and actual rows, which means the statistics are stale and the planner is guessing.
+
+<SocraticStep
+label="Fix slow deep pagination"
+prompt="A feed pages with `ORDER BY created_at DESC LIMIT 20 OFFSET 100000`, with an index on `(user_id, created_at)`. Pages get slower the deeper the user goes. Why, and what fixes it?"
+options={[
+'The database still walks and discards the 100,000 earlier entries; page by the last seen `(created_at, id)` instead',
+'The planner drops the index once `OFFSET` passes about 10% of the rows; force it with a hint on every page query',
+'Large offsets push the sort onto disk; raise the memory allowed for sorting so the deep pages sort in memory'
+]}
+correct={0}
+nudge="A B-tree knows key values, not row positions. To skip 100,000 rows it has to count through them. What if the client sent the last row’s values instead?"
+devilsAdvocate={{
+		prompt: 'What does a cursor (keyset) design give up compared with numbered pages?',
+		options: [
+			'Jumping straight to an arbitrary page such as page 47; it suits next, previous and infinite scroll',
+			'Sorting by anything other than the primary key, since the cursor must be a single unique column'
+		],
+		correct: 0,
+		note: 'Keyset pagination costs the same at any depth and does not skip or repeat rows under inserts, but it cannot jump to page N.'
+	}}
+>
+
+`OFFSET N` costs O(N) even with a perfect index, because a B-tree does not count rows per subtree. Keyset pagination uses the last seen `(created_at, id)` in the `WHERE` clause, so every page starts with one O(log n) descent into the index. <Src id="wiki-btree" />
+
+</SocraticStep>
 
 ### Tightening the schema
 
@@ -157,6 +211,15 @@ LIMIT 20;
 **Step 3, composite index.** A power user with 40,000 orders still takes 300 ms, because the database fetches and sorts all 40,000 to return 20. Replace the index with `(user_id, created_at)`. Now entries for user 42 are already in date order; the database walks to the newest end and reads exactly 20 entries. Time is about **1 ms** for every user, however many orders they have.
 
 **Step 4, covering index.** The query still visits 20 table rows for `id`, `status` and `total`. `CREATE INDEX ON orders (user_id, created_at) INCLUDE (id, status, total)` in PostgreSQL gives an index-only scan; PostgreSQL indexes do not carry the primary key implicitly, so `id` must be included too. In MySQL InnoDB, every secondary index already stores the primary key, so adding `status` and `total` as trailing key columns is enough, about **0.3 ms**. The index is roughly 50 bytes per entry × 50 million rows ≈ **2.5 GB**, which fits in cache alongside the hot part of the table.
+
+<Checkpoint
+	prompt="Each insert writes 1 table page plus 1 page per index, and the table has 9 indexes. You drop the 4 that are never used. By what percentage does write I/O per insert fall?"
+	answer={40}
+	unit="%"
+	tolerance={0.05}
+	nudge="Count page writes per insert before and after."
+	explanation="From 10 page writes to 6: 4 ÷ 10 = 40% less write I/O, plus about 6 GB of disk and cache back."
+/>
 
 **Step 5, the write bill.** The table takes **3,000 inserts/s** and has accumulated **9 indexes** over the years, so each insert does 1 table write plus 9 index writes. Index usage statistics (`pg_stat_user_indexes.idx_scan = 0`) show 4 indexes have not been used in a month. Dropping them takes each insert from 10 page writes to 6, about **4/10 = 40% less write I/O**, and frees around 6 GB of disk and cache (four indexes at roughly 1.5 GB each).
 
@@ -194,23 +257,43 @@ The database went from collapsing to idle without new hardware. Only after this 
 
 ### Why not index every column?
 
+<FollowUpProbe>
+
 Because each index is paid for on every write and in memory. Ten indexes mean ten extra structures to update per insert, and indexes that do not fit in memory make both reads and writes hit disk. Index for the queries you actually run, prefer composite indexes that serve several of them, and drop indexes the statistics show are unused.
+
+</FollowUpProbe>
 
 ### When does the database ignore an index you created?
 
+<FollowUpProbe>
+
 When it estimates a scan is cheaper, which is true when the filter matches a large share of rows, when the table is tiny, or when statistics are stale and the estimate is wrong. It also cannot use it when the query wraps the column in a function, casts it, or uses a leading wildcard. `EXPLAIN ANALYZE` shows which case you are in.
+
+</FollowUpProbe>
 
 ### B-tree or hash index?
 
+<FollowUpProbe>
+
 A hash index answers only equality (`=`), but a B-tree answers equality, ranges, prefixes and sorted order, at nearly the same lookup cost. So B-tree is almost always the right default. Hash structures shine in [key-value stores](/modules/key-value-store), where every lookup is by exact key.
+
+</FollowUpProbe>
 
 ### How do LSM trees differ from B-trees?
 
+<FollowUpProbe>
+
 An LSM tree (used by Cassandra, RocksDB and others) buffers writes in memory and flushes them as sorted files, merging files in the background. Writes are sequential and very fast, but a read may check several files, helped by [Bloom filters](/modules/probabilistic-data-structures). B-trees update pages in place, giving steadier reads at the cost of slower random writes. See [NoSQL types](/modules/nosql-types) and [storage engines](/modules/storage-engines).
+
+</FollowUpProbe>
 
 ### How do you add an index to a huge table in production?
 
+<FollowUpProbe>
+
 Build it online so writes keep flowing: `CREATE INDEX CONCURRENTLY` in PostgreSQL, `ALGORITHM=INPLACE, LOCK=NONE` in MySQL, or a tool like gh-ost or pt-online-schema-change. Do it at low traffic, watch replication lag, because replicas build the index too, and check the plan afterwards.
+
+</FollowUpProbe>
 
 ## Go deeper
 

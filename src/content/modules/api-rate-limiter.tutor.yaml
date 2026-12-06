@@ -1,0 +1,383 @@
+module: api-rate-limiter
+
+subskills:
+  - id: algorithms-and-bursts
+    title: Rate-limiting algorithms & bursts
+    sectionAnchor: deep-dives
+    intro: 'Fixed window counters use 1 integer but allow 2x bursts across window edges. Sliding window logs are exact but burn RAM at high limits. Token bucket (2 numbers: tokens + timestamp) and sliding window counters (2 integers) give smooth, memory-efficient limits.'
+  - id: distributed-atomicity
+    title: Shared Redis state & atomic Lua scripts
+    sectionAnchor: deep-dives
+    intro: 'Per-gateway counters let callers multiply limits by N gateways. Storing counters in sharded Redis makes limits global, and running check-and-decrement inside an atomic Redis Lua script eliminates read-modify-write races in 1 RTT.'
+  - id: sizing-and-hot-callers
+    title: Capacity sizing & hot-caller protection
+    sectionAnchor: capacity-estimates
+    intro: 'Rate-limiter RAM is tiny (~200 B/caller -> a few GB total), so Redis cluster size is driven by peak ops/s (300k/s -> 6-8 shards). Protect a single Redis shard from a 100k/s attacker using a short local deny cache on each gateway.'
+  - id: failure-and-multi-region
+    title: Fail-open/closed & multi-region trade-offs
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Set tight 5-10 ms Redis timeouts and explicit failure modes: fail-open (allow + local fallback) for revenue APIs, fail-closed (reject) for login/OTP/expensive endpoints. Across regions, use local Redis + async delta sync rather than cross-ocean RPCs.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [distributed-atomicity]
+    prompt: "Why do distributed API gateways store rate-limit counters in a shared Redis cluster instead of only in each gateway's local RAM?"
+    options:
+      - 'Local RAM cannot store integers'
+      - 'With 50 gateways behind a load balancer, local counters let a caller get up to 50x the allowed limit — shared Redis enforces one global count'
+      - 'Redis removes the need to return HTTP 429'
+      - 'HTTP gateways cannot run in memory'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [algorithms-and-bursts]
+    prompt: 'What is the main weakness of a fixed-window rate limiter (e.g. 100 req/min)?'
+    options:
+      - 'It uses too much RAM per caller'
+      - 'A caller can send 100 requests at 12:00:59 and 100 at 12:01:01 — pushing 2x the limit (200 requests) in 2 seconds across the window boundary'
+      - 'It cannot return `Retry-After`'
+      - 'It requires PostgreSQL'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [sizing-and-hot-callers, failure-and-multi-region]
+    prompt: 'At 300,000 API checks/s across 10M callers (~2M active/min at ~200 B each), what actually drives how many Redis shards you need — RAM or ops/s?'
+    options:
+      - 'Ops/s (300k/s needs ~6-8 Redis shards at 50k safe Lua ops/s each), whereas active RAM is tiny (~400 MB)'
+      - 'RAM (2M active callers need 50 TB of RAM)'
+      - 'Neither — 1 single Redis node handles 10 million Lua ops/s'
+      - 'Disk I/O'
+    correct: 0
+
+probes:
+  # --- algorithms-and-bursts ---
+  - id: rl-alg-1
+    subskill: algorithms-and-bursts
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We need exact rate limiting for our public API allowing 10,000 requests/min across 1 million active users, so we'll use a Redis Sorted Set Sliding Window Log.'"
+    options:
+      - text: 'Storing every request timestamp for 1M users × 10k req/min requires billions of entries (tens/hundreds of GB of RAM); use a Token Bucket or Sliding Window Counter (just 2 numbers per caller)'
+      - text: 'Redis does not have Sorted Sets'
+        misconceptionTag: redis-no-zset
+        followUp:
+          prompt: 'Redis DOES have Sorted Sets (`ZADD`), which store 1 entry per request. Multiply 1 million active users by 10,000 timestamps each — what breaks?'
+          options:
+            - 'Massive RAM explosion — Token Bucket or Sliding Window Counter uses only 2 numbers per caller'
+            - 'Nothing'
+          correct: 0
+      - text: 'Sliding window logs allow 2x boundary bursts'
+        misconceptionTag: log-boundary-burst
+        followUp:
+          prompt: 'Sliding window logs are actually exact (no 2x burst) — their fatal flaw at 10,000 req/min × 1M users is memory. How much state does a Token Bucket need per caller instead?'
+          options:
+            - 'Just 2 numbers (`tokens` and `last_refill_ms`)'
+            - '10,000 timestamps'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS a Sliding Window Log (Redis Sorted Set) actually a perfectly fine choice?'
+      options:
+        - 'Strict, very low-rate security limits (like 5 failed `POST /login` attempts per 15 minutes) where storing 5 timestamps per IP uses almost zero RAM'
+        - 'For 100,000 req/min high-volume APIs'
+      correct: 0
+      explanation: 'At 5 timestamps per key, memory is tiny and exactness is worth it; at 10,000 req/min, use Token Bucket or Sliding Window Counter.'
+    microExplanation: 'Token bucket and sliding window counter use O(1) memory (2 numbers per caller) while avoiding fixed-window 2× boundary bursts; reserve sliding window logs for low-rate strict limits.'
+    referenceAnchor: deep-dives
+
+  - id: rl-alg-2
+    subskill: algorithms-and-bursts
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'A caller has a fixed-window limit of 100 requests per minute. They send 100 requests at `12:00:59` and 100 requests at `12:01:01`. What happens?'
+    options:
+      - text: 'All 200 requests succeed in 2 seconds because `12:00` and `12:01` are two separate fixed buckets'
+      - text: 'The second 100 requests return `429 Too Many Requests`'
+        misconceptionTag: fixed-blocks-edge
+        followUp:
+          prompt: 'At `12:01:00`, the fixed-window counter resets to `0` (`rl:user:12:01`). So when 100 requests arrive at `12:01:01`, what does the new counter read?'
+          options:
+            - '0 -> all 100 are allowed, letting 200 through in 2 seconds'
+            - '100 -> rejected'
+          correct: 0
+      - text: 'Redis crashes'
+        misconceptionTag: fixed-crashes-redis
+        followUp:
+          prompt: 'Fixed windows work fine in Redis; why is the `12:00:59` + `12:01:01` pattern called the boundary burst bug?'
+          options:
+            - 'Because it lets up to 2x the intended rate slip through across the window edge'
+            - 'Because it crashes Redis'
+          correct: 0
+    correct: 0
+    microExplanation: 'Fixed windows reset abruptly at boundary ticks, allowing up to 2× the nominal rate in a brief cross-boundary burst.'
+    referenceAnchor: deep-dives
+
+  # --- distributed-atomicity ---
+  - id: rl-at-1
+    subskill: distributed-atomicity
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do production Redis token-bucket rate limiters run inside an **atomic Lua script (`EVALSHA`)** instead of doing `GET tokens`, computing in gateway code, and running `SET tokens`?'
+    options:
+      - text: 'Separate `GET` + `SET` allows two concurrent gateways to both read `tokens = 1` and allow both requests (race condition), and costs 2+ RTTs; a Lua script runs read-refill-branch-write atomically in 1 RTT'
+      - text: 'Redis does not support `GET` and `SET` commands'
+        misconceptionTag: redis-no-get-set
+        followUp:
+          prompt: 'If Gateway A and Gateway B both call `GET tokens` simultaneously when `tokens = 1`, what do both gateways see?'
+          options:
+            - 'Both see `1` and both allow the request — an atomic Lua script prevents interleaving in 1 RTT'
+            - 'Gateway B sees `0`'
+          correct: 0
+      - text: 'Lua scripts bypass the network'
+        misconceptionTag: lua-no-network
+        followUp:
+          prompt: 'A Lua script still takes 1 network RTT to Redis — why is it still faster and safer than `GET` + `SET`?'
+          options:
+            - '1 RTT instead of 2+, and single-threaded atomic execution with zero read-modify-write races'
+            - '0 RTT'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why is a Redis Lua script also better than Redis `MULTI/EXEC` transactions for a token bucket?'
+      options:
+        - 'A token bucket must read `tokens` and `last_refill_ms`, compute refill, and conditionally branch (`if tokens >= 1`) — `MULTI/EXEC` cannot branch on read results without optimistic `WATCH` retry loops'
+        - 'Because `MULTI/EXEC` is deprecated in Redis'
+      correct: 0
+      explanation: 'Lua supports conditional branching atomically in 1 RTT without `WATCH` contention retries.'
+    microExplanation: 'Redis Lua scripts execute read-refill-check-decrement atomically in 1 RTT with zero race conditions and no optimistic retry loops.'
+    referenceAnchor: deep-dives
+
+  - id: rl-at-2
+    subskill: distributed-atomicity
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why should the gateway cache rate-limit **rules** locally in RAM (refreshed via pub/sub or polling) instead of querying PostgreSQL on every incoming API request?'
+    options:
+      - text: 'Rules change rarely (a few hundred/thousand rows), so caching them in gateway RAM makes rule matching take nanoseconds with zero DB I/O on the 300k/s hot path'
+      - text: 'PostgreSQL cannot store JSON rules'
+        misconceptionTag: pg-no-rules
+        followUp:
+          prompt: 'At 300,000 API requests/s, what happens to PostgreSQL if every request queries the `rate_limit_rules` table?'
+          options:
+            - '300k QPS melts Postgres and adds latency — local gateway RAM caching drops rule-lookup I/O to zero'
+            - 'Postgres handles 300k QPS effortlessly'
+          correct: 0
+      - text: 'Rules cannot be updated if cached in RAM'
+        misconceptionTag: rules-cant-refresh
+        followUp:
+          prompt: 'How do gateways pick up a changed rule within seconds while still serving 300k/s from local RAM?'
+          options:
+            - 'Subscribe to rule-change pub/sub events or poll config every 10 seconds'
+            - 'Restart the gateways manually'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keep slowly changing rate-limit rules in local gateway RAM (refreshed asynchronously) so only live counters touch Redis.'
+    referenceAnchor: data-model
+
+  # --- sizing-and-hot-callers ---
+  - id: rl-sz-1
+    subskill: sizing-and-hot-callers
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your API peaks at 300,000 checks/s, and each Redis shard safely executes 50,000 atomic Lua scripts/s at 50% headroom. What is the minimum number of Redis shards required?'
+    answer: 6
+    unit: 'shards'
+    tolerance: 0.1
+    defaultFollowUp:
+      prompt: 'Divide 300,000 checks/s by 50,000 safe ops/s per Redis shard.'
+      options:
+        - '6 shards'
+        - '60 shards'
+        - '2 shards'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Even with 8 Redis shards, one rogue attacker sends 100,000 req/s from a single API key, hammering Shard 3 alone. How do you stop that single key from saturating Shard 3?'
+      options:
+        - "Once Redis returns `429` for that key, cache a short 1-5 s local deny entry in each gateway's RAM so repeat attack traffic is rejected locally without touching Redis"
+        - 'Add 100 more Redis shards'
+      correct: 0
+      explanation: "More shards don't help a single hot key; a short local gateway deny cache sheds 99%+ of repeat blocked traffic at the gateway."
+    microExplanation: 'Size Redis shards from peak ops/s (not just RAM), and add a short local gateway deny cache so abusive hot callers cannot melt a single Redis shard.'
+    referenceAnchor: capacity-estimates
+
+  - id: rl-sz-2
+    subskill: sizing-and-hot-callers
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'At 2 million requests/s across 100 gateways, even 1 Redis RPC per request feels expensive. How does **local token-batch leasing** cut Redis traffic 10x, and what does it trade?'
+    options:
+      - text: 'Each gateway reserves 10 tokens at a time from Redis and decrements locally in RAM, cutting Redis RPCs 10x at the cost of slight temporary imprecision across gateways'
+      - text: 'Gateways skip rate limiting 9 out of 10 requests randomly'
+        misconceptionTag: skip-90-percent
+        followUp:
+          prompt: 'Instead of skipping limits, if a gateway pulls a small batch of 10 tokens from Redis and hands them out locally before refilling, how many Redis calls do 10 requests take?'
+          options:
+            - '1 Redis call instead of 10 (10x less Redis load, tiny boundary imprecision)'
+            - '10 Redis calls'
+          correct: 0
+      - text: 'It makes Redis completely unnecessary'
+        misconceptionTag: batch-no-redis
+        followUp:
+          prompt: 'Where do gateways lease each batch of 10 tokens from?'
+          options:
+            - 'From the central Redis cluster — just 10x less frequently'
+            - 'Nowhere'
+          correct: 0
+    correct: 0
+    microExplanation: 'Leasing small token batches per gateway slashes central Redis ops by an order of magnitude at extreme scale, trading tiny local over/under-allocation.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  # --- failure-and-multi-region ---
+  - id: rl-fm-1
+    subskill: failure-and-multi-region
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Your Redis cluster becomes unreachable for 30 seconds. How should the gateway handle (A) `GET /v1/products` on a public storefront vs. (B) `POST /v1/send-sms-otp` (which costs $0.05/SMS and is a frequent fraud target)?'
+    options:
+      - text: 'Fail-open (with a conservative local fallback) on `GET /v1/products` to keep revenue flowing, and fail-closed on `POST /v1/send-sms-otp` to prevent unbounded SMS fraud'
+      - text: 'Fail-closed on every endpoint so the entire storefront goes offline'
+        misconceptionTag: always-fail-closed
+        followUp:
+          prompt: 'If Redis blips for 30 seconds, should your entire revenue storefront go down, or should public browse endpoints fail open while high-risk fraud endpoints fail closed?'
+          options:
+            - 'Per-endpoint policy: fail-open on storefront reads, fail-closed on SMS/login fraud targets'
+            - 'Take down the whole storefront'
+          correct: 0
+      - text: 'Wait 60 seconds for Redis to recover on every request'
+        misconceptionTag: wait-60s-redis
+        followUp:
+          prompt: 'What happens to your API gateway worker threads if every request waits 60 seconds for a dead Redis?'
+          options:
+            - 'Every gateway thread hangs -> 100% cascading outage; always enforce a 5-10 ms Redis timeout'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even when you choose fail-open for `GET /v1/products`, why is adding a **conservative local in-memory fallback limiter** on each gateway smarter than allowing unlimited traffic?'
+      options:
+        - 'It keeps normal users served seamlessly while still stopping a single runaway bot from taking down the origin database while Redis is down'
+        - "Because fail-open doesn't work without a local database"
+      correct: 0
+      explanation: 'Fail-open + local per-gateway safety cap gives the best of both worlds during a Redis outage.'
+    microExplanation: 'Enforce a strict 5–10 ms Redis timeout and configure fail-open (with local fallback) vs. fail-closed per endpoint based on business and security risk.'
+    referenceAnchor: deep-dives
+
+  - id: rl-fm-2
+    subskill: failure-and-multi-region
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: "Your API runs in US, EU, and Asia. Why shouldn't EU and Asia gateways call a single global Redis cluster in US-East on every request, and how do teams solve multi-region rate limiting?"
+    options:
+      - text: 'Cross-ocean RTT adds 80-150 ms to every API call (breaking the 1-2 ms budget); run local Redis clusters per region and either pin callers to a home region or sync counter deltas asynchronously'
+      - text: 'Redis does not support TCP connections across continents'
+        misconceptionTag: redis-no-wan
+        followUp:
+          prompt: 'TCP works across oceans — what breaks our non-functional requirement (`< 2 ms` limiter overhead) if Asia calls US-East Redis on every request?'
+          options:
+            - '150 ms speed-of-light RTT — use local regional Redis + home-region routing or async delta syncing'
+            - 'Nothing'
+          correct: 0
+      - text: 'Just disable rate limiting outside the US'
+        misconceptionTag: disable-non-us
+        followUp:
+          prompt: 'Leaving EU and Asia unprotected invites abuse. How do you keep checks <1 ms in every region?'
+          options:
+            - 'Local Redis cluster per region + async counter syncing or dynamic regional quota budgets'
+            - 'Disable rate limiting'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keep rate-limit checks local (<1 ms) with per-region Redis clusters, coordinating global quotas via home-region pinning or async delta sync.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  algorithms-and-bursts:
+    prompt: 'Compare fixed window, sliding window log, sliding window counter, and token bucket — naming the fixed-window bug and the sliding-log memory trap.'
+    rubric:
+      - "Explains fixed window's 2x boundary burst bug"
+      - "Explains sliding window log's O(requests) memory explosion at high limits"
+      - 'Recommends token bucket or sliding window counter (O(1) state, smooth bursts) for general APIs'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Token bucket and sliding window counter use O(1) memory per caller while avoiding fixed-window 2x boundary bursts and sliding-log memory blowups.'
+        - 'Fixed window counters guarantee no more than 100 requests in any rolling 60-second span.'
+        - 'Sliding window logs use less memory than token buckets at 10,000 req/min.'
+      correct: 0
+      explanation: 'Token bucket / sliding window counter balance O(1) memory with smooth burst control.'
+  distributed-atomicity:
+    prompt: 'Explain why distributed gateways need shared Redis + atomic Lua scripts (`EVALSHA`) and local in-memory rule caching.'
+    rubric:
+      - 'Explains shared Redis enforces one global limit across all gateways'
+      - 'Explains atomic Lua scripts eliminate read-modify-write races in 1 RTT (beating `GET`+`SET` and `MULTI/EXEC`)'
+      - 'Explains caching rules locally in gateway RAM avoids DB lookups on the hot path'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Cache rules locally in gateway RAM and execute token-bucket check-and-decrement in a single atomic Redis Lua script to avoid races in 1 RTT.'
+        - 'Run separate `GET` and `SET` commands from gateway code and query Postgres for rules on every request.'
+        - 'Keep counters only in local gateway RAM for exact global limits.'
+      correct: 0
+      explanation: 'Local rule cache + atomic Redis Lua script keeps latency ~1 ms with zero race conditions.'
+  sizing-and-hot-callers:
+    prompt: 'Explain what drives Redis cluster sizing for a 300k RPS rate limiter and how to stop a single abusive caller from melting one shard.'
+    rubric:
+      - 'Shows active RAM is small (~400 MB-10 GB), so peak ops/s (300k/s -> 6-8 shards) drives shard count'
+      - 'Explains sharding by `caller_id` keeps every check single-shard'
+      - 'Adds a short local gateway deny cache (and optional token-batch leasing at extreme scale) to shield hot shards'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Peak ops/s drives Redis shard count (RAM is small), and a 1-5 s local gateway deny cache stops a single abusive caller from saturating its shard.'
+        - 'Adding more Redis shards fixes a single hot API key receiving 100k req/s.'
+        - '2 million active token-bucket keys require 20 TB of RAM.'
+      correct: 0
+      explanation: 'Local deny caching absorbs single-key abuse before it reaches the Redis shard.'
+  failure-and-multi-region:
+    prompt: 'Explain fail-open vs. fail-closed on Redis outage (plus timeouts) and how to handle multi-region rate limiting without 150 ms RTT.'
+    rubric:
+      - 'Sets tight 5-10 ms Redis timeouts so dead Redis never hangs gateways'
+      - 'Chooses fail-open (+ conservative local fallback) for revenue APIs and fail-closed for login/OTP fraud endpoints'
+      - 'Uses per-region local Redis + home-region pinning or async delta sync instead of cross-ocean RPCs'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Enforce 5-10 ms Redis timeouts, configure fail-open/closed per endpoint, and run local regional Redis with async delta sync across continents.'
+        - 'Always fail-closed globally and call a single US-East Redis from Asia.'
+        - 'Set a 30-second timeout on Redis calls from the API gateway.'
+      correct: 0
+      explanation: 'Tight timeouts, per-endpoint failure policies, and local regional Redis keep global APIs fast and resilient.'
+
+capstone:
+  title: 'Hardening a 300k RPS global API rate limiter'
+  scenario: 'Your global API (US, EU, Asia) peaks at 300,000 req/s across 10M callers. You need token-bucket limits per plan, <2 ms limiter latency, protection against a 100k req/s single-IP flood, and safe behavior if Redis blips on both `GET /catalog` and `POST /send-otp`.'
+  subskills:
+    [
+      algorithms-and-bursts,
+      distributed-atomicity,
+      sizing-and-hot-callers,
+      failure-and-multi-region,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'With 2M active callers in any minute at ~200 bytes/caller, roughly how many MB of Redis RAM holds the active counters?'
+      answer: 400
+      unit: 'MB'
+      tolerance: 0.25
+      explanation: '2,000,000 × 200 B = 400 MB — confirming RAM is tiny and ops/s (300k/s -> 6-8 shards) drives shard count.'
+    - type: choice
+      prompt: 'Which complete design satisfies <2 ms global latency, zero race conditions, hot-IP flood defense, and safe Redis outage handling?'
+      options:
+        - 'Local Redis cluster per region (6-8 shards, async delta sync) executing atomic Lua token-bucket scripts with 5 ms timeouts, local gateway rule cache + 1-5 s local deny cache for blocked IPs, failing open on `GET /catalog` and failing closed on `POST /send-otp`'
+        - 'Single global US-East Redis queried via separate `GET` + `SET` calls with 30 s timeouts, failing closed on all endpoints'
+        - 'Sliding window log stored in PostgreSQL on every API request'
+      correct: 0
+      explanation: 'Combines regional local Redis, atomic Lua scripts, local rule + deny caches, tight timeouts, and per-endpoint fail-open/closed policies.'

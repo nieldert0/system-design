@@ -1,0 +1,379 @@
+module: load-balancers
+
+subskills:
+  - id: l4-vs-l7
+    title: Layer 4 vs Layer 7
+    sectionAnchor: how-it-works
+    intro: 'Layer 4 load balancers route by IP and TCP/UDP port without reading payloads (fast, protocol-agnostic). Layer 7 load balancers terminate TCP/TLS and inspect HTTP paths, headers, and cookies — enabling path routing and per-request HTTP/2/gRPC balancing.'
+  - id: routing-algorithms
+    title: Routing algorithms & health checks
+    sectionAnchor: how-it-works
+    intro: 'Round robin assumes uniform request cost; least connections (or Power of Two Choices) handles mixed fast/slow workloads much better. Active health checks pull dead backends out in seconds, and connection draining prevents 502s during deploys.'
+  - id: stateless-and-sessions
+    title: Stateless backends & sticky sessions
+    sectionAnchor: how-it-works
+    intro: 'Horizontal scaling behind a load balancer works cleanly only when app servers are stateless (sessions in Redis/DB or JWTs). Sticky sessions tie users to one server, creating hotspots and dropping sessions on server failure.'
+  - id: lb-high-availability
+    title: Redundant LBs & avoiding SPOFs
+    sectionAnchor: worked-example
+    intro: 'A single load balancer is itself a single point of failure. Production runs redundant active-passive (floating IP) or active-active LBs across availability zones, fronted by DNS or BGP ECMP.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [l4-vs-l7]
+    prompt: 'You need `/video` routed to media servers and `/billing` routed to PCI-hardened servers. Which load balancer layer is required?'
+    options:
+      - 'Layer 4'
+      - 'Layer 7'
+      - 'DNS round robin'
+      - 'ARP'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [stateless-and-sessions]
+    prompt: 'Why should application servers behind a load balancer keep user sessions in Redis (or signed tokens) instead of local RAM?'
+    options:
+      - 'Local RAM cannot store strings'
+      - 'So any backend can serve any request, letting you autoscale and survive server crashes without logging users out'
+      - 'Load balancers forbid HTTP cookies'
+      - 'Redis is faster than local RAM'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [l4-vs-l7, routing-algorithms, lb-high-availability]
+    prompt: 'You place a Layer 4 load balancer in front of 10 gRPC (HTTP/2) backend pods, then autoscale to 20 pods during a spike. All traffic still hits the original 10 pods. Why?'
+    options:
+      - 'gRPC multiplexes RPCs over persistent TCP connections, and L4 only routes once when a TCP connection opens — you need an L7 load balancer (or client-side LB) to balance per-request'
+      - 'gRPC does not work over TCP'
+      - 'Kubernetes forbids 20 pods'
+      - 'Round robin skips pods numbered above 10'
+    correct: 0
+
+probes:
+  # --- l4-vs-l7 ---
+  - id: l47-1
+    subskill: l4-vs-l7
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A microservice fleet communicates over gRPC (HTTP/2) using persistent connections. You put an AWS NLB (Layer 4) between callers and 10 backend pods, then scale to 20 pods. What happens to the 10 new pods?'
+    options:
+      - text: 'Existing callers stay pinned to their open TCP connections on the original 10 pods, leaving the 10 new pods nearly idle until connections reset — L7 balancing (e.g. Envoy) is needed for per-RPC distribution'
+      - text: 'L4 automatically splits individual gRPC requests across all 20 pods'
+        misconceptionTag: l4-reads-http2
+        followUp:
+          prompt: 'Does a Layer 4 load balancer parse HTTP/2 frames inside an encrypted TCP stream, or only route new TCP connections?'
+          options:
+            - 'Only new TCP connections — existing persistent connections stay pinned to their original pod'
+            - 'It parses every HTTP/2 frame'
+          correct: 0
+      - text: 'All 20 pods crash immediately'
+        misconceptionTag: l4-crash
+        followUp:
+          prompt: 'Why do the 10 new pods sit idle when callers reuse long-lived TCP connections through an L4 load balancer?'
+          options:
+            - 'Because L4 makes its routing choice once per TCP connection, not per RPC'
+            - 'Because new pods reject TCP'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If Layer 7 is smarter than Layer 4, when would you deliberately choose a Layer 4 load balancer?'
+      options:
+        - 'For non-HTTP protocols (raw TCP/UDP, game servers, database proxies), end-to-end TLS passthrough, or ultra-high-throughput edge ingress fronting an L7 proxy fleet'
+        - 'Whenever you need to inspect HTTP cookies'
+      correct: 0
+      explanation: 'L4 shines for non-HTTP protocols, TLS passthrough, and massive packet-per-second front doors (like Maglev/NLB).'
+    microExplanation: 'L4 routes per TCP/UDP connection by IP+port; L7 terminates TLS and routes per HTTP/gRPC request by path, header, or cookie.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: l47-2
+    subskill: l4-vs-l7
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our Layer 4 load balancer inspects the `Authorization` header and routes admin requests to a separate pool.'"
+    options:
+      - text: 'Layer 4 only sees IP addresses and ports; reading HTTP headers requires terminating TLS and parsing HTTP at Layer 7'
+      - text: 'HTTP does not have an `Authorization` header'
+        misconceptionTag: no-auth-header
+        followUp:
+          prompt: 'Where does the `Authorization` header live — in the TCP header (L4) or the HTTP message (L7)?'
+          options:
+            - 'The HTTP message (Layer 7)'
+            - 'The TCP header (Layer 4)'
+          correct: 0
+      - text: 'Load balancers can never read HTTP headers'
+        misconceptionTag: lb-cant-read-headers
+        followUp:
+          prompt: 'Can a Layer 7 load balancer (ALB, Nginx, Envoy) inspect HTTP headers and paths?'
+          options:
+            - 'Yes — Layer 7 reads them; Layer 4 does not'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'HTTP paths, cookies, and headers exist at Layer 7; Layer 4 only inspects transport IP and port headers.'
+    referenceAnchor: how-it-works
+
+  # --- routing-algorithms ---
+  - id: alg-1
+    subskill: routing-algorithms
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: '90% of requests to your app take 10 ms, while 10% are heavy report queries taking 2,000 ms. Under round robin, some servers pile up slow requests and time out while others sit idle. Which algorithm directly fixes this?'
+    options:
+      - text: 'Least connections (or Power of Two Choices), which steers new requests away from servers currently busy with slow queries'
+      - text: 'Keep plain round robin and double the DNS TTL'
+        misconceptionTag: rr-mixed-duration
+        followUp:
+          prompt: 'Does round robin know whether Server 4 already has 50 slow 2-second queries in flight?'
+          options:
+            - 'No — least connections tracks active in-flight work and avoids overloaded hosts'
+            - 'Yes'
+          correct: 0
+      - text: 'Random routing without health checks'
+        misconceptionTag: random-better-than-lc
+        followUp:
+          prompt: 'Does pure random routing check how many requests are already in flight on a backend?'
+          options:
+            - 'No — least connections / P2C uses active load to avoid hotspots'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Your backend's `/healthz` endpoint runs `SELECT 1` against Postgres so the LB checks DB health too. During a 3-second Postgres failover, every app server fails `/healthz`. What goes wrong?"
+      options:
+        - 'The LB marks ALL app servers unhealthy simultaneously, taking down the entire fleet (including cached/static endpoints) — `/healthz` should check local process readiness, not shared dependencies'
+        - 'Nothing — marking every backend unhealthy fixes Postgres faster'
+      correct: 0
+      explanation: 'Never tie app-tier `/healthz` to a shared downstream dependency, or a brief DB blip causes a total fleet eviction.'
+    microExplanation: 'Least connections (and isolating slow endpoints into separate L7 pools) handles uneven request durations far better than round robin.'
+    referenceAnchor: worked-example
+
+  - id: alg-2
+    subskill: routing-algorithms
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'During every rolling deploy, users see a burst of `502 Bad Gateway` errors for 5 seconds even though the new code is bug-free. What load-balancer feature is missing?'
+    options:
+      - text: 'Graceful connection draining — the server stopped accepting/shut down while the LB was still sending requests or waiting on in-flight responses'
+      - text: 'SSL termination'
+        misconceptionTag: ssl-causes-deploy-502
+        followUp:
+          prompt: 'If an app server exits immediately while 30 in-flight requests are mid-response, what status code does the load balancer return to those clients?'
+          options:
+            - '`502 Bad Gateway` — graceful draining stops new traffic first and waits for in-flight requests to finish'
+            - '`200 OK`'
+          correct: 0
+      - text: 'IPv6 support'
+        misconceptionTag: ipv6-502
+        followUp:
+          prompt: 'Why do `502` errors spike specifically when an old server shuts down during a deploy?'
+          options:
+            - 'Because in-flight requests were cut off without graceful connection draining'
+            - 'Because of IPv6'
+          correct: 0
+    correct: 0
+    microExplanation: 'Graceful draining stops routing new requests to a departing server and waits for in-flight requests to finish before terminating the process.'
+    referenceAnchor: how-it-works
+
+  # --- stateless-and-sessions ---
+  - id: st-1
+    subskill: stateless-and-sessions
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We enabled sticky sessions on our load balancer so we can keep user shopping carts in each server's local RAM without any downsides.'"
+    options:
+      - text: "Sticky sessions skew load across servers (hot clients pin one host) and lose every user's cart whenever their assigned server crashes or scales down"
+      - text: 'Load balancers do not support sticky cookies'
+        misconceptionTag: no-sticky-cookies
+        followUp:
+          prompt: "Load balancers DO support sticky cookies — what happens to a user's cart in Server 2's RAM when Server 2 restarts during a deploy?"
+          options:
+            - 'The cart is lost, and load becomes uneven — move state to Redis/DB instead'
+            - 'It migrates automatically to Server 3'
+          correct: 0
+      - text: 'Sticky sessions require Layer 4'
+        misconceptionTag: sticky-l4
+        followUp:
+          prompt: 'Cookie-based sticky sessions actually run at Layer 7. What is the real operational downside of local RAM state?'
+          options:
+            - 'Lost sessions on restart/scale-down and uneven load distribution'
+            - 'Layer 4 incompatibility'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is there ANY case where consistent-hash affinity (routing the same key/user to the same backend) is actually useful even when backends are stateless?'
+      options:
+        - 'Yes — soft affinity improves hit rates on small in-process caches (while still falling back cleanly to Redis/DB if that host dies)'
+        - 'No — affinity is always strictly forbidden'
+      correct: 0
+      explanation: 'Soft affinity for warm in-process caches is great because losing a host only causes a temporary cache miss, never lost user data.'
+    microExplanation: 'Keep durable user state (sessions, carts) in shared stores like Redis or signed tokens so any backend can serve any request and survive restarts cleanly.'
+    referenceAnchor: trade-offs
+
+  - id: st-2
+    subskill: stateless-and-sessions
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'You make your app servers stateless and scale out from 4 to 40 servers behind a load balancer. What downstream resource often breaks next?'
+    options:
+      - text: 'Database/cache connection limits and query load, because 40 app servers open 10x as many simultaneous connections'
+      - text: "The clients' browsers run out of cookies"
+        misconceptionTag: browser-cookies-limit
+        followUp:
+          prompt: 'When you multiply app servers by 10x, what shared downstream tiers suddenly see 10x more concurrent connections?'
+          options:
+            - 'Databases and caches (needing connection pooling like PgBouncer, replicas, or caching)'
+            - 'Browser cookies'
+          correct: 0
+      - text: 'DNS records expire faster'
+        misconceptionTag: dns-expires
+        followUp:
+          prompt: 'Does scaling backend app servers behind a load balancer change DNS TTLs, or increase connections to the database?'
+          options:
+            - 'Increases connections and load on downstream databases/caches'
+            - 'Changes DNS TTLs'
+          correct: 0
+    correct: 0
+    microExplanation: 'Scaling stateless app servers behind an LB multiplies simultaneous connections to downstream databases and caches — plan connection pooling and read scaling.'
+    referenceAnchor: how-it-works
+
+  # --- lb-high-availability ---
+  - id: ha-1
+    subskill: lb-high-availability
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'You added a load balancer in front of 6 web servers to remove single points of failure. Why do you STILL have a single point of failure, and how do you fix it?'
+    options:
+      - text: 'The single load balancer itself is now a SPOF; run redundant load balancers in active-passive (virtual IP failover) or active-active mode across AZs'
+      - text: 'Because 6 is an even number of web servers'
+        misconceptionTag: even-servers
+        followUp:
+          prompt: 'If all 6 web servers are healthy, what happens if the one load balancer in front of them loses power?'
+          options:
+            - '100% outage — you must run redundant load balancers (active-active or active-passive)'
+            - 'Traffic bypasses it automatically'
+          correct: 0
+      - text: 'Adding a load balancer always removes all SPOFs'
+        misconceptionTag: single-lb-no-spof
+        followUp:
+          prompt: 'Every request passes through that one load balancer. What happens when its host crashes?'
+          options:
+            - 'The whole site goes down unless you run redundant LBs'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'In an active-active 2-AZ load balancer setup carrying 12,000 req/s peak, how much capacity should EACH load balancer node have?'
+      options:
+        - 'At least 12,000 req/s (100% of peak), so if one AZ/LB fails, the surviving LB absorbs all traffic without saturating'
+        - '6,000 req/s (50% of peak) so neither node is ever over-provisioned'
+      correct: 0
+      explanation: 'Active-active failover only works if surviving nodes have enough headroom to carry the full load.'
+    microExplanation: 'Eliminate the load balancer SPOF by running active-active LBs across availability zones, sized so surviving nodes carry 100% of peak traffic.'
+    referenceAnchor: worked-example
+
+  - id: ha-2
+    subskill: lb-high-availability
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'During a rolling deploy, 2 of 8 app servers are draining (6 stay active). Each server safely handles 2,000 req/s at 60% utilisation. What is the maximum safe throughput (req/s) of the 6 active servers?'
+    answer: 12000
+    unit: 'req/s'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Multiply 6 active servers by 2,000 req/s per server.'
+      options:
+        - '12,000 req/s'
+        - '16,000 req/s'
+        - '4,000 req/s'
+      correct: 0
+    microExplanation: 'Always size your backend pool so peak traffic fits on the surviving servers during rolling deploys or single-host failures.'
+    referenceAnchor: worked-example
+
+teachIt:
+  l4-vs-l7:
+    prompt: 'Compare Layer 4 and Layer 7 load balancers, including why gRPC/HTTP/2 needs Layer 7 balancing.'
+    rubric:
+      - 'Distinguishes L4 (IP/port, fast, protocol-agnostic) from L7 (terminates TLS, reads HTTP path/headers/cookies)'
+      - 'Explains why L4 pins long-lived HTTP/2/gRPC TCP connections to one backend pod'
+      - 'Gives one concrete use case for each layer'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'L4 routes by IP/port for raw speed or non-HTTP traffic; L7 terminates TLS to route by path/headers and balance individual HTTP/2/gRPC streams.'
+        - 'L4 inspects HTTP cookies and routes `/billing` separately from `/video`.'
+        - 'L4 automatically balances individual gRPC requests inside a single TCP connection.'
+      correct: 0
+      explanation: 'Only L7 parses HTTP/2 frames and headers; L4 operates strictly at the transport layer.'
+  routing-algorithms:
+    prompt: 'Explain when least connections beats round robin, how active health checks work, and what `/healthz` should NOT check.'
+    rubric:
+      - 'Contrasts round robin (uniform work) with least connections / P2C (mixed fast/slow requests)'
+      - 'Explains active health checks + graceful connection draining during deploys'
+      - 'Warns against failing `/healthz` on shared DB blips (which evicts the entire fleet)'
+    flawCheck:
+      prompt: 'Which practice is sound?'
+      options:
+        - 'Use least connections for mixed-duration workloads, enable connection draining for deploys, and keep `/healthz` scoped to local process readiness.'
+        - 'Have `/healthz` fail whenever the shared database slows down so the LB removes every app server at once.'
+        - 'Always use plain round robin even when some requests take 2 seconds and others take 10 ms.'
+      correct: 0
+      explanation: 'Local-only health checks + graceful draining + least-connections keep deployments and mixed workloads smooth.'
+  stateless-and-sessions:
+    prompt: 'Explain why backends behind a load balancer should be stateless, and the trade-offs of sticky sessions.'
+    rubric:
+      - 'Explains stateless servers move sessions to shared stores (Redis/DB) or JWTs'
+      - "Calls out sticky sessions' downsides (uneven load, lost sessions on server crash/scale-down)"
+      - 'Notes that scaling out stateless servers multiplies connections to downstream DBs/caches'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Store sessions in Redis or signed tokens so any backend can handle any request cleanly; avoid hard sticky sessions except for legacy apps.'
+        - 'Sticky sessions guarantee zero session loss when a backend server crashes.'
+        - 'Scaling stateless servers reduces total connections to Postgres.'
+      correct: 0
+      explanation: 'Externalized session state makes servers interchangeable and resilient to crashes.'
+  lb-high-availability:
+    prompt: 'Explain how to prevent the load balancer itself from becoming a single point of failure or bottleneck.'
+    rubric:
+      - 'Identifies a single LB as a SPOF'
+      - 'Names active-passive (virtual IP failover) and active-active (DNS/BGP ECMP across AZs)'
+      - 'Notes surviving LB nodes must be sized to absorb 100% of peak traffic'
+    flawCheck:
+      prompt: 'Which setup eliminates the LB SPOF?'
+      options:
+        - 'Active-active load balancers across availability zones fronted by DNS or BGP ECMP, with each surviving zone sized for peak load.'
+        - 'One extra-large load balancer in a single availability zone.'
+        - 'Removing load balancers completely.'
+      correct: 0
+      explanation: 'Multi-AZ active-active LBs with failover headroom eliminate the single point of failure.'
+
+capstone:
+  title: 'Fixing an uneven, flaky microservices edge'
+  scenario: 'An e-commerce API (12,000 req/s) has 90% fast `/catalog` reads (10 ms) and 10% slow `/exports` (2 s), plus internal gRPC services behind an L4 NLB. Rolling deploys cause 502 spikes and autoscaled gRPC pods receive zero traffic.'
+  subskills: [l4-vs-l7, routing-algorithms, lb-high-availability]
+  stages:
+    - type: choice
+      prompt: 'How should you restructure the public edge load balancer for `/catalog` and `/exports` and fix the deploy 502s?'
+      options:
+        - 'Use an active-active multi-AZ Layer 7 LB to split `/catalog` and `/exports` into separate backend pools with least-connections routing and graceful connection draining'
+        - 'Use a single Layer 4 LB with plain round robin and no connection draining'
+        - 'Move all sessions into local server RAM with sticky cookies'
+      correct: 0
+      explanation: 'L7 path isolation stops slow exports from starving fast reads, least connections smooths load, draining stops deploy 502s, and multi-AZ active-active removes the LB SPOF.'
+    - type: choice
+      prompt: 'Why did the newly autoscaled internal gRPC pods receive zero traffic behind the L4 NLB, and what fixes it?'
+      options:
+        - 'Persistent HTTP/2 TCP connections stayed pinned to old pods under L4; switch to L7 gRPC balancing (Envoy/ALB) or client-side load balancing'
+        - 'gRPC pods require sticky cookies'
+        - 'NLBs drop traffic on port 443'
+      correct: 0
+      explanation: 'L7 proxies balance individual HTTP/2 streams across all healthy pods as soon as they register.'

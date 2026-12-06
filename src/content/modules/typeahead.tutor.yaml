@@ -1,0 +1,490 @@
+module: typeahead
+
+subskills:
+  - id: capacity-and-debouncing
+    title: Capacity, latency & debouncing
+    sectionAnchor: capacity-estimates
+    intro: 'Typeahead amplifies every search into multiple prefix lookups under a strict ~50–100 ms human-perception latency budget. Estimating QPS (~23k avg / ~70k peak after debouncing) and trie RAM (~10–25 GB for 100M queries) shows that read throughput and tail latency — not disk size — drive the architecture.'
+  - id: trie-and-topk
+    title: Trie structure & precomputed top-K
+    sectionAnchor: deep-dives
+    intro: 'Storing a precomputed top-K list on every trie node turns prefix lookup from an O(subtree) DFS scan into an O(p) walk over the prefix characters. Interning query strings into 4-byte IDs, capping prefix length, and using radix-tree path compression keep RAM compact.'
+  - id: offline-rebuilds
+    title: Offline rebuilds & immutable snapshots
+    sectionAnchor: deep-dives
+    intro: 'Mutating a live trie on every search locks hot root and shallow nodes under heavy read load. Aggregating sampled query logs asynchronously, applying exponential time decay, and atomically swapping immutable trie snapshots keeps reads lock-free — with an optional small streaming delta trie for breaking news.'
+  - id: sharding-and-caching
+    title: Caching, sharding & tail latency
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Client debouncing, in-browser LRU caches, and CDN edge caching for short 1–3 character prefixes absorb most traffic before it reaches origin. Replicate the full trie while it fits in one host RAM; once it outgrows one box, use dynamic prefix-range sharding (never naive A–Z) plus hedged replica reads.'
+  - id: filtering-and-freshness
+    title: Filtering, safety & personalization
+    sectionAnchor: common-follow-up-questions
+    intro: 'Filter offensive or PII queries during the offline build so they never enter snapshots, backed by a fast serving-time emergency deny-list. Preserve global CDN caching by merging global top-K suggestions with per-user recent search history on the client or gateway.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [capacity-and-debouncing]
+    prompt: 'Why does a typeahead client debounce keystrokes (for example, waiting 150 ms after the last keypress) before calling the backend?'
+    options:
+      - 'To skip throwaway network requests for intermediate prefixes while the user is still actively typing, sharply cutting read QPS'
+      - 'Because browsers cannot send more than one HTTP request per minute'
+      - 'To make the trie fit on spinning hard disks'
+      - 'Because tries only support prefixes of length 5 or more'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [trie-and-topk]
+    prompt: 'Why does each trie node store a precomputed top-K list instead of running a depth-first search (DFS) over its subtree on every keystroke?'
+    options:
+      - 'Tries cannot be traversed downward from internal nodes'
+      - 'Short prefixes like "a" or "s" can have millions of descendants, so DFS would blow past the 50 ms latency budget; precomputed top-K makes lookup O(p)'
+      - 'Precomputed top-K uses less memory than storing leaf counts alone'
+      - 'SQL databases require precomputed arrays for LIKE queries'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [offline-rebuilds]
+    prompt: 'Why do production typeahead systems prefer offline trie rebuilds with immutable snapshots over mutating the live trie on every search?'
+    options:
+      - 'Live updates must lock hot shallow nodes like "s" and "sy" to re-sort top-K lists, causing lock contention and tail-latency spikes for concurrent readers'
+      - 'In-memory tries cannot be modified after creation in C++ or Java'
+      - 'Offline rebuilds eliminate the need for client-side debouncing'
+      - 'Query logs cannot be streamed in real time'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [sharding-and-caching, filtering-and-freshness]
+    prompt: 'Why is naive 26-shard partitioning by first letter ("a" on Shard 1, ..., "z" on Shard 26) a poor sharding strategy for a large English trie?'
+    options:
+      - 'Every prefix lookup would have to scatter-gather across all 26 shards'
+      - 'CDNs cannot cache responses from sharded origins'
+      - 'Natural-language prefixes are heavily skewed: shards for "s", "c", and "t" saturate CPU and RAM while "x", "q", and "z" sit nearly idle'
+      - 'Prefix routing cannot inspect the first character of a query'
+    correct: 2
+
+probes:
+  # --- capacity-and-debouncing ---
+  - id: cap-1
+    subskill: capacity-and-debouncing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your search engine serves 500 million completed searches/day, and debouncing reduces each search to an average of 4 prefix lookup requests (2 billion lookups/day). Roughly how many average prefix-lookup QPS is that? (1 day ≈ 86,400 s.)'
+    answer: 23000
+    unit: 'QPS'
+    tolerance: 0.25
+    misconceptions:
+      - min: 2000
+        max: 8000
+        tag: forgot-prefix-amplification
+        followUp:
+          prompt: 'Did you divide 500 million searches/day by 86,400, forgetting that each search triggers ~4 debounced prefix lookups?'
+          options:
+            - 'Yes — 500M × 4 = 2 billion lookups/day ÷ 86,400 s ≈ 23,000 QPS'
+            - 'No — each search only sends 1 prefix lookup'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Break it down: 500M searches/day × 4 lookups = 2,000,000,000 lookups/day. Dividing 2 billion by ~86,400 seconds lands near which number?'
+      options:
+        - '~23,000 QPS'
+        - '~2,300 QPS'
+        - '~230,000 QPS'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Your capacity estimate puts the compressed in-memory trie at ~18 GB of RAM for 100M queries. Should you shard the trie across 16 servers on day one?'
+      options:
+        - 'No — 18 GB fits comfortably in RAM on a single modern server; replicate the full read-only snapshot across stateless hosts for QPS and availability, and shard only when RAM outgrows one host'
+        - 'Yes — every system over 10,000 QPS must shard its data immediately'
+        - 'Yes — a server cannot hold more than 4 GB in RAM'
+      correct: 0
+      explanation: 'Full-trie replication avoids routing complexity and skew while memory fits comfortably on one host.'
+    microExplanation: '500M searches × 4 debounced lookups = 2B/day ≈ 23,000 QPS avg (~70k peak). Meanwhile 100M queries fit in ~10–25 GB of RAM, meaning read QPS and latency — not storage capacity — dominate.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-debouncing
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our client fires an autocomplete request on every keystroke and updates the dropdown whenever each HTTP response arrives.'"
+    options:
+      - text: 'Without debouncing and request cancellation/sequence IDs, a slower response for "sy" can arrive after "sys" and overwrite the newer dropdown with stale results'
+      - text: 'HTTP GET requests cannot carry query strings shorter than 4 characters'
+        misconceptionTag: http-short-prefix
+        followUp:
+          prompt: 'Is there any HTTP rule against sending `GET /suggest?q=s`?'
+          options:
+            - 'No — the bug is out-of-order responses overwriting newer keystrokes plus unnecessary QPS'
+            - 'Yes — query strings must be at least 4 characters'
+          correct: 0
+      - text: 'Browsers block concurrent fetch calls to the same domain completely'
+        misconceptionTag: browser-single-fetch
+        followUp:
+          prompt: 'Modern browsers allow multiple concurrent requests over HTTP/2. What happens if request #1 takes 80 ms and request #2 takes 20 ms?'
+          options:
+            - 'Request #1 finishes last and overwrites the newer suggestions from request #2 unless the client cancels or ignores stale sequence IDs'
+            - 'HTTP/2 always forces request #1 to be discarded'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always combine client-side debouncing (~100–150 ms) with AbortController or monotonic request sequence IDs so slow earlier responses never clobber newer keystrokes.'
+    referenceAnchor: api
+
+  # --- trie-and-topk ---
+  - id: trie-1
+    subskill: trie-and-topk
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A relational database stores 100 million queries with a B-tree index on `query_text` and runs `SELECT query_text FROM queries WHERE query_text LIKE "s%" ORDER BY score DESC LIMIT 10`. Why does this fail at 70,000 QPS?'
+    options:
+      - text: 'The B-tree finds rows alphabetically, not by score, so the DB must scan and sort millions of rows starting with "s" on every request'
+      - text: 'B-tree indexes cannot be used for prefix LIKE queries at all'
+        misconceptionTag: btree-no-prefix
+        followUp:
+          prompt: 'A B-tree CAN range-scan `query_text LIKE "s%"` alphabetically. Why is it still slow when you add `ORDER BY score DESC LIMIT 10`?'
+          options:
+            - 'Because the matching rows are ordered alphabetically, not by score, forcing a massive scan and sort of millions of rows'
+            - 'Because LIMIT 10 disables indexes'
+          correct: 0
+      - text: 'SQL databases cannot store 100 million rows'
+        misconceptionTag: sql-row-limit
+        followUp:
+          prompt: '100 million rows (~3 GB) fits easily in Postgres. What makes the query expensive on every keystroke?'
+          options:
+            - 'Scanning and sorting millions of matching prefix rows by score under 70,000 QPS'
+            - 'The 3 GB table size'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you switch to a trie with precomputed top-10 lists at every node, how do you stop duplicated 20-byte query strings across 80 million nodes from exploding RAM?'
+      options:
+        - 'Intern query strings in one flat table and store 4-byte integer query IDs in each node top-K array, cap prefix depth (~50 chars), and compress single-child chains with a radix tree'
+        - 'Only store top-10 on leaf nodes'
+        - 'Write each node top-K list to disk and read it on every keystroke'
+      correct: 0
+      explanation: '4-byte IDs plus radix-tree path compression shrink trie RAM by 3×–5× while keeping O(p) lookup time.'
+    microExplanation: 'A B-tree orders by text, not score, forcing huge scans on short prefixes. A radix-compressed trie with precomputed 4-byte top-K IDs answers any prefix in O(p) microseconds.'
+    referenceAnchor: deep-dives
+
+  - id: trie-2
+    subskill: trie-and-topk
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'How does a radix tree (compressed trie) reduce memory compared to a standard character-by-character trie?'
+    options:
+      - text: 'It collapses single-child chains of characters into a single compressed edge label, eliminating millions of intermediate node allocations'
+      - text: 'It drops the least popular 90% of letters from the alphabet'
+        misconceptionTag: radix-drops-letters
+        followUp:
+          prompt: 'Does a radix tree lose any characters, or does it store multiple characters on one edge when a branch has only one child?'
+          options:
+            - 'It stores the full substring on one edge without losing any characters'
+            - 'It deletes vowels to save space'
+          correct: 0
+      - text: 'It replaces the trie with a hash table of full queries only'
+        misconceptionTag: radix-hash-table
+        followUp:
+          prompt: 'Can a plain hash table of full queries answer arbitrary prefix lookups?'
+          options:
+            - 'No — a radix tree is still a prefix tree, just with single-child paths compressed'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Long suffixes with no branching (like "system design inter" -> "view") collapse into one edge in a radix tree, dramatically cutting node count and pointer overhead.'
+    referenceAnchor: how-it-works
+
+  # --- offline-rebuilds ---
+  - id: off-1
+    subskill: offline-rebuilds
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To keep suggestions fresh, we increment query counts in our live in-memory trie on every search and bubble updated top-K lists up to the root.'"
+    options:
+      - text: 'Updating shallow ancestor nodes like "s" and "sy" requires write locks on the hottest nodes in the trie, stalling concurrent readers and spiking tail latency'
+      - text: 'Bubbling up to the root takes O(N) time where N is 100 million queries'
+        misconceptionTag: bubble-on-complexity
+        followUp:
+          prompt: 'Walking from a leaf to the root only visits O(p) ancestors (at most ~50 nodes). Why is it still catastrophic at 70,000 read QPS?'
+          options:
+            - 'Because thousands of concurrent writers and readers contend on locks at the exact same root and 1–2 character nodes'
+            - 'Because 50 pointer hops take 5 seconds'
+          correct: 0
+      - text: 'You cannot increment integers in RAM'
+        misconceptionTag: ram-increment
+        followUp:
+          prompt: 'Incrementing an integer is trivial; what breaks when thousands of threads read and mutate the same top-10 array simultaneously?'
+          options:
+            - 'Lock contention and cache-line invalidation on hot shallow nodes'
+            - 'Integer overflow after 100 searches'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you rebuild the main trie offline once an hour, how do you still surface a major breaking-news query within 1–2 minutes?'
+      options:
+        - 'Run a streaming job over a 5-minute window to build a tiny trending delta trie every minute, and merge its top-10 with the base trie top-10 at query time'
+        - 'Rebuild the entire 100M-query trie from scratch every 10 seconds'
+        - 'Turn off autocomplete during breaking news'
+      correct: 0
+      explanation: 'A two-tier merge (large hourly base trie + tiny 1-minute trending delta trie) gives both lock-free speed and minute-level freshness.'
+    microExplanation: 'Serving immutable trie snapshots with atomic pointer swaps keeps reads 100% lock-free; pair with a tiny streaming delta trie if minute-level breaking-news freshness is needed.'
+    referenceAnchor: deep-dives
+
+  - id: off-2
+    subskill: offline-rebuilds
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why does the offline frequency aggregator apply exponential time decay (for example multiplying prior scores by 0.95 each day) instead of keeping all-time cumulative search counts?'
+    options:
+      - text: 'So older historical spikes gradually fade and current trends can rise into the top-K suggestions without manual resets'
+      - text: 'To prevent 64-bit integers from overflowing within a week'
+        misconceptionTag: int64-overflow
+        followUp:
+          prompt: 'A 64-bit integer holds up to 9 × 10^18 — it will not overflow. What product problem happens if a 2019 viral query keeps its all-time count forever?'
+          options:
+            - 'Old queries permanently crowd out newer seasonal or trending queries'
+            - 'The trie stops compiling'
+          correct: 0
+      - text: 'Because Kafka deletes messages after 1 second'
+        misconceptionTag: kafka-retention
+        followUp:
+          prompt: 'Time decay is applied in the aggregated frequency table, not Kafka. Why do we want yesterday counts to weigh slightly less than today counts?'
+          options:
+            - 'So rankings stay fresh and reflect current user interest rather than stale all-time totals'
+            - 'Because floating-point numbers are smaller than integers'
+          correct: 0
+    correct: 0
+    microExplanation: 'Exponential time decay (`score = score * decay + new_count`) ensures stale historical spikes fade naturally while persistent popular queries stay high.'
+    referenceAnchor: data-model
+
+  # --- sharding-and-caching ---
+  - id: shard-1
+    subskill: sharding-and-caching
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'Your trie grows to 120 GB and must be sharded across 8 memory-bound nodes. Which sharding design avoids both scatter-gather queries and severe hot shards?'
+    options:
+      - text: 'Dynamic prefix-range sharding based on historical traffic and memory (e.g. splitting "s" across "s–sh", "si–st", "su–sz" and grouping "u–z" together) with a tiny cached shard map at the router'
+      - text: 'Consistent hashing by full query string'
+        misconceptionTag: hash-full-query
+        followUp:
+          prompt: 'If you hash the full query string ("system design" -> Shard 3, "systemd" -> Shard 7), how many shards must you query when the user types "sys"?'
+          options:
+            - 'All 8 shards (scatter-gather) — because queries sharing the prefix "sys" land on different shards'
+            - 'Only 1 shard'
+          correct: 0
+      - text: 'Fixed alphabetical buckets of 3–4 letters each (a–c, d–f, ..., x–z)'
+        misconceptionTag: fixed-alpha-skew
+        followUp:
+          prompt: 'Does "a–c" or "s–u" have the same query volume and vocabulary size as "x–z"?'
+          options:
+            - 'No — fixed alphabetical buckets still suffer severe skew; dynamic prefix boundaries balance memory and QPS'
+            - 'Yes — every letter has equal frequency'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even with balanced prefix-range shards, one shard hits a 200 ms GC pause during peak traffic. How do you protect p99 latency under 50 ms?'
+      options:
+        - 'Replicate each read-only shard across multiple hosts and fire hedged requests to a second replica if the first has not replied within 15–20 ms'
+        - 'Wait for the GC pause to finish so you never send duplicate reads'
+        - 'Drop the request and return HTTP 500'
+      correct: 0
+      explanation: 'Because trie shards are immutable and read-only, hedged requests are completely safe and dramatically cut tail latency.'
+    microExplanation: 'Dynamic prefix-range sharding routes every lookup to exactly one shard while balancing skew across heavy letters like "s" and "c"; hedged reads across replicas protect p99 latency.'
+    referenceAnchor: deep-dives
+
+  - id: shard-2
+    subskill: sharding-and-caching
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does CDN edge caching achieve such a high hit ratio for non-personalized typeahead traffic?'
+    options:
+      - text: 'Short 1-to-3 character prefixes have tiny cardinality (~18,000 common prefixes) yet absorb a huge fraction of all keystrokes, so edge nodes answer them near the user'
+      - text: 'CDNs store the entire 25 GB trie in JavaScript on every edge node'
+        misconceptionTag: cdn-full-trie
+        followUp:
+          prompt: 'Does a CDN edge need the full trie, or just cached HTTP JSON responses keyed by `GET /suggest?q=sys&locale=en-US`?'
+          options:
+            - 'Just cached HTTP JSON responses for hot short prefixes'
+            - 'The entire binary trie'
+          correct: 0
+      - text: 'Every user types the exact same 40-character query'
+        misconceptionTag: long-query-hits
+        followUp:
+          prompt: 'Which prefixes repeat across millions of users: 1–3 character prefixes like "we"/"wea" or 40-character full sentences?'
+          options:
+            - '1–3 character prefixes — that is where edge caching shines'
+            - '40-character sentences'
+          correct: 0
+    correct: 0
+    microExplanation: 'Short prefixes (1–3 chars) have low cardinality and massive request share, letting CDN edges with `Cache-Control: public, max-age=300, stale-while-revalidate=60` absorb 50–80% of traffic.'
+    referenceAnchor: deep-dives
+
+  # --- filtering-and-freshness ---
+  - id: filt-1
+    subskill: filtering-and-freshness
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How do you combine offensive-query filtering with the ability to remove a newly flagged harmful suggestion within seconds?'
+    options:
+      - text: 'Filter policy-violating and PII queries during the offline build so they never enter snapshots, and layer a tiny fast-pushed emergency deny-list at serving time (over-fetching top-15 internally to return top-10)'
+      - text: 'Run a heavy ML safety classifier on every keystroke inside the Trie Service'
+        misconceptionTag: heavy-ml-read-path
+        followUp:
+          prompt: 'Running an ML classifier on 70,000 QPS would blow past your 50 ms latency budget and cost huge GPU capacity. Where should heavy filtering run?'
+          options:
+            - 'Offline during the trie build, with only a tiny in-memory deny-list on the read path for emergency takedowns'
+            - 'Inside the browser'
+          correct: 0
+      - text: 'Wait until the next weekly offline rebuild to remove a viral offensive suggestion'
+        misconceptionTag: wait-for-weekly-rebuild
+        followUp:
+          prompt: 'If a harmful suggestion starts appearing in the main search box right now, is waiting days acceptable?'
+          options:
+            - 'No — a lightweight serving-time deny-list gives instant suppression without rebuilding the trie'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Product wants personalized suggestions (showing a user their own recent searches first) without destroying your 70% CDN cache hit ratio. How do you design it?'
+      options:
+        - 'Keep the CDN and Trie Service 100% global/shared, and merge the global top-10 with the user recent search history locally on the client (or lightweight gateway merge)'
+        - 'Add `user_id` to the CDN cache key for every prefix request'
+        - 'Build a separate 20 GB trie per user'
+      correct: 0
+      explanation: 'Adding `user_id` to the CDN key destroys shared caching; client-side or gateway merging of global top-10 + personal history gives personalization at zero CDN penalty.'
+    microExplanation: 'Heavy safety/PII filtering belongs in the offline build; a tiny serving-time deny-list handles instant takedowns. Personalization stays cache-friendly by merging global top-K with local recent history.'
+    referenceAnchor: deep-dives
+
+  - id: filt-2
+    subskill: filtering-and-freshness
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A Trie Service node crashes in production while serving 2,000 QPS. What happens to user data and how does the replacement node recover?'
+    options:
+      - text: 'Zero data is lost because serving nodes are stateless readers; traffic fails over to replicas immediately while a new node downloads the latest immutable snapshot from object storage, warms pages, and rejoins the pool'
+      - text: 'All search queries from the last hour are permanently lost because they only lived in that node RAM'
+        misconceptionTag: stateless-data-loss
+        followUp:
+          prompt: 'Where are completed search logs and built trie snapshots stored durably?'
+          options:
+            - 'In Kafka / the offline frequency store and object storage (S3) — Trie Service nodes are stateless read-only replicas'
+            - 'Only in the Trie Service node RAM'
+          correct: 0
+      - text: 'The replacement node must replay 100 million Kafka events from scratch before it can serve traffic'
+        misconceptionTag: replay-kafka-on-boot
+        followUp:
+          prompt: 'Why does the Offline Trie Builder upload prebuilt binary snapshots to S3?'
+          options:
+            - 'So any new or restarted replica can download and mmap the ready-to-serve snapshot in seconds'
+            - 'Only for archival compliance'
+          correct: 0
+    correct: 0
+    microExplanation: 'Immutable snapshots in object storage make Trie Service nodes completely stateless and fast to replace, with zero data loss on crash.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  capacity-and-debouncing:
+    prompt: 'Explain how human latency limits and keystroke amplification shape the capacity numbers and client design of typeahead.'
+    rubric:
+      - 'Cites the ~50–100 ms end-to-end latency budget and shows how 500M searches/day amplifies into ~23k avg / ~70k peak QPS even with debouncing'
+      - 'Explains client-side debouncing (~100–150 ms), in-browser prefix caching, and request cancellation / sequence IDs to prevent out-of-order overwrites'
+      - 'Notes that ~10–25 GB of trie RAM fits on one host, so QPS and tail latency — not disk size — drive the design'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Debouncing + local browser caching + sequence-ID cancellation slash QPS and prevent stale overwrites, while ~10–25 GB trie memory means read QPS and latency drive scaling.'
+        - 'Fire a request on every single keystroke without cancellation because HTTP/2 guarantees responses always arrive in order.'
+        - 'Typeahead is write-heavy and bottlenecked by disk storage.'
+      correct: 0
+      explanation: 'Keystroke amplification makes client debouncing, local caching, and out-of-order protection essential.'
+  trie-and-topk:
+    prompt: 'Explain why a trie with precomputed top-K beats SQL LIKE queries, and how you keep the in-memory trie compact.'
+    rubric:
+      - 'Explains why SQL B-tree LIKE scans and sorts millions of rows by score on short prefixes'
+      - 'Shows how precomputed top-K on every trie node reduces lookup complexity to O(p)'
+      - 'Names 4-byte interned query IDs, prefix-length caps, long-tail pruning, and radix-tree path compression'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Precomputing top-K per trie node turns lookup into O(p), while 4-byte query IDs, prefix caps, and radix-tree path compression keep RAM compact.'
+        - 'Running DFS from the prefix node at query time is always faster than precomputing top-K.'
+        - 'A B-tree index on query_text returns the top-10 highest-scoring rows for "s%" in O(1) time.'
+      correct: 0
+      explanation: 'Precomputed top-K plus radix compression and string interning deliver O(p) lookups within a compact RAM footprint.'
+  offline-rebuilds:
+    prompt: 'Explain why typeahead separates the read path from the write path using offline rebuilds, and how to handle breaking news.'
+    rubric:
+      - 'Explains that live in-place trie mutations lock hot shallow nodes and hurt read tail latency'
+      - 'Describes async query logging (with sampling), exponential time decay, immutable snapshot builds, and atomic pointer swaps'
+      - 'Explains the two-tier merge (hourly base trie + tiny 1-minute streaming delta trie) for breaking news'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Aggregate sampled logs offline with time decay, serve immutable trie snapshots via atomic swaps, and merge a small streaming delta trie for minute-level breaking news.'
+        - 'Lock the root trie node on every search query to update counts in real time.'
+        - 'Keep all-time cumulative counts forever so trending queries never expire.'
+      correct: 0
+      explanation: 'Immutable snapshots eliminate reader/writer lock contention, while a tiny delta trie handles breaking news.'
+  sharding-and-caching:
+    prompt: 'Explain how CDN edge caching, replication vs dynamic prefix-range sharding, and hedged requests scale typeahead globally.'
+    rubric:
+      - 'Explains why 1–3 character prefixes yield high CDN hit ratios with short TTL + stale-while-revalidate + request coalescing'
+      - 'Replicates the full trie while it fits in one host RAM; uses dynamic prefix-range sharding (not naive A–Z) once it outgrows RAM'
+      - 'Uses hedged requests across read-only shard replicas to bound p99 tail latency'
+    flawCheck:
+      prompt: 'Which scaling strategy is accurate?'
+      options:
+        - 'Cache hot short prefixes at the CDN, replicate the full trie until RAM outgrows one host, then shard by balanced dynamic prefix ranges with hedged replica reads.'
+        - 'Shard strictly A–Z across 26 nodes on day one and disable CDN caching.'
+        - 'Hash full query strings across shards so every prefix lookup scatters to all shards.'
+      correct: 0
+      explanation: 'Dynamic prefix ranges avoid both scatter-gather and alphabetical skew, while CDN + hedged reads keep latency low.'
+  filtering-and-freshness:
+    prompt: 'Explain how to filter harmful suggestions quickly and add user personalization without breaking CDN caching.'
+    rubric:
+      - 'Filters offensive and PII terms during the offline build so snapshots stay clean'
+      - 'Adds a lightweight serving-time emergency deny-list (over-fetching top-15 internally) for instant takedowns'
+      - 'Merges cached global top-K suggestions with per-user recent search history on the client or gateway to preserve CDN hit ratio'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Filter offline during trie builds, enforce a fast serving-time deny-list for emergency removals, and merge global CDN results with local user history for personalization.'
+        - 'Include user_id in the CDN cache key and run a heavy ML safety model on every keystroke.'
+        - 'Wait for the next weekly batch rebuild to hide a newly reported offensive suggestion.'
+      correct: 0
+      explanation: 'Keeping the global trie clean and cacheable while layering instant deny-lists and local history merges satisfies safety, speed, and personalization.'
+
+capstone:
+  title: 'Designing global search autocomplete for 50M DAU'
+  scenario: 'You are designing typeahead autocomplete for 50M DAU (500M searches/day, ~4 debounced lookups per search, 100M distinct indexed queries) with a 50 ms server-side p99 budget, breaking-news freshness, offensive-term takedowns, and personalized recent history.'
+  subskills:
+    [
+      capacity-and-debouncing,
+      trie-and-topk,
+      offline-rebuilds,
+      sharding-and-caching,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'With 500M searches/day and 4 debounced prefix lookups per search (2B lookups/day), what is the approximate average read QPS? (1 day ≈ 86,400 s.)'
+      answer: 23000
+      unit: 'QPS'
+      tolerance: 0.25
+      explanation: '2,000,000,000 ÷ 86,400 ≈ 23,150 QPS average (~70,000 QPS at 3× peak).'
+    - type: choice
+      prompt: 'Which end-to-end architecture meets the 50 ms p99 budget, minute-level breaking-news freshness, instant takedowns, and personalization without losing CDN caching?'
+      options:
+        - 'Client debounce + local history merge -> CDN edge cache for global short prefixes -> stateless replicated radix-trie nodes (precomputed 4-byte top-K IDs, immutable hourly snapshots + tiny 1-min streaming delta trie + fast deny-list) with hedged reads'
+        - 'Send every keystroke un-debounced with user_id in the CDN key -> SQL B-tree LIKE query ordered by all-time count -> live in-place updates on every search'
+        - 'Shard 26 nodes strictly A–Z with leaf-only frequencies and run DFS on every keystroke, rebuilding once a week for safety takedowns'
+      correct: 0
+      explanation: 'Debouncing and CDN caching absorb most traffic, precomputed radix-trie snapshots keep lookups O(p) and lock-free, a tiny delta trie + deny-list handle freshness and safety, and local history merging preserves shared edge caching.'

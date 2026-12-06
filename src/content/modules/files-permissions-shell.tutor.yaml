@@ -1,0 +1,489 @@
+module: files-permissions-shell
+
+subskills:
+  - id: descriptors
+    title: File descriptors and what uses them
+    sectionAnchor: files-inodes-and-descriptors
+    intro: 'A process reaches every open file, socket, pipe and epoll queue through a small integer, a file descriptor. 0, 1 and 2 are stdin, stdout and stderr. One limit covers them all, so every network connection uses one.'
+  - id: fd-limits
+    title: Descriptor limits and where they are set
+    sectionAnchor: worked-example
+    intro: 'Each process has a soft and a hard descriptor limit, inherited from its parent. The common default soft limit is 1,024. A systemd service takes its limit from LimitNOFILE in the unit, not from your shell.'
+  - id: permissions
+    title: Permissions, umask and least privilege
+    sectionAnchor: permissions
+    intro: 'Read 4, write 2, execute 1, for owner, group and others. On a directory, execute means pass through. The umask removes bits from new files. Root skips the checks, so services run as their own user with only the capabilities they need.'
+  - id: deleted-files
+    title: Inodes, deleted files and disk space
+    sectionAnchor: worked-example
+    intro: 'A name points at an inode. rm removes the name; the data stays until the last open descriptor closes. That is why df can show a full disk that du cannot explain, and why log rotation signals the app to reopen its files.'
+  - id: shell-pipes
+    title: Redirection, pipes and exit codes
+    sectionAnchor: the-shell-redirection-and-pipes
+    intro: 'The shell wires stdin, stdout and stderr. A pipe is a small kernel buffer between two running processes, so a pipeline streams in constant memory. Exit code 0 means success; above 128 means death by a signal.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [descriptors]
+    prompt: 'A server accepts a new TCP connection. Does that use a file descriptor?'
+    options:
+      - 'Yes, every socket is one'
+      - 'No, only disk files are'
+      - 'Only if it writes logs'
+      - 'Only for UDP sockets'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [permissions]
+    prompt: 'A config file has mode 640. Who can read it?'
+    options:
+      - 'Everyone on the machine'
+      - 'Only the owning user'
+      - 'The owner and the group'
+      - 'The group but not owner'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [fd-limits]
+    prompt: 'You run `ulimit -n 65536` in your SSH session. Does a running systemd service get the new limit?'
+    options:
+      - 'Yes, at its next request'
+      - 'No, it has its own limit'
+      - 'Yes, once you log out'
+      - 'Only if it runs as root'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [deleted-files, shell-pipes]
+    prompt: 'df shows /var at 100%, but du over /var adds up to 40%. Most likely cause?'
+    options:
+      - 'A deleted file is still held open'
+      - 'du skips files owned by root'
+      - 'df counts the swap partition'
+      - 'The disk has bad sectors'
+    correct: 0
+
+probes:
+  # --- descriptors ---
+  - id: fd-1
+    subskill: descriptors
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'A proxy opens one upstream connection per client. It also holds 3 listening sockets, 4 log files and 10 internal descriptors. How many descriptors does it use with 400 clients?'
+    answer: 817
+    unit: 'descriptors'
+    tolerance: 0.02
+    misconceptions:
+      - min: 400
+        max: 420
+        tag: one-per-client
+        followUp:
+          prompt: 'Each client has its own socket. What other socket does the proxy open for that client?'
+          options:
+            - 'The upstream connection'
+            - 'A second listening socket'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Count 2 per client, then add the fixed ones. What is 2 × 400 + 17?'
+      options:
+        - '817'
+        - '417'
+      correct: 0
+    microExplanation: 'Each client costs two descriptors, its own socket and the upstream one: 2 × 400 = 800, plus 3 + 4 + 10 = 17 fixed, so 817.'
+    referenceAnchor: worked-example
+
+  - id: fd-2
+    subskill: descriptors
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does one descriptor limit cap files, sockets and pipes alike?'
+    options:
+      - text: 'They are all open objects reached by descriptor'
+      - text: 'The kernel stores sockets as files on the disk'
+        misconceptionTag: sockets-on-disk
+        followUp:
+          prompt: 'Does an accepted TCP connection create anything on disk?'
+          options:
+            - 'No, it lives in memory'
+            - 'Yes, a file per socket'
+          correct: 0
+      - text: 'Pipes and sockets are opened by the shell first'
+        misconceptionTag: shell-opens
+        followUp:
+          prompt: 'Who returns the number when a program calls socket() or accept()?'
+          options:
+            - 'The kernel'
+            - 'The shell'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If epoll and timers are descriptors too, can an event-loop server run out of descriptors with zero clients?'
+      options:
+        - 'Yes, if it leaks them, such as unclosed timers'
+        - 'No, only client sockets count toward the limit'
+      correct: 0
+      explanation: 'Every open object counts. Leaked timers, pipes or files raise the count with no traffic at all.'
+    microExplanation: 'open(), socket(), accept(), pipe() and epoll_create() all return descriptors from the same per-process table, so one limit covers them all.'
+    referenceAnchor: files-inodes-and-descriptors
+
+  # --- fd-limits ---
+  - id: lim-1
+    subskill: fd-limits
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "The service hit EMFILE, so I added ulimit -n 65536 to my ~/.bashrc and restarted it with systemctl."'
+    options:
+      - text: 'Shell limits do not reach systemd services'
+      - text: 'The limit cannot be raised above 4,096'
+        misconceptionTag: hard-cap-4096
+        followUp:
+          prompt: 'Does the worked example raise the limit to 65,536 successfully?'
+          options:
+            - 'Yes, in the unit file'
+            - 'No, it is capped'
+          correct: 0
+      - text: 'Changing ulimit needs a full reboot first'
+        misconceptionTag: needs-reboot
+        followUp:
+          prompt: 'Who is the parent of a systemd service, your shell or systemd?'
+          options:
+            - 'systemd'
+            - 'Your shell'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not set the limit to the maximum on every service, just in case?'
+      options:
+        - 'A huge limit hides a descriptor leak for longer'
+        - 'Each allowed descriptor reserves RAM up front'
+      correct: 0
+      explanation: 'Unused allowance costs nothing; open descriptors cost memory. The risk is a leak growing unnoticed, so pair a high limit with a metric on open descriptors.'
+    microExplanation: 'Limits are per process and inherited from the parent. A service started by systemd takes LimitNOFILE from its unit; set it there, daemon-reload and restart.'
+    referenceAnchor: worked-example
+
+  - id: lim-2
+    subskill: fd-limits
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'After setting LimitNOFILE=65536, the proxy still uses 2 descriptors per client plus 17 fixed. About how many concurrent clients can it hold?'
+    answer: 32759
+    unit: 'clients'
+    tolerance: 0.02
+    misconceptions:
+      - min: 65000
+        max: 65536
+        tag: forgot-two-per-client
+        followUp:
+          prompt: 'How many descriptors does each proxied client use?'
+          options:
+            - 'Two'
+            - 'One'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'What is (65,536 − 17) ÷ 2, roughly?'
+      options:
+        - 'About 32,750'
+        - 'About 65,500'
+      correct: 0
+    microExplanation: '(65,536 − 17) ÷ 2 ≈ 32,759 clients. A proxy pays twice per connection.'
+    referenceAnchor: worked-example
+
+  # --- permissions ---
+  - id: perm-1
+    subskill: permissions
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A file is mode 644 inside a directory that is mode 700, both owned by alice. Can bob read the file?'
+    options:
+      - text: 'No, he cannot pass through the directory'
+      - text: 'Yes, the file itself is readable by others'
+        misconceptionTag: file-bits-only
+        followUp:
+          prompt: 'To open a path, which directory bit must bob have on every directory along it?'
+          options:
+            - 'Execute, to pass through'
+            - 'Write, to modify it'
+          correct: 0
+      - text: 'Only if he knows the full name of the file'
+        misconceptionTag: name-is-enough
+        followUp:
+          prompt: 'Does knowing the name help if he cannot enter the directory?'
+          options:
+            - 'No, he still needs execute'
+            - 'Yes, names skip the check'
+          correct: 0
+    correct: 0
+    microExplanation: 'On a directory, execute lets you pass through to the files inside. With 700, only alice can, so the 644 on the file never comes into play for bob.'
+    referenceAnchor: permissions
+
+  - id: perm-2
+    subskill: permissions
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A web app must listen on port 80. What is the least-privilege setup?'
+    options:
+      - text: 'Run as root so binding below 1,024 is allowed'
+        misconceptionTag: run-as-root
+        followUp:
+          prompt: 'If that process is compromised, what can the attacker do?'
+          options:
+            - 'Anything on the machine'
+            - 'Only bind more ports'
+          correct: 0
+      - text: 'Run as its own user with CAP_NET_BIND_SERVICE'
+      - text: 'Run as nobody and chmod 777 its directories'
+        misconceptionTag: chmod-777
+        followUp:
+          prompt: 'Who else can write to a directory with mode 777?'
+          options:
+            - 'Every user and process'
+            - 'Only the owning user'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'NGINX starts its master process as root. Does that break least privilege?'
+      options:
+        - 'No, workers that handle requests run unprivileged'
+        - 'Yes, root should never start any service at all'
+      correct: 0
+      explanation: 'The master binds 80 and 443 as root, then workers, which parse untrusted input, drop to an unprivileged user.'
+    microExplanation: 'Capabilities split root: CAP_NET_BIND_SERVICE grants just the right to bind low ports, so a compromise does not hand over the machine.'
+    referenceAnchor: permissions
+
+  # --- deleted-files ---
+  - id: del-1
+    subskill: deleted-files
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does deleting a 30 GB log free nothing while the app is still running?'
+    options:
+      - text: 'rm removes the name; the open descriptor keeps it'
+      - text: 'The filesystem frees deleted space once an hour'
+        misconceptionTag: lazy-free
+        followUp:
+          prompt: 'Does the space come back if the app is restarted at once?'
+          options:
+            - 'Yes, right away'
+            - 'No, it waits an hour'
+          correct: 0
+      - text: 'Deleted files first move to a hidden trash folder'
+        misconceptionTag: trash-folder
+        followUp:
+          prompt: 'Would du find the file if it were in a folder?'
+          options:
+            - 'Yes, du walks folders'
+            - 'No, trash is hidden'
+          correct: 0
+    correct: 0
+    microExplanation: 'A name points at an inode. The inode and its blocks are freed only when no names and no open descriptors remain.'
+    referenceAnchor: files-inodes-and-descriptors
+
+  - id: del-2
+    subskill: deleted-files
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'df shows /var full, du disagrees, and lsof +L1 shows the proxy holding a deleted access.log. What frees the space without dropping connections?'
+    options:
+      - text: 'Delete the file again, this time with rm -f'
+        misconceptionTag: rm-again
+        followUp:
+          prompt: 'Is there still a name left for rm to remove?'
+          options:
+            - 'No, only the descriptor'
+            - 'Yes, the old name'
+          correct: 0
+      - text: 'Run fsck on /var so it reclaims the free blocks'
+        misconceptionTag: fsck
+        followUp:
+          prompt: 'Is the filesystem damaged, or is a file still in use?'
+          options:
+            - 'A file is still in use'
+            - 'The filesystem is damaged'
+          correct: 0
+      - text: 'Truncate it through /proc/<pid>/fd, or reload logs'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Why is copytruncate in logrotate a fallback, not the default?'
+      options:
+        - 'Lines written between copy and truncate can be lost'
+        - 'It doubles the disk space used by every log forever'
+      correct: 0
+      explanation: 'Signalling the app to reopen its files is clean; copytruncate races with writes, so it is for apps that cannot reopen.'
+    microExplanation: 'Truncating through the descriptor the process holds, or signalling it to reopen its logs, frees the blocks with the process still running.'
+    referenceAnchor: worked-example
+
+  # --- shell-pipes ---
+  - id: sh-1
+    subskill: shell-pipes
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can `cut | sort | uniq -c | head` process a 10 GB log on a box with 1 GB of RAM?'
+    options:
+      - text: 'The shell compresses the data between commands'
+        misconceptionTag: shell-compresses
+        followUp:
+          prompt: 'Where does data wait between two commands in a pipeline?'
+          options:
+            - 'In a small kernel buffer'
+            - 'In a compressed file'
+          correct: 0
+      - text: 'Each pipe is a small buffer and writers block'
+      - text: 'The commands run one after another on temp files'
+        misconceptionTag: sequential
+        followUp:
+          prompt: 'Do the commands in a pipeline run at the same time?'
+          options:
+            - 'Yes, concurrently'
+            - 'No, one by one'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Which command in that pipeline breaks the constant-memory property?'
+      options:
+        - 'sort, which must see all input before output'
+        - 'cut, which keeps every field it has cut out'
+      correct: 0
+      explanation: 'sort needs all its input before writing; GNU sort spills to temporary files when it runs out of memory.'
+    microExplanation: 'The commands run concurrently; a full 64 KB pipe blocks the writer and an empty one blocks the reader, so streaming stages use constant memory.'
+    referenceAnchor: the-shell-redirection-and-pipes
+
+  - id: sh-2
+    subskill: shell-pipes
+    angle: connect
+    difficulty: standard
+    type: numeric
+    prompt: 'A service exits with code 137. Exit codes above 128 mean death by signal. Which signal number killed it?'
+    answer: 9
+    unit: 'signal'
+    tolerance: 0
+    misconceptions:
+      - min: 137
+        max: 137
+        tag: code-is-signal
+        followUp:
+          prompt: 'The code is 128 plus the signal number. What do you subtract?'
+          options:
+            - '128'
+            - 'Nothing'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'What is 137 − 128?'
+      options:
+        - '9'
+        - '7'
+      correct: 0
+    microExplanation: '137 − 128 = 9, SIGKILL, often sent by the out-of-memory killer.'
+    referenceAnchor: the-shell-redirection-and-pipes
+
+teachIt:
+  descriptors:
+    prompt: 'Explain in 2–3 sentences what a file descriptor is and why a proxy needs two per client.'
+    rubric:
+      - 'A small integer naming one open file, socket or pipe'
+      - 'Sockets count against the same limit as files'
+      - 'A proxy holds the client socket and an upstream one'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Only disk files use descriptors, so sockets never count."'
+        - '"Every socket is a descriptor, so a proxy pays twice."'
+      correct: 0
+      explanation: 'Sockets are descriptors; that is why connection-heavy servers hit EMFILE.'
+  fd-limits:
+    prompt: 'Explain where a service gets its descriptor limit and how you raise it.'
+    rubric:
+      - 'Limits are per process and inherited from the parent'
+      - 'A systemd service takes LimitNOFILE from its unit'
+      - 'Raise it there, reload, restart; watch open descriptors'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Raising ulimit in my shell fixes every service on the box."'
+        - '"The unit file sets the limit for a systemd service."'
+      correct: 0
+      explanation: 'A shell limit reaches only processes started from that shell.'
+  permissions:
+    prompt: 'Explain octal permissions, what execute means on a directory, and why services avoid root.'
+    rubric:
+      - 'Read 4, write 2, execute 1 for owner, group, others'
+      - 'Execute on a directory means pass through'
+      - 'Least privilege: own user, only needed capabilities'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"chmod -R 777 is a safe fix for any permission error."'
+        - '"Grant only the access the failing user actually needs."'
+      correct: 0
+      explanation: '777 gives every user and compromised process write access.'
+  deleted-files:
+    prompt: 'Explain why df and du can disagree and how to free the space.'
+    rubric:
+      - 'rm removes a name; data stays while a descriptor is open'
+      - 'du sees names, df sees blocks in use'
+      - 'Find with lsof +L1; truncate or make the app reopen'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Deleting a file always frees its space right away."'
+        - '"Space returns once the last open descriptor closes."'
+      correct: 0
+      explanation: 'An open descriptor keeps the inode and its blocks alive.'
+  shell-pipes:
+    prompt: 'Explain how a pipeline streams data and what an exit code tells you.'
+    rubric:
+      - 'Commands run concurrently, joined by small kernel buffers'
+      - 'Full buffers block writers, so memory stays constant'
+      - '0 is success; above 128 is death by a signal'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Each command finishes before the next one starts."'
+        - '"All the commands run at once, blocking on the pipe."'
+      correct: 0
+      explanation: 'Pipeline stages run concurrently; that is what keeps memory flat.'
+
+capstone:
+  title: 'Keep a reverse proxy alive under load'
+  scenario: 'An NGINX-style reverse proxy runs as a systemd service. It opens one upstream connection per client and keeps 17 other descriptors open. The unit has no LimitNOFILE line, so the soft limit is 1,024.'
+  subskills: [descriptors, fd-limits, deleted-files, permissions]
+  stages:
+    - type: numeric
+      prompt: 'About how many concurrent clients can it hold before accept() fails with EMFILE?'
+      answer: 503
+      unit: 'clients'
+      tolerance: 0.02
+      explanation: '(1,024 − 17) ÷ 2 ≈ 503, because each client costs two descriptors.'
+    - type: choice
+      prompt: 'An engineer runs ulimit -n 65536 over SSH and restarts the service. Does it help?'
+      options:
+        - 'No; set LimitNOFILE in the unit and restart'
+        - 'Yes; the new limit applies to all processes'
+        - 'Yes, but only after the next full reboot'
+      correct: 0
+      explanation: 'The service inherits its limit from systemd, not from the SSH shell.'
+    - type: choice
+      prompt: 'A week later /var is full, but du finds only 40% used. What do you run first?'
+      options:
+        - 'lsof +L1, to find deleted files still open'
+        - 'fsck /var, to repair the free-block count'
+        - 'rm -rf /var/log/*, to clear all the logs'
+      correct: 0
+      explanation: 'A deleted log still held open by the proxy is the classic cause; lsof +L1 lists it.'
+    - type: choice
+      prompt: 'To bind port 443, someone proposes running the workers as root. What is safer?'
+      options:
+        - 'Bind as root, then run workers unprivileged'
+        - 'Keep root, but chmod 600 the proxy config'
+        - 'Keep root, and put the proxy in /usr/local'
+      correct: 0
+      explanation: 'Workers parse untrusted input, so they should run as an unprivileged user; only binding needs privilege.'

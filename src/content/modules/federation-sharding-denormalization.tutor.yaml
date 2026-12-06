@@ -1,0 +1,383 @@
+module: federation-sharding-denormalization
+
+subskills:
+  - id: federation-vs-sharding
+    title: Escalation ladder & federation
+    sectionAnchor: how-it-works
+    intro: "Scale databases in order: query tuning/indexes -> caching -> read replicas -> federation (splitting by domain like users/products/orders) -> sharding (splitting one huge table by rows). Shard last, only when one table's writes or size outgrow one primary."
+  - id: shard-keys-and-hotspots
+    title: Shard keys & celebrity hot spots
+    sectionAnchor: how-it-works
+    intro: 'A good shard key has high cardinality, spreads writes evenly, and lets dominant queries hit a single shard without scatter-gather. Avoid monotonic keys like `created_at`, and handle celebrity skew via key salting or dedicated tenant shards.'
+  - id: resharding-and-queries
+    title: Resharding & cross-shard queries
+    sectionAnchor: common-follow-up-questions
+    intro: 'Raw `hash(k) % N` forces moving almost all data when N changes; use virtual/logical shards or consistent hashing instead. Avoid cross-shard joins and 2PC by co-locating related tables on the same shard key, and use global lookup tables for secondary queries.'
+  - id: denormalization-tradeoffs
+    title: Denormalization & consistency
+    sectionAnchor: how-it-works
+    intro: 'Denormalization duplicates read fields across tables to eliminate expensive cross-shard joins on 100:1 read-heavy paths, trading extra write work and async sync (or intentional historical snapshots like order prices).'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [federation-vs-sharding]
+    prompt: 'How does federation differ from sharding?'
+    options:
+      - "Federation splits databases by business domain (users, products, orders); sharding splits one table's rows across multiple databases"
+      - 'Federation copies the whole DB to read replicas; sharding duplicates columns'
+      - 'They are identical terms'
+      - 'Federation is only for NoSQL'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [shard-keys-and-hotspots]
+    prompt: 'Why is `created_at` (timestamp) usually a bad shard key for a high-write `orders` table?'
+    options:
+      - "All new writes hammer today's single shard (hot spot), and querying one user's history scatter-gathers across every historical shard"
+      - 'Databases cannot store timestamps'
+      - 'Hash functions fail on dates'
+      - 'It prevents replication'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [resharding-and-queries, denormalization-tradeoffs]
+    prompt: 'After sharding `orders` by `user_id` across 8 shards and federating `products` to its own DB, how do you show `product_title` on an order history page without slow cross-DB joins?'
+    options:
+      - 'Denormalize `product_title` (and `unit_price`) directly onto `order_items` at write time — eliminating cross-DB joins and preserving historical receipt values'
+      - 'Run a distributed 2PC SQL JOIN across all 9 databases on every page load'
+      - 'Move all 4 TB back onto a single un-sharded server'
+      - 'Disable foreign keys and return blank titles'
+    correct: 0
+
+probes:
+  # --- federation-vs-sharding ---
+  - id: fs-1
+    subskill: federation-vs-sharding
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our app has 300 writes/s and 150 GB across 3 tables (`users`, `products`, `orders`), so we should shard all 3 tables across 16 nodes on launch.'"
+    options:
+      - text: '300 writes/s and 150 GB fit comfortably on a single primary with read replicas (or federation later); premature sharding adds massive operational complexity for zero benefit'
+      - text: '16 shards is too few for 150 GB'
+        misconceptionTag: too-few-shards
+        followUp:
+          prompt: 'Can one modern database primary easily hold 150 GB and 300 writes/s?'
+          options:
+            - "Yes — shard last, only when one table's writes or size actually outgrow one primary"
+            - 'No — 150 GB requires 16 shards'
+          correct: 0
+      - text: 'Relational databases cannot be sharded'
+        misconceptionTag: sql-unshardable
+        followUp:
+          prompt: "SQL databases CAN be sharded (Instagram, Slack/Vitess), so why shouldn't you shard at 300 writes/s and 150 GB?"
+          options:
+            - 'Because one primary + replicas handles it easily without losing joins and simple transactions'
+            - 'Because SQL cannot shard'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When DOES federation stop being enough, forcing you to actually shard?'
+      options:
+        - "When a SINGLE table (like `orders` or `messages`) exceeds one primary's write throughput or storage/index RAM capacity on its own"
+        - 'Whenever a database has more than 3 tables'
+      correct: 0
+      explanation: "Federation separates domains, but cannot split a single giant table — that is sharding's job."
+    microExplanation: 'Follow the escalation ladder: tune queries → cache → read replicas → federate by domain → shard only when a single table outgrows one primary.'
+    referenceAnchor: interview-tips
+
+  - id: fs-2
+    subskill: federation-vs-sharding
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your `orders` table takes 8,000 writes/s at peak, and each database shard safely handles 2,000 writes/s at target headroom. What is the minimum number of shards required?'
+    answer: 4
+    unit: 'shards'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide 8,000 writes/s by 2,000 writes/s per shard.'
+      options:
+        - '4 shards'
+        - '2 shards'
+        - '16 shards'
+      correct: 0
+    microExplanation: 'Size shards from peak write throughput (and storage per shard) with ~50% headroom, remembering each shard still needs its own replicas.'
+    referenceAnchor: worked-example
+
+  # --- shard-keys-and-hotspots ---
+  - id: sk-1
+    subskill: shard-keys-and-hotspots
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: "A messaging app queries 'load the last 50 messages in `conversation_id`' 99% of the time. Which shard key keeps nearly every read on a single shard with good write spread?"
+    options:
+      - text: '`conversation_id` (high cardinality, even spread across millions of chats, and all messages for one chat live together on 1 shard)'
+      - text: "`message_timestamp` (all live traffic hits today's single shard)"
+        misconceptionTag: time-shard-hotspot
+        followUp:
+          prompt: 'If you shard by `message_timestamp`, which shard receives 100% of messages sent right now?'
+          options:
+            - "Just one hot shard — whereas `conversation_id` spreads live writes across all shards AND keeps each chat's history on 1 shard"
+            - 'All shards equally'
+          correct: 0
+      - text: '`is_read` boolean (only 2 values: true/false)'
+        misconceptionTag: low-cardinality-key
+        followUp:
+          prompt: 'Can a boolean column with only 2 values (`true`/`false`) spread data across 16 shards?'
+          options:
+            - 'No — shard keys need high cardinality'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'With `conversation_id` as the shard key, one massive public livestream chat gets 50,000 messages/s and melts Shard 7. How do you mitigate that single hot conversation?'
+      options:
+        - 'Sub-shard / salt hot conversations (`conversation_id#0..9`) across shards (merging on read) or isolate hot rooms onto dedicated capacity via a routing directory'
+        - 'Switch the whole database shard key to `is_read`'
+      correct: 0
+      explanation: 'Salting hot keys or isolating giant tenants solves skew without ruining single-shard locality for normal chats.'
+    microExplanation: 'Pick a high-cardinality shard key matching your dominant query (`conversation_id`), and handle extreme hot keys via salting or directory isolation.'
+    referenceAnchor: how-it-works
+
+  - id: sk-2
+    subskill: shard-keys-and-hotspots
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: "You shard a `users` table by `user_id` across 16 shards, and keep each shard's primary key as a standard SQL `AUTO_INCREMENT` starting at 1. What breaks?"
+    options:
+      - text: 'Every shard generates colliding IDs (`1, 2, 3...`), breaking global uniqueness — switch to Snowflake IDs, UUIDv7, or shard-prefixed ID ranges'
+      - text: 'SQL `SELECT` stops working'
+        misconceptionTag: select-breaks
+        followUp:
+          prompt: 'If Shard 1 and Shard 2 both run `AUTO_INCREMENT` independently, what ID does each assign to its first inserted user?'
+          options:
+            - 'Both assign `id = 1` (global collision) — use distributed/shard-prefixed IDs instead'
+            - 'Shard 2 automatically starts at 1,000,000'
+          correct: 0
+      - text: 'Nothing breaks — `AUTO_INCREMENT` syncs across shards automatically'
+        misconceptionTag: autoinc-syncs
+        followUp:
+          prompt: 'Independent database shards do not coordinate `AUTO_INCREMENT` counters. What happens on insert #1 on Shard 1 and Shard 2?'
+          options:
+            - 'Both generate `1`, causing duplicate IDs'
+            - 'Unique IDs'
+          correct: 0
+    correct: 0
+    microExplanation: 'Independent shards cannot share local `AUTO_INCREMENT` sequences; use Snowflake IDs, UUIDv7, or shard-offset/range allocation.'
+    referenceAnchor: interview-tips
+
+  # --- resharding-and-queries ---
+  - id: rq-1
+    subskill: resharding-and-queries
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why did Instagram map thousands of **logical shards** (virtual shards) onto a smaller pool of physical Postgres servers instead of hashing `user_id % physical_server_count` directly?'
+    options:
+      - text: 'Changing `physical_server_count` with modulo hashing forces moving almost every row, whereas virtual shards let you move whole logical shards to new servers without rehashing keys'
+      - text: 'Modulo (`%`) is too slow for CPUs'
+        misconceptionTag: modulo-cpu-slow
+        followUp:
+          prompt: 'If you have 8 servers (`id % 8`) and add a 9th server (`id % 9`), roughly what fraction of existing keys change shards?'
+          options:
+            - 'Nearly ~89% of all keys must move! Virtual shards (or consistent hashing) avoid mass reshuffling'
+            - 'Only 1%'
+          correct: 0
+      - text: 'Postgres requires at least 1,000 servers to run'
+        misconceptionTag: pg-1000-servers
+        followUp:
+          prompt: 'Virtual shards live as logical schemas on just a handful of physical servers — what operational pain do they solve when you double physical servers?'
+          options:
+            - 'Online rebalancing by moving whole logical shards instead of rehashing every row'
+            - 'None'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'You sharded `users` by `user_id`, and now login needs to look up a user by `email`. Why is scatter-gathering across all 32 shards on every login a bad idea, and what replaces it?'
+      options:
+        - 'Scatter-gather multiplies QPS 32x and ties login latency to the slowest of 32 shards; maintain a separate lookup table (`email -> user_id`, sharded by `email`) so login takes 2 single-shard hops'
+        - 'Scatter-gather is always faster than a lookup table'
+      correct: 0
+      explanation: 'Global secondary lookup tables keep high-QPS secondary queries O(1) instead of O(N shards).'
+    microExplanation: 'Virtual shards (or consistent hashing) make resharding incremental, and global lookup tables replace expensive scatter-gather for secondary-key queries.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: rq-2
+    subskill: resharding-and-queries
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'In a B2B SaaS app where queries frequently join `users`, `projects`, and `tasks` within one company, how do you shard without needing slow cross-shard joins or 2PC?'
+    options:
+      - text: "Co-locate all three tables using the same shard key (`org_id`), so every company's joins and ACID transactions execute locally on a single shard"
+      - text: 'Shard `users` by `user_id`, `projects` by `project_id`, and `tasks` by `created_at`'
+        misconceptionTag: mismatched-shard-keys
+        followUp:
+          prompt: "If one company's users, projects, and tasks live on DIFFERENT shards, can Postgres run a local join or single-shard transaction?"
+          options:
+            - "No — co-locating them on `org_id` keeps all of a company's data on one shard"
+            - 'Yes'
+          correct: 0
+      - text: 'Remove all tables except `tasks`'
+        misconceptionTag: drop-tables
+        followUp:
+          prompt: 'How can multiple related tables stay joinable inside a sharded database?'
+          options:
+            - 'Share the exact same shard key (`org_id`) so related rows land on the same shard'
+            - 'Drop tables'
+          correct: 0
+    correct: 0
+    microExplanation: 'Co-locating related tables on a shared tenant/parent shard key (`org_id` or `user_id`) preserves local joins and single-shard ACID transactions.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- denormalization-tradeoffs ---
+  - id: dn-1
+    subskill: denormalization-tradeoffs
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why is denormalization often a net performance win in web systems even though it duplicates data and makes writes slightly heavier?'
+    options:
+      - text: 'Reads frequently outnumber writes 100:1 or 1,000:1, so paying a tiny extra write cost to avoid expensive joins on every read saves far more total work'
+      - text: 'Denormalization uses less disk space than normalization'
+        misconceptionTag: denorm-saves-disk
+        followUp:
+          prompt: 'Denormalization DUPLICATES data (more disk, slightly heavier writes). So why do engineers still do it?'
+          options:
+            - 'Because reads vastly outnumber writes, and eliminating joins makes reads much faster'
+            - 'To save disk'
+          correct: 0
+      - text: 'Denormalization eliminates all write locks'
+        misconceptionTag: denorm-no-locks
+        followUp:
+          prompt: 'What exact trade-off does denormalization make?'
+          options:
+            - 'Extra write work + storage duplication in exchange for faster join-free reads'
+            - 'Zero write locks'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "You denormalized `author_username` onto 10 million rows in a `comments` table, and a user changes their username. Why shouldn't you update all 10 million comment rows inside the synchronous HTTP `PATCH /profile` request?"
+      options:
+        - 'Updating millions of rows synchronously times out the request and locks tables — commit the source-of-truth `users` table and fan out denormalized updates asynchronously via a queue/CDC'
+        - 'Because SQL `UPDATE` cannot modify strings'
+      correct: 0
+      explanation: 'Update the source of truth synchronously, then propagate denormalized copies asynchronously in batches.'
+    microExplanation: 'Denormalization trades modest write overhead and eventual consistency on copied fields for fast, join-free single-shard reads.'
+    referenceAnchor: how-it-works
+
+  - id: dn-2
+    subskill: denormalization-tradeoffs
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We should denormalize a heavily written real-time financial ledger across 5 redundant tables to make writes faster.'"
+    options:
+      - text: 'Denormalization slows down writes (every write must update 5 copies) and risks inconsistency — it optimizes read-heavy workloads, not write-heavy ledgers'
+      - text: 'Financial ledgers cannot use SQL'
+        misconceptionTag: ledger-no-sql
+        followUp:
+          prompt: 'Does writing the same update to 5 duplicated tables make writes FASTER or SLOWER?'
+          options:
+            - 'Slower (5x write amplification + sync complexity) — denormalization is for read-heavy workloads'
+            - 'Faster'
+          correct: 0
+      - text: 'Denormalization is only allowed in NoSQL'
+        misconceptionTag: denorm-nosql-only
+        followUp:
+          prompt: 'You can denormalize in SQL too (even with materialized views), so why is it wrong for a write-heavy financial ledger?'
+          options:
+            - 'Because it hurts write throughput and introduces consistency risk across copies'
+            - 'Because SQL forbids it'
+          correct: 0
+    correct: 0
+    microExplanation: 'Denormalization helps read-heavy paths; on write-heavy or strict-consistency ledgers it adds write amplification and consistency bugs.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  federation-vs-sharding:
+    prompt: 'Explain the database scaling escalation ladder from single primary through federation to sharding.'
+    rubric:
+      - 'Starts with query tuning/indexes, caching, and read replicas before splitting databases'
+      - 'Distinguishes federation (split by domain) from sharding (split one huge table by rows)'
+      - "Explains sharding is the last resort when a single table's writes or size exceed one primary"
+    flawCheck:
+      prompt: 'Which escalation order is sound?'
+      options:
+        - 'Indexes/caching -> read replicas -> federation by domain -> sharding a single table that outgrew one primary.'
+        - 'Shard every table on day one before adding indexes or a cache.'
+        - 'Add 20 read replicas to scale a write-saturated primary.'
+      correct: 0
+      explanation: 'Each step solves a specific bottleneck with far less operational cost than premature sharding.'
+  shard-keys-and-hotspots:
+    prompt: 'Explain what makes a good shard key, why date keys fail, and how to handle celebrity hot shards.'
+    rubric:
+      - 'Requires high cardinality, even write spread, and single-shard alignment with dominant queries'
+      - 'Explains why monotonic/date keys create a single hot write shard'
+      - 'Names key salting/sub-sharding or dedicated directory-routed shards for celebrity skew'
+    flawCheck:
+      prompt: 'Which shard-key design is accurate?'
+      options:
+        - 'Pick a high-cardinality key matching your main query (e.g. `user_id` or `conversation_id`), avoid monotonic date keys, and salt or isolate celebrity hot keys.'
+        - 'Shard by `created_at` so all new writes spread evenly across every shard.'
+        - 'Keep local SQL `AUTO_INCREMENT` as global IDs across 16 shards.'
+      correct: 0
+      explanation: 'Good shard keys prevent write hotspots and scatter-gather reads.'
+  resharding-and-queries:
+    prompt: 'Explain how virtual shards simplify resharding, how to handle secondary-key lookups, and how co-location avoids cross-shard joins.'
+    rubric:
+      - 'Contrasts `hash % N` mass movement against virtual/logical shards or consistent hashing'
+      - 'Replaces high-QPS scatter-gather with a global secondary lookup table (`email -> user_id`)'
+      - 'Explains co-locating related tables on a shared shard key (`org_id`) keeps joins and ACID local'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use virtual shards for incremental rebalancing, co-locate related tables on a shared shard key to keep joins local, and use secondary lookup tables instead of high-QPS scatter-gather.'
+        - 'Raw `hash(key) % N` moves only 1/N of rows when adding a server.'
+        - 'Scatter-gather across 64 shards is ideal for every user login.'
+      correct: 0
+      explanation: "Virtual shards, co-location, and lookup tables solve sharding's three hardest operational problems."
+  denormalization-tradeoffs:
+    prompt: 'Explain what denormalization trades, when it wins, and how to keep redundant fields in sync.'
+    rubric:
+      - 'States the trade-off: extra write cost and storage duplication for fast join-free reads'
+      - 'Explains why it wins on 100:1+ read-heavy or sharded systems (and loses on write-heavy ledgers)'
+      - 'Updates source of truth synchronously and propagates copies asynchronously via queue/CDC (or uses intentional snapshots)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Denormalization speeds up read-heavy/sharded queries by eliminating joins, while propagating updates asynchronously from the source of truth (or storing immutable snapshots like order prices).'
+        - 'Denormalization makes write-heavy ledgers faster and saves disk.'
+        - "Update 10 million denormalized rows synchronously inside the user's HTTP request."
+      correct: 0
+      explanation: 'Async propagation (or intentional historical snapshots) keeps writes fast.'
+
+capstone:
+  title: 'Scaling an overgrown e-commerce database'
+  scenario: 'Your monolith DB has `users` (50 GB), `products` (80 GB), and `orders` (4 TB, 8,000 writes/s peak). Each DB primary safely handles 2,000 writes/s. Users query their own order history (showing product titles) and log in by email.'
+  subskills:
+    [
+      federation-vs-sharding,
+      shard-keys-and-hotspots,
+      resharding-and-queries,
+      denormalization-tradeoffs,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 8,000 writes/s peak on `orders` and 2,000 safe writes/s per shard, what is the minimum number of shards needed for `orders`?'
+      answer: 4
+      unit: 'shards'
+      tolerance: 0.05
+      explanation: '8,000 / 2,000 = 4 shards minimum (teams typically provision 8 for growth).'
+    - type: choice
+      prompt: 'How should you split the three tables, shard `orders`, and display `product_title` on order history without cross-DB joins?'
+      options:
+        - 'Federate `users` and `products` onto their own primaries; shard `orders` by `user_id` using virtual shards (each with replicas); denormalize `product_title` and `unit_price` onto `order_items` as a receipt snapshot'
+        - 'Shard all three tables by `created_at` with raw `id % 4` and run cross-shard 2PC joins on every page load'
+        - 'Add 10 read replicas to the single monolith primary to handle 8,000 writes/s'
+      correct: 0
+      explanation: 'Federation isolates small domains, virtual-sharding `orders` by `user_id` scales writes cleanly, and denormalizing receipt fields removes cross-DB joins.'

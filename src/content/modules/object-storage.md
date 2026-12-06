@@ -1,6 +1,7 @@
 ---
 slug: object-storage
 title: Object storage
+socratic: true
 section: databases
 readFirst:
   - sql-vs-nosql
@@ -88,6 +89,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PresignedUploadFlow from '#lib/diagrams/PresignedUploadFlow.svelte';
 </script>
 
@@ -139,9 +143,43 @@ The bucket can send an event on each new object (S3 Event Notifications to a que
 
 Not all data is read equally, so services offer **<Term id="storage-class">storage classes</Term>** that trade price per GB against retrieval time and fees. On S3, roughly: Standard (instant, about $0.023 per GB-month in us-east-1), Standard-IA, the infrequent-access class (instant, about half the storage price, plus a per-GB retrieval fee and a 30-day minimum), and the Glacier classes (from milliseconds to 12 hours to retrieve, down to about $0.001 per GB-month for Deep Archive). **Lifecycle rules** move objects between classes or delete them by age automatically, for example "after 90 days move to IA, after a year delete".
 
+<SocraticStep
+label="Predict the bill"
+prompt="A team moves 500 TB of logs to an archive class to save money. A month later an incident review needs to scan all of them twice. What surprises them?"
+options={[
+'Archive retrieval is slow and charged per GB, so the scans cost more than the savings',
+'Archive objects are deleted after 30 days, so the logs are already gone',
+'Archive data cannot be read by query tools, so it must be copied out first, for free'
+]}
+correct={0}
+nudge="Cheap to keep is one half of the price. What does it cost to get the data back out?"
+devilsAdvocate={{
+		prompt: 'So should logs never go to an archive class?',
+		options: [
+			'Archive what you rarely read, and keep the recent window in a hot class',
+			'Never archive; standard storage always works out cheaper overall'
+		],
+		correct: 0,
+		note: 'Most log reads hit the last few weeks. Keep that window hot, archive the rest, and budget for the rare full restore.'
+	}}
+>
+
+Colder classes are cheaper per GB-month because the provider expects you not to read the data. They charge for retrieval, often have a minimum storage period, and archive tiers need a restore before you can read at all. Choose the class from the read pattern, not just the size. <Src id="wiki-obj" />
+
+</SocraticStep>
+
 ## Worked example
 
 A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. Each photo also gets 4 resized versions, which add about **1 MB** in total. Viewers download **100 million** images a day, mostly the 200 KB feed size.
+
+<Checkpoint
+	prompt="2 million uploads a day, each 3 MB plus about 1 MB of resized versions. How many terabytes of new storage a day?"
+	answer={8}
+	unit="TB"
+	tolerance={0.05}
+	nudge="Total bytes per photo first, then multiply by the uploads."
+	explanation="2 × 10^6 × 4 MB = 8 TB a day, about 240 TB a month. Impossible in a database, routine in a bucket."
+/>
 
 **Step 1, storage growth.** 2 million × 4 MB = **8 TB a day**, about **240 TB a month**, nearly 3 PB a year. In a database that would be impossible; in a bucket it is just a larger bill. At about $0.023 per GB-month, the first month's 240 TB costs about $5,500 a month to keep, and each month adds another $5,500 to the monthly bill.
 
@@ -186,19 +224,35 @@ A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. E
 
 ### How do you serve private files, like invoices, through a CDN?
 
+<FollowUpProbe>
+
 Keep the bucket private and let only the CDN read it (CloudFront origin access control, for example). Then give users either a short-lived signed URL or a signed cookie for the CDN, issued by your API after it checks they own the file; the cookie carries the same signature in a header the browser sends automatically on every request, which lets a page load many private images without minting a URL per image. The CDN still caches the bytes, but nobody can fetch them without a valid signature.
+
+</FollowUpProbe>
 
 ### How would you build object storage yourself?
 
+<FollowUpProbe>
+
 Split it into a metadata service and data nodes. The metadata service maps each key to the locations of its fragments and is a replicated, partitioned database, often using [consistent hashing](/modules/consistent-hashing) on the key. Data nodes store fragments with erasure coding across failure domains. Writes go to the data nodes first and become visible once the metadata entry is committed, and background scrubbers find and repair missing fragments.
+
+</FollowUpProbe>
 
 ### How do you stop users uploading huge or malicious files?
 
+<FollowUpProbe>
+
 Constrain the pre-signed request: S3 pre-signed `POST` policies can enforce a maximum `content-length-range` and a content type, and the URL expires quickly. Upload into a quarantine prefix, scan and validate the file (type, size, malware) in a worker triggered by the upload event, and only then move it to the public prefix and mark it ready in the database.
+
+</FollowUpProbe>
 
 ### What happens if the client uploads but never calls the API to confirm?
 
+<FollowUpProbe>
+
 You get orphaned objects that cost money but are never referenced. Handle it by recording a pending row when issuing the URL, confirming via the bucket's upload event rather than trusting the client, and running a lifecycle rule that deletes objects in the uploads prefix after a day unless they were moved. Incomplete multipart uploads also need a lifecycle rule (`AbortIncompleteMultipartUpload`), because their parts are billed.
+
+</FollowUpProbe>
 
 ## Go deeper
 

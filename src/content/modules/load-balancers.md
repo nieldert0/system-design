@@ -1,6 +1,7 @@
 ---
 slug: load-balancers
 title: Load balancers
+socratic: true
 section: edge
 readFirst:
   - performance-vs-scalability
@@ -99,6 +100,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import LoadBalancerFlow from '#lib/diagrams/LoadBalancerFlow.svelte';
 </script>
 
@@ -159,6 +162,15 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 **Step 1, normal load.** Round robin sends 3,000 / 4 = 750 requests/s to each server. By [Little's law](/modules/performance-vs-scalability), each server has about 750 × 0.02 s = **15 requests in flight** on average.
 
+<Checkpoint
+	prompt="Server 3 dies. Health checks run every 5 s and need 3 failures to mark it down, and it was taking 750 requests a second. Roughly how many requests fail before it is removed?"
+	answer={11250}
+	unit="requests"
+	tolerance={0.1}
+	nudge="Work out the worst-case detection time first, then how much traffic the dead server keeps receiving during it."
+	explanation="3 checks × 5 s = 15 s, and 750 × 15 ≈ 11,000 failed requests. Passive checks and retrying idempotent requests shrink that to almost nothing."
+/>
+
 **Step 2, a server dies.** Server 3 kernel-panics. The load balancer does not know yet, so it keeps sending it a quarter of traffic. Detection takes up to 3 checks × 5 s = **15 s**, during which about 750 × 15 ≈ **11,000 requests fail**. Two things shrink that: passive checks eject the server after a handful of connection errors, usually within a second, and the load balancer can retry a `GET` on another server, which is safe because a `GET` is *idempotent*: sending it twice has the same effect as sending it once, so the retry does not double-charge or double-write anything, as [timeouts, retries and idempotency](/modules/handling-failure) explains. The user never sees the failure.
 
 **Step 3, the survivors.** Once server 3 is removed, 3,000 requests/s land on 3 servers: **1,000 each, exactly their limit**. Any spike now pushes latency up and requests start queuing. This is why you plan capacity as N+1: with a 3,000 requests/s peak and 1,000 per server, you need 3 servers for load plus 1 spare, which is what we had, with no headroom left. Running 5 servers keeps each at 750 even with one down.
@@ -206,23 +218,43 @@ An API runs on **4 servers**. Each handles about **1,000 requests/s** before lat
 
 ### How does the load balancer itself scale?
 
+<FollowUpProbe>
+
 Run many instances and spread clients across them. Inside one region, cloud load balancers add capacity behind a single DNS name automatically. At larger scale, a layer 4 tier using anycast and consistent hashing (Google's Maglev, Facebook's Katran) spreads packets over many layer 7 proxies, which then balance requests to the application. Each tier is stateless enough to scale horizontally.
+
+</FollowUpProbe>
 
 ### How do you do zero-downtime deploys?
 
+<FollowUpProbe>
+
 Take servers out one at a time (or a batch at a time). Mark a server as draining so it gets no new requests, wait for in-flight requests to finish, deploy, wait for its health check to pass, and put it back. For safer rollouts, use the load balancer's weights to send a small share of traffic to the new version first, a <Term id="canary-release">canary release</Term>.
+
+</FollowUpProbe>
 
 ### What is the difference between a load balancer and DNS round robin?
 
+<FollowUpProbe>
+
 DNS round robin returns several IPs and lets clients pick. It costs nothing, but clients and resolvers cache answers for the <Term id="ttl">TTL</Term> and keep using a dead IP, and DNS knows nothing about server load. A load balancer sees every request, reacts to a failure in seconds, and balances by real load. Large systems use both: DNS (often geographic) picks a region, and load balancers spread traffic inside it. See [DNS](/modules/dns).
+
+</FollowUpProbe>
 
 ### How does the backend learn the real client IP?
 
+<FollowUpProbe>
+
 A layer 7 load balancer opens its own connection, so the backend sees the load balancer's IP. It adds an `X-Forwarded-For` header with the client's address. Layer 4 balancers either preserve the source IP directly or use the PROXY protocol, a short header prepended to the connection. Only trust these headers when they come from your own load balancer, or clients can forge them.
+
+</FollowUpProbe>
 
 ### What happens when every backend is overloaded?
 
+<FollowUpProbe>
+
 Spreading load does not create capacity. The load balancer should limit queued requests and fail fast with a 503 rather than letting every request time out, which is a form of [back-pressure](/modules/queues-and-back-pressure). Pair that with <Term id="autoscaling">autoscaling</Term> on CPU or request rate, and <Term id="rate-limiting">rate limits</Term> on abusive clients.
+
+</FollowUpProbe>
 
 ## Go deeper
 

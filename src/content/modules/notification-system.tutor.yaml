@@ -1,0 +1,491 @@
+module: notification-system
+
+subskills:
+  - id: capacity-and-channels
+    title: Capacity, channels & storage
+    sectionAnchor: capacity-estimates
+    intro: 'Notification platforms handle moderate average QPS (~580/s at 50M/day) with sharp 10x+ broadcast spikes (~6,000/s). Hot preferences and dedup keys fit in a small Redis cluster (~10 GB), while 50 GB/day of delivery logs belong in a TTL-partitioned wide-column store.'
+  - id: priority-isolation
+    title: Priority-lane isolation
+    sectionAnchor: deep-dives
+    intro: 'Mixing 2FA OTPs and 10M-user promo blasts in one FIFO queue causes severe head-of-line blocking. True isolation separates queues, worker pools (bulkheads), and reserved external provider rate-limit budgets by priority tier (P0/P1/P2).'
+  - id: idempotency-and-dedup
+    title: At-least-once & deduplication
+    sectionAnchor: deep-dives
+    intro: 'Queues and external gateways deliver at-least-once. Requiring a deterministic Idempotency-Key checked atomically in Redis/DB before enqueueing and again before provider dispatch prevents duplicate SMS/push sends during retries and rebalances.'
+  - id: preferences-and-throttling
+    title: Preferences, quiet hours & limits
+    sectionAnchor: deep-dives
+    intro: 'Enforce opt-outs, per-user frequency caps, and timezone-aware quiet hours centrally before dispatch. Security-critical P0 alerts bypass marketing opt-outs and quiet hours, while deferred P1/P2 messages wake with jitter to avoid an 8:00 AM thundering herd.'
+  - id: provider-failover-and-dlq
+    title: Retries, failover & DLQ
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Classify external errors strictly: retry transient 429/5xx via delayed queues with exponential backoff and jitter, trip circuit breakers to secondary vendors for P0 outages, deactivate permanent 4xx tokens immediately, and park exhausted jobs in a DLQ.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [capacity-and-channels]
+    prompt: 'Why should `POST /api/v1/notifications` return `202 Accepted` after enqueueing rather than calling Twilio or APNs synchronously?'
+    options:
+      - 'External gateways have unpredictable latency and outages; decoupling ingestion with durable queues keeps upstream services fast and available'
+      - 'HTTP does not allow calling external APIs from a web server'
+      - 'Synchronous calls cannot send JSON payloads'
+      - 'Queues eliminate the need to store user preferences'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [priority-isolation]
+    prompt: 'Why must P0 login OTPs and P2 marketing campaigns use separate queues and separate worker pools?'
+    options:
+      - 'To prevent millions of queued marketing messages from causing head-of-line blocking or exhausting worker threads and vendor quotas needed by time-sensitive OTPs'
+      - 'Because Kafka topics can only hold one priority field per cluster'
+      - 'Because marketing messages cannot be rendered from templates'
+      - 'Because APNs rejects P0 notifications if they arrive from the same region as P2'
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [idempotency-and-dedup, preferences-and-throttling]
+    prompt: 'What happens when a caller times out after sending `POST /api/v1/notifications` and retries with the same `Idempotency-Key`?'
+    options:
+      - 'The Notification API sends a second SMS to guarantee delivery'
+      - 'The Notification API detects the existing key in its dedup store and returns the original notification_id without enqueueing a duplicate send'
+      - 'The API permanently bans the calling service'
+      - 'The message is automatically routed to the Dead-Letter Queue'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [provider-failover-and-dlq]
+    prompt: 'An iOS push worker receives HTTP `410 Unregistered` from APNs for a device token. What is the right action?'
+    options:
+      - 'Retry every 5 minutes for 24 hours in case the user reinstalls the app'
+      - 'Mark the token inactive in `user_devices` immediately and do not retry, keeping queues clean and protecting sender reputation'
+      - 'Trip the global APNs circuit breaker and fail over all iOS pushes to SMS'
+      - 'Sleep for 30 seconds on the Kafka consumer thread and try again'
+    correct: 1
+
+probes:
+  # --- capacity-and-channels ---
+  - id: cap-1
+    subskill: capacity-and-channels
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your platform sends 50 million notifications/day, and each delivery log record takes ~1 KB. Roughly how many GB of delivery log storage do you generate per day?'
+    answer: 50
+    unit: 'GB'
+    tolerance: 0.2
+    misconceptions:
+      - min: 400
+        max: 10000
+        tag: unit-magnitude-error
+        followUp:
+          prompt: 'Check the unit conversion: 50,000,000 rows × 1,000 bytes = 50,000,000,000 bytes. How many GB is 50 billion bytes?'
+          options:
+            - '50 GB (1 GB ≈ 10^9 bytes)'
+            - '500 GB'
+            - '5 TB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply 50 million records by 1 KB (1,000 bytes). One million KB is 1 GB, so 50 million KB equals how many GB?'
+      options:
+        - '50 GB/day (~1.5 TB/month)'
+        - '5 GB/day'
+        - '500 GB/day'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Since delivery logs grow at ~1.5 TB/month (~18 TB/year), should you store them in the same PostgreSQL table as user preferences (~30 GB)?'
+      options:
+        - 'No — separate read-heavy small config data (PostgreSQL + Redis) from write-heavy append logs (TTL-partitioned Cassandra/DynamoDB archived to S3)'
+        - 'Yes — one single PostgreSQL table handles both indefinitely with zero tuning'
+        - 'No — never persist delivery logs at all'
+      correct: 0
+      explanation: 'Separating tiny read-heavy config data from multi-terabyte write-heavy logs prevents vacuum/index bloat and lets logs expire cleanly via native TTL.'
+    microExplanation: '50M notifications/day × 1 KB = 50 GB/day (~1.5 TB/month). Keeping 90 days hot (~4.5 TB) in a TTL-enabled wide-column store and archiving older logs to S3 scales cleanly.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-channels
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why should channel workers render HTML email templates right before dispatching to the provider rather than rendering at ingestion time before publishing to Kafka?'
+    options:
+      - text: 'Enqueueing compact template_id + params (~400 B) instead of 25 KB rendered HTML keeps broker storage and network traffic ~25x smaller during million-user campaigns'
+      - text: 'Kafka cannot transport UTF-8 HTML strings'
+        misconceptionTag: kafka-no-utf8
+        followUp:
+          prompt: 'Kafka treats message values as arbitrary byte arrays. What actually balloons if you put 25 KB rendered HTML into 10 million Kafka messages?'
+          options:
+            - 'Broker disk, replication bandwidth, and network traffic (~250 GB for one campaign instead of ~4 GB)'
+            - 'UTF-8 encoding fails in Kafka'
+          correct: 0
+      - text: 'Rendering at worker time eliminates the need for user preferences'
+        misconceptionTag: rendering-replaces-prefs
+        followUp:
+          prompt: 'Does changing *where* templates are rendered affect whether a user opted out of marketing emails?'
+          options:
+            - 'No — opt-outs are still checked before enqueueing; worker-time rendering is about keeping queue payloads small and channel-specific'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Late-bound rendering at the channel worker keeps queue payloads tiny (~400 B vs 25 KB HTML) and lets each channel enforce its own formatting rules.'
+    referenceAnchor: deep-dives
+
+  # --- priority-isolation ---
+  - id: prio-1
+    subskill: priority-isolation
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'All push notifications (both P0 2FA approvals and P2 promo blasts) share a single FIFO queue. Marketing triggers a 5-million-user flash sale at 12:00:00, and a user requests a 60-second login push at 12:00:02. What happens?'
+    options:
+      - text: 'The login push lands behind 5 million promo messages (head-of-line blocking) and arrives minutes late after the 60-second login window has already expired'
+      - text: 'The queue automatically jumps the login push to the front of the FIFO log'
+        misconceptionTag: fifo-auto-reorders
+        followUp:
+          prompt: 'Does a standard FIFO queue/Kafka partition reorder messages based on a JSON field inside the payload?'
+          options:
+            - 'No — consumers read partitions strictly in append order, so P0 gets stuck behind P2'
+            - 'Yes — Kafka sorts every partition by priority'
+          correct: 0
+      - text: 'The promo messages are automatically dropped to make room for the login push'
+        misconceptionTag: fifo-drops-p2
+        followUp:
+          prompt: 'Without separate priority queues or explicit load shedding, how would a single FIFO queue know to drop earlier messages?'
+          options:
+            - 'It would not — it delivers the 5 million promo messages first while P0 waits'
+            - 'It drops older messages automatically'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'You split `push-p0` and `push-p2` into two separate queues, but keep a single shared worker deployment and a single shared APNs rate limit. Can a promo blast still starve P0?'
+      options:
+        - 'Yes — P2 can saturate shared worker threads, HTTP/2 connection pools, or vendor rate limits; isolate worker pools (bulkheads) and reserve vendor quota for P0'
+        - 'No — separate queues alone guarantee zero interference'
+        - 'Only if the database goes down'
+      correct: 0
+      explanation: 'End-to-end isolation requires separate queues, separate worker pools, and reserved provider rate-limit budgets for P0 traffic.'
+    microExplanation: 'Single shared queues suffer head-of-line blocking during bulk blasts. Isolate P0, P1, and P2 across queues, worker pools, and reserved vendor rate limits.'
+    referenceAnchor: deep-dives
+
+  - id: prio-2
+    subskill: priority-isolation
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'To send a 10-million-user promo campaign, the Marketing service loops over all 10 million user IDs and calls `POST /api/v1/notifications` synchronously in parallel.'"
+    options:
+      - text: 'Flooding the single-notification ingestion tier with 10M synchronous calls overwhelms API servers and risks starving P0 intake; submit one campaign job and let an internal Fan-out Worker stream batches with back pressure'
+      - text: 'HTTP POST cannot send JSON bodies larger than 100 bytes'
+        misconceptionTag: http-size-limit
+        followUp:
+          prompt: 'Is the problem the size of one JSON body, or 10 million concurrent API calls hitting the shared ingestion tier?'
+          options:
+            - '10 million concurrent calls flooding the shared ingestion API without back pressure'
+            - 'Single JSON body size'
+          correct: 0
+      - text: 'Marketing campaigns should only be sent over SMS'
+        misconceptionTag: sms-only-campaigns
+        followUp:
+          prompt: 'Does the channel (SMS vs push/email) fix the ingestion storm caused by looping 10M synchronous API calls?'
+          options:
+            - 'No — the architectural flaw is unbounded synchronous fan-out against the ingestion API'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Accept bulk broadcasts via a dedicated campaign endpoint (`POST /api/v1/campaigns`) and stream user batches internally with queue-depth back pressure.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  # --- idempotency-and-dedup ---
+  - id: dedup-1
+    subskill: idempotency-and-dedup
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To guarantee a user never gets a duplicate SMS, we configure our SMS workers for at-most-once delivery and disable all retries on network errors.'"
+    options:
+      - text: 'At-most-once silently drops critical notifications like OTPs and fraud alerts whenever a worker crashes or a provider has a brief blip; use at-least-once with idempotency-key deduplication instead'
+      - text: 'SMS gateways require at least three retries before accepting any message'
+        misconceptionTag: sms-requires-retries
+        followUp:
+          prompt: 'Do SMS gateways reject first-attempt requests, or is the real issue silently losing important notifications on transient failures?'
+          options:
+            - 'Silently losing important notifications on transient crashes or network blips'
+            - 'Gateways reject first attempts'
+          correct: 0
+      - text: 'Disabling retries doubles Redis memory usage'
+        misconceptionTag: retries-redis-memory
+        followUp:
+          prompt: 'Does turning off retries increase Redis memory, or does it break delivery reliability?'
+          options:
+            - 'It breaks delivery reliability by dropping messages on any transient failure'
+            - 'It doubles Redis memory'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even with Redis `SET NX` dedup at ingestion and a DB check in the worker, what tiny edge case can still produce a duplicate SMS if the SMS vendor lacks native idempotency?'
+      options:
+        - 'If the worker crashes *after* Twilio sends the SMS but *before* the worker commits `SENT` to our DB, the redelivered job sees no `SENT` record and dispatches again — an acceptable residual window compared to dropping OTPs'
+        - 'Redis `SET NX` is not atomic'
+        - 'Kafka partitions duplicate every message twice by default'
+      correct: 0
+      explanation: 'Across an external network boundary without vendor-side idempotency, a crash between provider success and local commit leaves a narrow at-least-once window.'
+    microExplanation: 'Use at-least-once delivery paired with deterministic `Idempotency-Key` checks at ingestion and before provider dispatch (plus vendor idempotency headers where supported).'
+    referenceAnchor: deep-dives
+
+  - id: dedup-2
+    subskill: idempotency-and-dedup
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'An SMS outage lasts 15 minutes, leaving 50,000 P0 login OTPs sitting in the retry queue. Twilio recovers. How do you avoid sending users useless, confusing 15-minute-old OTP codes?'
+    options:
+      - text: 'Attach an explicit `expires_at` timestamp (e.g., created_at + 5 min) and have workers drop and log `EXPIRED` for any message where `now > expires_at` before calling the provider'
+      - text: 'Flush the entire Kafka cluster and delete all P0 and P1 topics'
+        misconceptionTag: flush-all-topics
+        followUp:
+          prompt: 'If you wipe the whole P0 topic, what happens to fresh OTPs requested 5 seconds ago?'
+          options:
+            - 'You drop fresh, valid OTPs too — per-message `expires_at` drops only stale ones'
+            - 'Fresh OTPs are spared automatically'
+          correct: 0
+      - text: 'Let Twilio decide whether the OTP is still valid'
+        misconceptionTag: vendor-knows-otp-ttl
+        followUp:
+          prompt: 'Does Twilio know your authentication service’s 5-minute OTP expiration policy?'
+          options:
+            - 'No — your worker must enforce `expires_at` before dispatching'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Every time-sensitive notification should carry an `expires_at` TTL checked immediately before dispatch and before any DLQ replay.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- preferences-and-throttling ---
+  - id: pref-1
+    subskill: preferences-and-throttling
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A user sets quiet hours (22:00–08:00 local) and a cap of 3 marketing pushes/day. At 23:10, three events arrive: (A) a P0 fraud alert, (B) a P1 shipping update, and (C) a 4th P2 promo today. What should the pipeline do?'
+    options:
+      - text: 'Deliver A immediately, defer B to 08:00 local time (+ jitter), and suppress C because the daily marketing cap is exceeded'
+      - text: 'Defer all three until 08:00 local time'
+        misconceptionTag: defer-security-alerts
+        followUp:
+          prompt: 'Should a real-time fraud alert wait 9 hours until morning, and should a 4th promo past the daily cap be sent at all?'
+          options:
+            - 'No — P0 security alerts bypass quiet hours, and C must be dropped for exceeding the cap'
+            - 'Yes — quiet hours override everything'
+          correct: 0
+      - text: 'Deliver A and B immediately, and defer C until 08:00'
+        misconceptionTag: ignore-quiet-hours-p1
+        followUp:
+          prompt: 'If the user explicitly enabled quiet hours at 22:00, why wake them at 23:10 for a non-urgent shipping update?'
+          options:
+            - 'You should defer P1 shipping updates until morning and suppress C outright'
+            - 'Shipping updates always override quiet hours'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If 2 million users in New York have quiet hours ending at 08:00:00, what happens if you schedule all deferred notifications for exactly `08:00:00`?'
+      options:
+        - 'A massive 08:00:00 thundering herd that spikes queues and provider rate limits; add random or hashed jitter (e.g., 0–15 min) and pace re-enqueueing from time-bucketed shards'
+        - 'Nothing — APNs and Twilio handle 2 million simultaneous requests in one second'
+        - 'Quiet hours only apply to email'
+      correct: 0
+      explanation: 'Adding jitter past 08:00 and using minute-level time-bucketed shards spreads the wake-up load smoothly.'
+    microExplanation: 'Enforce category-aware opt-outs, per-user Redis rate limits, and timezone-aware quiet hours centrally—bypassing for mandatory P0 alerts and jittering morning wake-ups.'
+    referenceAnchor: deep-dives
+
+  - id: pref-2
+    subskill: preferences-and-throttling
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why should opt-out preferences and per-user frequency caps be enforced centrally inside the notification platform rather than inside each calling microservice?'
+    options:
+      - text: 'Central enforcement guarantees legal compliance, prevents cross-team spam (where 5 teams each send 2 pushes), and avoids paying for unwanted SMS messages'
+      - text: 'Microservices cannot read JSON'
+        misconceptionTag: microservices-no-json
+        followUp:
+          prompt: 'Can other microservices read JSON, or is the real issue duplicated logic and uncoordinated spamming across teams?'
+          options:
+            - 'Uncoordinated spamming and duplicated compliance logic across teams'
+            - 'Microservices cannot parse JSON'
+          correct: 0
+      - text: 'Central enforcement removes the need for external push gateways'
+        misconceptionTag: central-replaces-apns
+        followUp:
+          prompt: 'Do you still need APNs and FCM to reach iOS and Android devices?'
+          options:
+            - 'Yes — central filtering simply stops unwanted notifications before they reach those gateways'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'Central preference and rate-limit enforcement gives one source of truth for compliance, cross-team fatigue caps, and SMS cost control.'
+    referenceAnchor: deep-dives
+
+  # --- provider-failover-and-dlq ---
+  - id: fail-1
+    subskill: provider-failover-and-dlq
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Twilio returns HTTP 503 for 40% of your P0 SMS requests over 30 seconds. Your worker sleeps 10 seconds in-process on the Kafka consumer thread before retrying. What goes wrong?'
+    options:
+      - text: 'Sleeping on the consumer thread stalls the entire Kafka partition (blocking healthy messages and risking consumer group rebalance timeouts); instead, route to a delayed retry queue and trip a circuit breaker to a secondary SMS vendor'
+      - text: 'Sleeping 10 seconds fixes Twilio automatically'
+        misconceptionTag: sleep-fixes-vendor
+        followUp:
+          prompt: 'While the worker thread is blocked in `sleep(10s)`, can it process any other messages from that Kafka partition?'
+          options:
+            - 'No — the partition stalls and may trigger a consumer rebalance'
+            - 'Yes'
+          correct: 0
+      - text: 'Kafka automatically moves sleeping threads to a secondary vendor'
+        misconceptionTag: kafka-auto-failover
+        followUp:
+          prompt: 'Does Kafka know about your external SMS vendors or circuit breakers?'
+          options:
+            - 'No — your application workers must implement delayed retry queues and vendor circuit breakers'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'After a 1-hour vendor outage ends, you want to replay 100,000 messages from the Dead-Letter Queue. What two safeguards must your replay tool apply?'
+      options:
+        - 'Filter out expired messages (`now > expires_at`, like old OTPs) and pace replay rate with back pressure so you do not immediately re-trigger HTTP 429s'
+        - 'Replay all 100,000 messages in 1 second with no filtering'
+        - 'Delete the DLQ without inspecting why messages failed'
+      correct: 0
+      explanation: 'Paced replay with TTL filtering avoids both stale OTP confusion and a self-inflicted retry storm.'
+    microExplanation: 'Never block consumer threads on retries: use delayed retry queues with exponential backoff + jitter, circuit-break P0 traffic to a secondary vendor, and park exhausted jobs in a DLQ.'
+    referenceAnchor: deep-dives
+
+  - id: fail-2
+    subskill: provider-failover-and-dlq
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Why is ingesting signed provider webhooks (delivered, hard bounce, spam complaint, SMS STOP) essential to running a production notification platform?'
+    options:
+      - text: 'API acceptance only proves the vendor queued the message; webhooks provide true delivery status and automate list hygiene (suppressing hard bounces, spam complaints, and STOP opt-outs) to protect sender reputation'
+      - text: 'Providers refuse to send push notifications unless you disable webhooks'
+        misconceptionTag: webhooks-block-push
+        followUp:
+          prompt: 'Do webhooks block sending, or do they close the feedback loop on delivery and bounces?'
+          options:
+            - 'They close the feedback loop for delivery tracking and automated bounce/opt-out suppression'
+            - 'They block sending'
+          correct: 0
+      - text: 'Webhooks replace the need for message queues'
+        misconceptionTag: webhooks-replace-queues
+        followUp:
+          prompt: 'Webhooks arrive *after* dispatch. Do they handle ingestion buffering and priority isolation?'
+          options:
+            - 'No — queues handle outbound buffering while webhooks close the post-dispatch feedback loop'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Signed provider webhooks give true end-to-end delivery visibility and drive automated hygiene (deactivating dead tokens, suppressing hard bounces, honoring SMS STOP) to protect deliverability.'
+    referenceAnchor: deep-dives
+
+teachIt:
+  capacity-and-channels:
+    prompt: 'Explain how back-of-the-envelope numbers shape the storage, caching, and worker concurrency design of a 50M/day notification platform.'
+    rubric:
+      - 'Calculates average (~580/s) and 10x peak (~6,000/s) throughput and identifies external provider latency/limits as the real bottleneck'
+      - 'Separates small read-heavy config data (~30 GB prefs/tokens, ~6–10 GB Redis hot cache + dedup) from write-heavy delivery logs (50 GB/day -> TTL wide-column store + S3)'
+      - 'Explains late-bound template rendering at workers to keep queue payloads small'
+    flawCheck:
+      prompt: 'Which architectural summary is accurate?'
+      options:
+        - 'Keep ~30 GB of preferences/tokens in PostgreSQL + Redis, store 50 GB/day of delivery logs in a TTL-partitioned wide-column store archived to S3, and render templates at workers to keep queue messages small.'
+        - 'Render 25 KB HTML emails at ingestion time and store 18 TB/year of delivery logs in the same unpartitioned PostgreSQL table as user preferences.'
+        - 'Internal network bandwidth (~6 MB/s) is the primary bottleneck, not external vendor latency or rate limits.'
+      correct: 0
+      explanation: 'Separating config data from append-only logs and rendering templates at worker time keeps both queues and databases lean.'
+  priority-isolation:
+    prompt: 'Explain how to prevent a 10-million-user marketing broadcast from delaying 2FA login OTPs.'
+    rubric:
+      - 'Identifies head-of-line blocking in a shared FIFO queue'
+      - 'Isolates P0/P1/P2 across separate queues, separate worker pools (bulkheads), and reserved provider rate-limit budgets'
+      - 'Routes bulk campaigns through an internal Fan-out Worker with queue-depth back pressure instead of flooding the ingestion API'
+    flawCheck:
+      prompt: 'Which isolation strategy is complete?'
+      options:
+        - 'Separate queues per (channel, priority), isolate worker pools as bulkheads, reserve external vendor quota for P0, and pace bulk campaign fan-out with back pressure.'
+        - 'Put all notifications in one Kafka topic and rely on consumers to sort by a JSON priority field.'
+        - 'Let the Marketing service call POST /notifications 10 million times in a tight loop.'
+      correct: 0
+      explanation: 'True isolation requires bulkheads across queues, workers, and vendor rate limits, plus paced internal campaign fan-out.'
+  idempotency-and-dedup:
+    prompt: 'Explain how to achieve reliable delivery without sending duplicate SMS or push notifications.'
+    rubric:
+      - 'Uses at-least-once delivery rather than at-most-once so critical alerts are not silently dropped'
+      - 'Enforces deterministic Idempotency-Key deduplication at ingestion (Redis SET NX / DB) and before provider dispatch'
+      - 'Checks `expires_at` TTL before dispatch and replay so stale OTPs are dropped instead of sent late'
+    flawCheck:
+      prompt: 'Which reliability design is accurate?'
+      options:
+        - 'Use at-least-once queues with deterministic Idempotency-Key deduplication at ingestion and worker dispatch, plus `expires_at` checks so stale OTPs are never sent late.'
+        - 'Use at-most-once delivery with zero retries so duplicates can never happen.'
+        - 'Deduplicate messages solely by hashing the English text body across all users.'
+      correct: 0
+      explanation: 'At-least-once + deterministic idempotency keys + `expires_at` TTLs balance durability, deduplication, and freshness.'
+  preferences-and-throttling:
+    prompt: 'Explain how user opt-outs, per-user frequency caps, and quiet hours should work inside a notification platform.'
+    rubric:
+      - 'Enforces preferences and Redis sliding-window frequency caps centrally before dispatch'
+      - 'Allows mandatory P0 security alerts to bypass marketing opt-outs and quiet hours'
+      - 'Defers P1/P2 quiet-hours messages into minute-bucketed scheduled stores with morning wake-up jitter'
+    flawCheck:
+      prompt: 'Which policy is accurate?'
+      options:
+        - 'Enforce opt-outs and per-user frequency caps centrally before dispatch, bypass quiet hours for P0 security alerts, and defer P1/P2 quiet-hours messages with morning jitter.'
+        - 'Let each microservice track its own opt-out table and wake all quiet-hours users at exactly 08:00:00.'
+        - 'Suppress 2FA login OTPs during quiet hours.'
+      correct: 0
+      explanation: 'Central enforcement prevents cross-team spam, P0 security bypasses quiet hours, and jitter prevents 08:00:00 thundering herds.'
+  provider-failover-and-dlq:
+    prompt: 'Explain how channel workers should handle transient provider errors, permanent errors, vendor outages, and DLQs.'
+    rubric:
+      - 'Retries transient 429/5xx via delayed retry queues with exponential backoff + jitter (never sleeping on consumer threads)'
+      - 'Deactivates permanent 4xx targets (e.g., APNs 410, hard email bounces) immediately without retrying'
+      - 'Uses circuit breakers for multi-vendor P0 failover and parks exhausted jobs in a DLQ with TTL-aware paced replay'
+    flawCheck:
+      prompt: 'Which failure-handling design is accurate?'
+      options:
+        - 'Retry 429/5xx via delayed queues with backoff + jitter, trip circuit breakers to secondary vendors for P0 outages, deactivate permanent 4xx tokens immediately, and park exhausted jobs in a DLQ.'
+        - 'Sleep in-process on Kafka consumer threads for all errors including APNs 410 Unregistered.'
+        - 'Replay the entire DLQ at maximum speed without checking `expires_at`.'
+      correct: 0
+      explanation: 'Separating transient vs permanent errors, non-blocking delayed retries, circuit-breaker failover, and safe DLQ replay keep delivery resilient.'
+
+capstone:
+  title: 'Scaling a multi-channel notification platform through a flash sale and SMS brownout'
+  scenario: 'Your platform sends 50M notifications/day (~580/s avg, 10x peak). At 9:00 AM during a 5M-user promo blast, your primary SMS vendor (Twilio) starts returning 503 errors on 40% of requests while users try to log in with 5-minute 2FA OTPs.'
+  subskills:
+    [
+      capacity-and-channels,
+      priority-isolation,
+      idempotency-and-dedup,
+      provider-failover-and-dlq,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 50M notifications/day (~580/s avg) and a 10x peak burst multiplier, roughly how many notifications per second must the platform absorb at peak?'
+      answer: 5800
+      unit: 'msg/s'
+      tolerance: 0.25
+      explanation: '50,000,000 / 86,400 s ≈ 579 msg/s average; multiplying by 10x peak gives ~5,800 msg/s.'
+    - type: choice
+      prompt: 'Which architecture keeps 2FA OTPs delivering under 5 seconds during the 5M-user promo blast AND the Twilio 503 brownout without sending duplicate or expired codes?'
+      options:
+        - 'Separate P0/P2 queues and worker pools with reserved quotas, Idempotency-Key deduplication, `expires_at` checks before dispatch, delayed retry queues + circuit-breaker failover to Vonage for P0 SMS, and DLQ for exhausted jobs'
+        - 'A single shared FIFO queue for OTPs and promos, synchronous Twilio calls inside POST /notifications, and infinite in-thread retries'
+        - 'At-most-once delivery with no retries and no secondary SMS vendor'
+      correct: 0
+      explanation: 'Priority bulkheads stop promo blasts from starving OTPs, circuit-breaker failover routes around the Twilio brownout, idempotency keys prevent duplicate sends, and `expires_at` drops stale OTPs.'

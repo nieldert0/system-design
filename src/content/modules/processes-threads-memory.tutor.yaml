@@ -1,0 +1,487 @@
+module: processes-threads-memory
+
+subskills:
+  - id: proc-vs-thread
+    title: Processes vs threads
+    sectionAnchor: how-it-works
+    intro: "Processes have their own memory and fail alone; threads share one process's memory, so they are cheaper but need locks and share its fate. fork uses copy-on-write, and green threads multiplex many tasks onto few OS threads."
+  - id: scheduling
+    title: Scheduling and context switches
+    sectionAnchor: how-it-works
+    intro: 'Only runnable threads use CPU. Each switch costs microseconds and cache warmth, so CPU-bound work wants about one thread per core, while I/O-bound work can run many more.'
+  - id: memory
+    title: Virtual memory, swap and OOM
+    sectionAnchor: how-it-works
+    intro: "RSS is what is really in RAM. Running short causes swapping, which makes a server slow with idle CPU; running out triggers the OOM killer, which kills a process with no chance to log, including at a container's limit."
+  - id: concurrency-models
+    title: Concurrency models
+    sectionAnchor: how-it-works
+    intro: 'Process per worker isolates; thread per request keeps code simple; an event loop holds thousands of waiting connections on one thread but stalls on CPU-heavy work. Real servers mix them.'
+  - id: capacity
+    title: Sizing a server
+    sectionAnchor: worked-example
+    intro: "Concurrency is rate × latency (Little's law). CPU need is rate × CPU time per request. Memory is concurrency slots × memory per slot. Choose the model that fits all three."
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [proc-vs-thread]
+    prompt: 'One worker hits a memory-corruption bug. Which setup keeps the others safe?'
+    options:
+      - 'Threads in one process'
+      - 'Separate processes'
+      - 'A single event loop'
+      - 'Green threads in one runtime'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [scheduling]
+    prompt: 'A CPU-bound job runs on 8 cores. Raising its threads from 8 to 64 makes it slightly slower. Why?'
+    options:
+      - 'Extra threads only add context switches'
+      - 'Threads cannot run on more than one core'
+      - 'The OS limits each job to 8 threads'
+      - "Each thread doubles the job's memory"
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [memory]
+    prompt: 'A container keeps restarting and its logs end abruptly with no error. What do you check first?'
+    options:
+      - 'Its CPU limit'
+      - 'Its DNS settings'
+      - 'Whether it was OOM-killed'
+      - 'Its log rotation'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [capacity]
+    prompt: 'At 500 req/s with 100 ms per request, how many requests are in flight?'
+    options:
+      - '50'
+      - '5'
+      - '500'
+      - '5,000'
+    correct: 0
+
+probes:
+  # --- proc-vs-thread ---
+  - id: pt-1
+    subskill: proc-vs-thread
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why can a pre-forking server start 16 workers from one parent without using 16× the memory at first?'
+    options:
+      - text: 'The workers are threads, not processes'
+        misconceptionTag: fork-is-thread
+        followUp:
+          prompt: 'Does fork create a thread or a new process?'
+          options:
+            - 'A new process'
+            - 'A thread'
+          correct: 0
+      - text: 'Copy-on-write shares pages until one is written'
+      - text: 'The OS compresses each copy of the memory'
+        misconceptionTag: compression
+        followUp:
+          prompt: 'Are the pages compressed, or simply not copied yet?'
+          options:
+            - 'Not copied yet'
+            - 'Compressed'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Does that sharing last for the life of the workers?'
+      options:
+        - 'No; pages copy as each worker writes to them'
+        - 'Yes; forked workers never use extra memory'
+      correct: 0
+      explanation: 'Each write copies a page. Over time, especially with garbage collectors touching objects, workers drift towards their own full copies.'
+    microExplanation: 'fork copies lazily: parent and child share physical pages until one writes, and only then is that page copied.'
+    referenceAnchor: how-it-works
+
+  - id: pt-2
+    subskill: proc-vs-thread
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our threads all do `count = count + 1` on a shared counter. Since they share memory, no lock is needed."'
+    options:
+      - text: "Threads cannot read each other's variables at all"
+        misconceptionTag: no-sharing
+        followUp:
+          prompt: 'Do threads in one process share its memory?'
+          options:
+            - 'Yes, they share it'
+            - 'No, each has its own'
+          correct: 0
+      - text: 'Two threads can read the same value and lose an update'
+      - text: 'A lock is only needed when counters go negative'
+        misconceptionTag: lock-negative
+        followUp:
+          prompt: 'Is the problem the value, or two threads interleaving read and write?'
+          options:
+            - 'Interleaving'
+            - 'The value'
+          correct: 0
+    correct: 1
+    microExplanation: 'Read, add and write are separate steps. Two threads can read 5, both write 6, and one increment is lost. Use a lock or an atomic operation.'
+    referenceAnchor: how-it-works
+
+  # --- scheduling ---
+  - id: sched-1
+    subskill: scheduling
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A server has 4 cores and 400 threads, almost all waiting on network replies. What is CPU usage likely to be?'
+    options:
+      - text: 'Low; waiting threads are not runnable and use no CPU'
+      - text: '100%, since 400 threads exceed 4 cores'
+        misconceptionTag: threads-equal-cpu
+        followUp:
+          prompt: 'Does a thread blocked on the network need the CPU?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'Exactly 4%, one percent per core'
+        misconceptionTag: made-up-formula
+        followUp:
+          prompt: 'Does CPU use depend on thread count or on runnable work?'
+          options:
+            - 'Runnable work'
+            - 'Thread count'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If waiting threads are free on CPU, are 40,000 of them fine too?'
+      options:
+        - 'No; each still costs stack memory and scheduler work'
+        - 'Yes; idle threads cost nothing at all'
+      correct: 0
+      explanation: 'Idle OS threads still reserve stacks and kernel structures. At that scale an event loop or green threads are cheaper.'
+    microExplanation: 'Only runnable threads compete for cores. I/O-bound servers can run many more threads than cores without using much CPU.'
+    referenceAnchor: how-it-works
+
+  - id: sched-2
+    subskill: scheduling
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'Tasks spend 10 ms on CPU and 90 ms waiting on I/O. Using threads ≈ cores × (1 + wait ÷ CPU), how many threads for 8 cores?'
+    answer: 80
+    unit: 'threads'
+    tolerance: 0
+    misconceptions:
+      - min: 7
+        max: 9
+        tag: cores-only
+        followUp:
+          prompt: 'While a task waits on I/O, could its core run another task?'
+          options:
+            - 'Yes, so more threads help'
+            - 'No, it stays reserved'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'wait ÷ CPU = 9, so 8 × (1 + 9). What is it?'
+      options:
+        - '80'
+        - '72'
+      correct: 0
+    microExplanation: '8 × (1 + 90 ÷ 10) = 8 × 10 = 80 threads keep all cores busy while most threads wait.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- memory ---
+  - id: mem-1
+    subskill: memory
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can a server look hung with low CPU when memory runs short?'
+    options:
+      - text: 'Pages are swapped to disk, so every touch waits on disk'
+      - text: 'The CPU slows down to save power when memory is full'
+        misconceptionTag: cpu-throttle
+        followUp:
+          prompt: 'Is the CPU slower, or waiting on something slower than RAM?'
+          options:
+            - 'Waiting on the disk'
+            - 'Slower itself'
+          correct: 0
+      - text: 'The network card stops accepting new packets'
+        misconceptionTag: nic-stops
+        followUp:
+          prompt: 'Is memory pressure a network problem or a RAM-versus-disk problem?'
+          options:
+            - 'RAM versus disk'
+            - 'Network'
+          correct: 0
+    correct: 0
+    microExplanation: 'Swapping moves pages to disk, which is thousands of times slower. Threads wait on page faults, so CPU sits idle while the disk is busy.'
+    referenceAnchor: how-it-works
+
+  - id: mem-2
+    subskill: memory
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Our JVM heap is 2 GB, so a 2 GB container memory limit is enough."'
+    options:
+      - text: 'JVMs must always have twice the heap as their limit'
+        misconceptionTag: double-rule
+        followUp:
+          prompt: 'Is there a fixed 2× rule, or does it depend on what else uses memory?'
+          options:
+            - 'It depends on other usage'
+            - 'Always 2×'
+          correct: 0
+      - text: 'Containers ignore memory limits for Java processes'
+        misconceptionTag: limits-ignored
+        followUp:
+          prompt: 'Does the kernel enforce a container limit on every process inside?'
+          options:
+            - 'Yes, on all of them'
+            - 'No, Java is exempt'
+          correct: 0
+      - text: 'Stacks, the runtime and native buffers push it past 2 GB'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Why not set no memory limit at all, so it never gets killed?'
+      options:
+        - 'A leak could then starve every other process'
+        - 'Unlimited memory makes the app run faster'
+      correct: 0
+      explanation: 'Limits contain the damage. Without them, one leak can push the whole node into swapping or the OOM killer hitting something else.'
+    microExplanation: 'Resident memory is heap plus thread stacks, code, native buffers and fragmentation. Leave headroom, or the OOM killer ends the container under load.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- concurrency-models ---
+  - id: cm-1
+    subskill: concurrency-models
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'An event-loop server gets 5 requests at once, each needing 300 ms of CPU. How many ms does a health check that arrives right after wait?'
+    answer: 1500
+    unit: 'ms'
+    tolerance: 0
+    misconceptions:
+      - min: 290
+        max: 310
+        tag: parallel-assumed
+        followUp:
+          prompt: 'Does one event loop run the five jobs at once or one after another?'
+          options:
+            - 'One after another'
+            - 'All at the same time'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'One thread runs the 5 jobs in turn: 5 × 300 ms. What is it?'
+      options:
+        - '1,500 ms'
+        - '300 ms'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Is the event loop the wrong choice for this service?'
+      options:
+        - 'Not if heavy work moves to a worker pool'
+        - 'Yes; event loops cannot do any CPU work'
+      correct: 0
+      explanation: 'Keep the loop for I/O and offload long CPU jobs so the loop stays responsive.'
+    microExplanation: 'The loop runs 5 × 300 ms = 1,500 ms of CPU work on one thread before it can answer the health check.'
+    referenceAnchor: how-it-works
+
+  - id: cm-2
+    subskill: concurrency-models
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why does PostgreSQL usually sit behind a connection pool such as PgBouncer?'
+    options:
+      - text: 'It uses a process per connection, which is costly at thousands'
+      - text: 'It cannot accept more than one connection at a time'
+        misconceptionTag: single-connection
+        followUp:
+          prompt: 'Can Postgres serve many clients at once?'
+          options:
+            - 'Yes, many'
+            - 'No, one'
+          correct: 0
+      - text: 'The pool encrypts traffic Postgres cannot encrypt'
+        misconceptionTag: pool-encrypts
+        followUp:
+          prompt: 'Is the pool there for encryption or to limit connections?'
+          options:
+            - 'To limit connections'
+            - 'For encryption'
+          correct: 0
+    correct: 0
+    microExplanation: 'Each Postgres connection is a process with its own memory. A pool lets thousands of clients share a few dozen real connections.'
+    referenceAnchor: in-the-real-world
+
+  # --- capacity ---
+  - id: cap-1
+    subskill: capacity
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A service gets 400 req/s; each request uses 25 ms of CPU. How many cores of CPU does it need on average?'
+    answer: 10
+    unit: 'cores'
+    tolerance: 0
+    misconceptions:
+      - min: 9999
+        max: 10001
+        tag: ms-not-converted
+        followUp:
+          prompt: 'Should 25 ms be used as 25 or as 0.025 seconds?'
+          options:
+            - 'As 0.025 seconds'
+            - 'As 25 seconds'
+          correct: 0
+    defaultFollowUp:
+      prompt: '400 × 0.025 s of CPU per second. What is it?'
+      options:
+        - '10 cores'
+        - '16 cores'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'So is a 10-core machine enough?'
+      options:
+        - 'No; 100% busy means queues; leave headroom'
+        - 'Yes; running at 100% is ideal'
+      correct: 0
+      explanation: 'Near 100% utilisation, queues and latency grow sharply. Aim for roughly 60–75% at peak.'
+    microExplanation: '400 × 0.025 s = 10 core-seconds per second, so 10 cores fully busy on average.'
+    referenceAnchor: worked-example
+
+  - id: cap-2
+    subskill: capacity
+    angle: predict
+    difficulty: hard
+    type: numeric
+    prompt: '12 GB is free for workers and each worker process uses 400 MB. Predict the most worker processes that fit.'
+    answer: 30
+    unit: 'processes'
+    tolerance: 0
+    misconceptions:
+      - min: 2
+        max: 4
+        tag: unit-slip
+        followUp:
+          prompt: 'Is 12 GB about 12,000 MB or about 1,200 MB?'
+          options:
+            - 'About 12,000 MB'
+            - 'About 1,200 MB'
+          correct: 0
+    defaultFollowUp:
+      prompt: '12,000 MB ÷ 400 MB. What is it?'
+      options:
+        - '30'
+        - '300'
+      correct: 0
+    microExplanation: '12,000 MB ÷ 400 MB = 30 processes; more concurrency needs threads inside them.'
+    referenceAnchor: worked-example
+
+teachIt:
+  proc-vs-thread:
+    prompt: 'Explain the difference between processes and threads and when you would pick each.'
+    rubric:
+      - 'Processes have separate memory; threads share it'
+      - 'Threads are cheaper but need locks and share failures'
+      - 'Processes isolate crashes at more memory cost'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Threads share memory, so a crash in one usually takes down the whole process."'
+        - '"Threads have separate memory, so a crash in one never affects the others."'
+      correct: 1
+      explanation: "Threads share their process's memory; only processes are isolated."
+  scheduling:
+    prompt: 'Explain how the OS shares cores between threads and why more threads is not always faster.'
+    rubric:
+      - 'Only runnable threads use CPU'
+      - 'Context switches cost time and cache warmth'
+      - 'CPU-bound: about one thread per core; I/O-bound: more'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Doubling threads always doubles throughput, even for CPU-bound work."'
+        - '"Past one thread per core, CPU-bound work only adds switching."'
+      correct: 0
+      explanation: 'Cores are the limit for CPU-bound work; extra threads just take turns.'
+  memory:
+    prompt: 'Explain what happens as a server runs out of memory.'
+    rubric:
+      - 'RSS is what is really in RAM'
+      - 'Swapping makes the server slow while CPU is idle'
+      - 'The OOM killer kills a process, including at container limits'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"An OOM-killed process always logs a clear error before it exits."'
+        - '"An OOM-killed process gets SIGKILL and cannot log anything."'
+      correct: 0
+      explanation: 'SIGKILL cannot be caught, so the process has no chance to log.'
+  concurrency-models:
+    prompt: 'Compare process-per-worker, thread-per-request and event-loop servers.'
+    rubric:
+      - 'Processes isolate but use more memory'
+      - 'Threads keep code simple but grow with connections'
+      - 'Event loops hold many waiting connections but stall on CPU work'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Event loops are best for CPU-heavy work because they never switch threads."'
+        - '"Event loops suit I/O-heavy work and offload CPU-heavy jobs."'
+      correct: 0
+      explanation: 'One busy loop blocks every other request; CPU work belongs elsewhere.'
+  capacity:
+    prompt: 'Explain how to size workers for a web app on one machine.'
+    rubric:
+      - 'Concurrency = request rate × latency'
+      - 'CPU = request rate × CPU time per request'
+      - 'Memory = slots × memory per slot; mix processes and threads to fit'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Concurrency is requests per second; latency does not matter."'
+        - '"Concurrency is requests per second times seconds per request."'
+      correct: 0
+      explanation: "Little's law: slower requests mean more of them in flight at once."
+
+capstone:
+  title: 'Size the workers for an image-tagging API'
+  scenario: 'An API on a 16-core, 32 GB machine takes 200 req/s. Each request uses 40 ms of CPU and waits 460 ms on a model service. Each worker process uses 500 MB.'
+  subskills: [capacity, scheduling, concurrency-models, memory]
+  stages:
+    - type: numeric
+      prompt: 'How many requests are in flight at once?'
+      answer: 100
+      unit: 'requests'
+      tolerance: 0
+      explanation: '200 req/s × 0.5 s = 100 in flight.'
+    - type: numeric
+      prompt: 'How many cores of CPU does it use on average?'
+      answer: 8
+      unit: 'cores'
+      tolerance: 0
+      explanation: '200 × 0.04 s = 8 core-seconds per second: half the machine.'
+    - type: choice
+      prompt: '100 processes × 500 MB is 50 GB. What fits instead?'
+      options:
+        - 'About 20 processes with 5 threads each'
+        - '100 processes, relying on swap'
+        - 'One process with one thread'
+      correct: 0
+      explanation: '20 × 500 MB = 10 GB, and 100 thread slots cover the concurrency while most threads wait.'
+    - type: choice
+      prompt: 'Workers restart under peak load with no error logged. What is the first suspect?'
+      options:
+        - 'The OOM killer at the memory limit'
+        - 'A DNS timeout in the model client'
+        - 'Too few context switches'
+      correct: 0
+      explanation: 'Silent restarts at peak point to SIGKILL from the OOM killer.'

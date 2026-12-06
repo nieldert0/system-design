@@ -1,0 +1,391 @@
+module: pub-sub-and-event-streaming
+
+subskills:
+  - id: pubsub-vs-streams
+    title: Queues vs. pub/sub vs. event streams
+    sectionAnchor: what-it-is
+    intro: 'Work queues hand each message to one worker and delete it; classic pub/sub broadcasts to every subscriber; log-based event streams (Kafka, Kinesis) retain an append-only log with independent consumer offsets so services can read at their own pace and replay history.'
+  - id: partitions-and-consumer-groups
+    title: Partitions, key ordering & consumer groups
+    sectionAnchor: how-it-works
+    intro: 'Topics are split into ordered partitions. Events with the same partition key land in the same partition (per-key ordering, not global). Within one consumer group, each partition is owned by at most one consumer, capping parallelism at the partition count.'
+  - id: delivery-outbox-and-durability
+    title: Delivery semantics, outbox & durability
+    sectionAnchor: how-it-works
+    intro: 'At-least-once delivery is the default, so consumers must be idempotent. Avoid DB + broker dual-write bugs using the transactional outbox pattern (or CDC), and protect committed events with `acks=all`, replication factor 3, and `min.insync.replicas=2`.'
+  - id: sizing-and-operations
+    title: Partition sizing, replay & poison pills
+    sectionAnchor: worked-example
+    intro: 'Size partitions from peak arrival rate divided by per-consumer throughput (plus headroom), calculate retention storage as ingress × days × RF, isolate poison-pill messages with dead-letter topics, and use log compaction for key-value changelogs.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [pubsub-vs-streams]
+    prompt: 'What is the defining capability that a log-based event stream like Apache Kafka adds on top of classic pub/sub?'
+    options:
+      - 'It deletes each message as soon as the first subscriber reads it'
+      - 'It retains messages in an append-only log so independent consumer groups can read at their own pace and replay from any offset'
+      - 'It guarantees strict global ordering across every broker'
+      - 'It eliminates the need for network serialization'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [partitions-and-consumer-groups]
+    prompt: 'A Kafka topic has 12 partitions. Your consumer group is lagging with 12 instances, so you scale it to 24 instances. What happens to maximum throughput?'
+    options:
+      - 'Throughput doubles immediately'
+      - 'Throughput stays capped at 12 active consumers; the extra 12 instances sit idle as warm standbys'
+      - 'Kafka automatically doubles the topic to 24 partitions'
+      - 'Every message is delivered twice'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [delivery-outbox-and-durability, sizing-and-operations]
+    prompt: 'Your Order service commits a row to PostgreSQL and then calls `kafka.produce(OrderPlaced)`. If the pod crashes right between the two calls, what is the cleanest way to prevent the database and event stream from diverging?'
+    options:
+      - 'Write the event to an `outbox` table inside the same PostgreSQL transaction and relay committed rows to Kafka via a poller or CDC (Debezium)'
+      - 'Wrap both calls in a Kafka producer transaction'
+      - 'Switch the Kafka producer to `acks=0`'
+      - 'Increase the HTTP timeout on the checkout endpoint'
+    correct: 0
+
+probes:
+  # --- pubsub-vs-streams ---
+  - id: ps-1
+    subskill: pubsub-vs-streams
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'An `orders` Kafka topic has 7-day retention and two active consumer groups (`billing` and `email`). On day 4, you deploy a brand-new `fraud` service with a new `group.id` starting at offset 0. What happens?'
+    options:
+      - text: '`fraud` replays all 4 days of retained events at its own pace without deleting or stealing messages from `billing` or `email`'
+      - text: '`fraud` steals half the messages from `billing` and `email`'
+        misconceptionTag: group-steals-messages
+        followUp:
+          prompt: 'Do two services with DIFFERENT `group.id` values compete for messages, or does each group get its own full copy of the topic?'
+          options:
+            - 'Each consumer group tracks its own offset independently and gets every message'
+            - 'They split messages 50/50'
+          correct: 0
+      - text: '`fraud` sees only new events from day 4 onward because `billing` already read earlier ones'
+        misconceptionTag: kafka-deletes-on-read
+        followUp:
+          prompt: 'Does Kafka delete a record when `billing` commits its offset, or does it keep records until the 7-day retention window expires?'
+          options:
+            - 'Kafka keeps records until retention expires, so `fraud` can replay from offset 0'
+            - 'Kafka deletes records on read'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If Kafka gives you fan-out, high throughput, and replay, why do many AWS teams still choose SNS + SQS fan-out instead of running Kafka?'
+      options:
+        - 'When they only need decoupled, durable delivery at moderate volume without replay or strict key ordering, SNS + SQS eliminates broker operations, partition sizing, and rebalance tuning'
+        - 'Because SNS + SQS is always faster than Kafka at 1 million events/sec'
+      correct: 0
+      explanation: 'Match operational complexity to actual requirements: SNS + SQS for simple zero-ops fan-out, Kafka for high throughput, per-key order, and replay.'
+    microExplanation: 'Each consumer group maintains its own offsets against a retained log, enabling independent fan-out and historical replay.'
+    referenceAnchor: what-it-is
+
+  - id: ps-2
+    subskill: pubsub-vs-streams
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: "You have a `user-profiles` Kafka topic that streams every profile edit so downstream services can rebuild a local cache of every user's current profile on startup. Should you configure time-based retention (7 days) or **log compaction**?"
+    options:
+      - text: 'Log compaction — it retains at least the latest value for every `user_id` key indefinitely while discarding superseded older edits'
+      - text: '7-day time-based retention — it keeps every user forever'
+        misconceptionTag: retention-keeps-inactive-users
+        followUp:
+          prompt: 'What happens under 7-day time retention to a user who last edited their profile 30 days ago?'
+          options:
+            - 'Their profile record is deleted after 7 days, so a newly booted service would miss them — log compaction keeps the latest value per key'
+            - 'It stays forever'
+          correct: 0
+      - text: 'Neither — use a work queue so each edit is deleted immediately'
+        misconceptionTag: queue-for-changelog
+        followUp:
+          prompt: "If a new service boots tomorrow and needs every user's latest profile, can it replay from a queue that deletes messages after delivery?"
+          options:
+            - 'No — a compacted topic retains the latest snapshot per key for any new consumer'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use time-based retention for immutable event streams and log compaction for key-value changelog topics.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- partitions-and-consumer-groups ---
+  - id: pg-1
+    subskill: partitions-and-consumer-groups
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We partitioned our global e-commerce `orders` topic by `country` (20 partitions) so all orders stay balanced across brokers.'"
+    options:
+      - text: 'Partitioning by low-cardinality `country` creates severe hot-partition skew (e.g. `"US"` saturates 1 partition and 1 consumer while smaller countries sit idle); partition by high-cardinality `order_id` or `customer_id`'
+      - text: 'Kafka does not allow strings as partition keys'
+        misconceptionTag: kafka-no-string-keys
+        followUp:
+          prompt: 'Kafka hashes any byte key (including strings). What happens when 60% of your orders share the exact same key `"US"`?'
+          options:
+            - 'All 60% hash to ONE partition, creating a hot-partition bottleneck'
+            - 'Kafka spreads `"US"` evenly across all 20 partitions'
+          correct: 0
+      - text: '20 partitions is illegal in Kafka'
+        misconceptionTag: partition-count-illegal
+        followUp:
+          prompt: '20 partitions is completely valid — the bug is the *key*. Why does `country` cause uneven load across those 20 partitions?'
+          options:
+            - 'Because traffic is heavily skewed toward a few countries, overloading their single partitions'
+            - 'Because country codes are too short'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What if you partition by `merchant_id` and ONE mega-merchant generates 35% of all platform traffic?'
+      options:
+        - 'That mega-merchant still creates a hot partition; you can salt its key (`merchant_id#0..9`) to spread load across partitions, trading away strict cross-bucket ordering for that merchant'
+        - 'Just add more consumer instances to the group without changing keys'
+      correct: 0
+      explanation: 'Salting hot keys breaks up skew at the cost of relaxing strict single-partition ordering for that hot key.'
+    microExplanation: 'Choose high-cardinality partition keys (`order_id`, `user_id`) to preserve per-entity ordering without hot-partition skew.'
+    referenceAnchor: how-it-works
+
+  - id: pg-2
+    subskill: partitions-and-consumer-groups
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does Kafka allow **at most one consumer** inside a given consumer group to read a partition at any time?'
+    options:
+      - text: 'To preserve strict per-partition ordering and simplify offset tracking — if two consumers in the same group read the same partition concurrently, events for the same key could finish out of order'
+      - text: 'Because disks cannot be read by two TCP connections'
+        misconceptionTag: disk-single-tcp
+        followUp:
+          prompt: 'Different consumer GROUPS read the same partition concurrently all the time! So why is a single partition limited to one consumer *within the same group*?'
+          options:
+            - 'So events within that partition are processed in strict sequential order with one clean committed offset'
+            - 'Because brokers only allow 1 socket total'
+          correct: 0
+      - text: 'To prevent consumer groups from scaling horizontally'
+        misconceptionTag: prevent-scaling
+        followUp:
+          prompt: 'A group scales horizontally by reading MULTIPLE partitions in parallel. What guarantee would break if two threads in the same group pulled alternating offsets from the same partition?'
+          options:
+            - 'Per-key ordering (e.g. `OrderPaid` could be processed before `OrderCreated`)'
+            - 'Nothing would break'
+          correct: 0
+    correct: 0
+    microExplanation: 'Single-consumer-per-partition within a group preserves per-key ordering and keeps offset commits simple and deterministic.'
+    referenceAnchor: how-it-works
+
+  # --- delivery-outbox-and-durability ---
+  - id: do-1
+    subskill: delivery-outbox-and-durability
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our payment-notification consumer commits its Kafka offset right after `poll()` returns, before sending the receipt email and updating the ledger, so we never process duplicates.'"
+    options:
+      - text: 'Committing the offset *before* processing gives **at-most-once** delivery — if the consumer crashes mid-processing, the payment event is permanently lost; process first, commit second, and make the handler idempotent'
+      - text: 'Kafka forbids committing offsets before processing'
+        misconceptionTag: kafka-forbids-early-commit
+        followUp:
+          prompt: 'Kafka lets you commit whenever you want (`auto.commit` can even do it mid-batch). What happens if the consumer crashes *after* committing offset 500 but *before* updating the ledger?'
+          options:
+            - 'On restart, the consumer starts at offset 501 and skips offset 500 forever (data loss)'
+            - 'Kafka automatically redelivers offset 500'
+          correct: 0
+      - text: 'Committing early causes infinite duplicate emails'
+        misconceptionTag: early-commit-duplicates
+        followUp:
+          prompt: 'Early commit avoids duplicates — the danger is the opposite! If the pod dies after committing offset 500 and before sending the email, what happens to that email?'
+          options:
+            - 'It is lost permanently (at-most-once delivery)'
+            - 'It is sent twice'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you switch to at-least-once (process first, commit offset second), how do you prevent a crash right before the offset commit from charging a customer or crediting a ledger twice?'
+      options:
+        - 'Make the consumer **idempotent** by recording each processed `event_id` in a unique-constrained table inside the same DB transaction (or using conditional upserts) so duplicate deliveries become safe no-ops'
+        - 'Disable consumer retries completely'
+      correct: 0
+      explanation: 'At-least-once delivery + idempotent consumers yields effectively-once state updates in real production systems.'
+    microExplanation: 'Process first and commit offsets second (at-least-once), paired with idempotent deduplication by `event_id`.'
+    referenceAnchor: how-it-works
+
+  - id: do-2
+    subskill: delivery-outbox-and-durability
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A financial ledger topic uses replication factor 3, `min.insync.replicas=2`, and producer `acks=all`. One broker crashes abruptly right after the leader acknowledges an event. What happens to that event and to subsequent writes?'
+    options:
+      - text: 'The acknowledged event is safe on the surviving in-sync follower (zero loss), and new writes continue succeeding because 2 of 3 replicas remain in sync'
+      - text: 'The acknowledged event is lost because the leader crashed'
+        misconceptionTag: acks-all-loses-data
+        followUp:
+          prompt: 'With `acks=all` and `min.insync.replicas=2`, how many brokers had to persist the record *before* the producer got its acknowledgement?'
+          options:
+            - 'At least 2 brokers (leader + 1 follower), so losing 1 broker leaves an in-sync copy intact'
+            - 'Only 1 broker'
+          correct: 0
+      - text: 'All new writes immediately fail until the 3rd broker returns'
+        misconceptionTag: rf3-needs-all-3
+        followUp:
+          prompt: 'With `RF=3` and `min.insync.replicas=2`, 1 broker is down so 2 replicas remain in sync. Does `2 >= 2` satisfy `min.insync.replicas`?'
+          options:
+            - 'Yes — writes keep succeeding while tolerating 1 broker failure (only a 2nd simultaneous failure would reject writes)'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: '`RF=3`, `min.insync.replicas=2`, and `acks=all` survive 1 broker crash with zero data loss and uninterrupted writes.'
+    referenceAnchor: how-it-works
+
+  # --- sizing-and-operations ---
+  - id: so-1
+    subskill: sizing-and-operations
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your `clicks` topic peaks at 18,000 events/sec. Each consumer instance in the `analytics` group can process 600 events/sec sustainably. What is the minimum number of partitions needed to keep up with peak load?'
+    answer: 30
+    unit: 'partitions'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide peak arrival rate (`18,000 events/sec`) by per-consumer capacity (`600 events/sec`) to find the minimum active consumers (and therefore partitions).'
+      options:
+        - '30 partitions (`18,000 / 600`)'
+        - '18 partitions'
+        - '60 partitions'
+      correct: 0
+    microExplanation: 'Minimum partitions = `peak_rate / single_consumer_rate` (`18,000 / 600 = 30`), then round up (e.g. 48 or 64) for headroom.'
+    referenceAnchor: worked-example
+
+  - id: so-2
+    subskill: sizing-and-operations
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'When our Kafka consumer encounters a malformed JSON event (poison pill) that fails deserialization, we retry it infinitely in a `while` loop until someone deploys a fix so we never drop an event.'"
+    options:
+      - text: 'Infinite retries on a non-retryable poison pill cause **head-of-line blocking**, stalling every healthy event behind it in that partition; route it to a Dead-Letter Topic (DLT) after bounded retries and commit the offset'
+      - text: 'Kafka automatically skips malformed JSON messages'
+        misconceptionTag: kafka-auto-skips-json
+        followUp:
+          prompt: 'Kafka treats message payloads as opaque bytes — it never knows your JSON is invalid. What happens to the next 100,000 valid orders in that partition if your consumer loops forever on offset 42?'
+          options:
+            - 'They are all blocked behind offset 42 until you route offset 42 to a Dead-Letter Topic'
+            - 'They jump ahead automatically'
+          correct: 0
+      - text: 'You should delete the entire Kafka topic whenever a bad message arrives'
+        misconceptionTag: delete-topic-poison-pill
+        followUp:
+          prompt: 'How do you preserve the bad message for debugging *without* stalling the partition or deleting valid events?'
+          options:
+            - 'Publish the failing record + error metadata to a Dead-Letter Topic, commit its offset, and alert engineers'
+            - 'Delete the topic'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When you route a poison pill for `order_id = 99` to a Dead-Letter Topic and move on, what subtle edge case should you watch out for?'
+      options:
+        - 'A subsequent event for `order_id = 99` (e.g. `OrderShipped`) may arrive before the failed `OrderCreated` is repaired and replayed, so downstream handlers must tolerate missing/out-of-order state or park dependent events'
+        - 'None — dead-lettering preserves strict ordering automatically'
+      correct: 0
+      explanation: 'Dead-lettering unblocks the partition for all other keys, but breaks strict ordering for the single affected key until repaired.'
+    microExplanation: 'Route poison pills to a Dead-Letter Topic after bounded retries to prevent head-of-line blocking on the partition.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  pubsub-vs-streams:
+    prompt: 'Contrast a work queue (SQS), classic pub/sub (SNS), and a log-based event stream (Kafka), and explain when to pick each.'
+    rubric:
+      - 'Distinguishes one-worker delivery (queue) from multi-subscriber broadcast (pub/sub) and retained replayable log (event stream)'
+      - 'Explains how independent consumer groups and offsets allow replay and new-service onboarding without affecting existing consumers'
+      - 'Notes when simpler SNS + SQS fan-out beats operating Kafka'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Queues divide work among competing workers, pub/sub broadcasts to every subscriber, and event streams retain an append-only log with per-group offsets for replay.'
+        - 'Event streams delete every message as soon as the first consumer group acknowledges it.'
+        - 'Work queues send a copy of every message to every worker.'
+      correct: 0
+      explanation: 'Retention and independent offsets are what separate log-based event streams from queues and ephemeral pub/sub.'
+  partitions-and-consumer-groups:
+    prompt: 'Explain how Kafka partitions, partition keys, and consumer groups work together to balance ordering and horizontal scaling.'
+    rubric:
+      - 'Explains that same key hashes to same partition, giving strict per-key ordering (not global ordering)'
+      - 'Explains that within one consumer group, each partition has at most one consumer, capping parallelism at the partition count'
+      - 'Calls out hot-partition skew from low-cardinality keys and why over-partitioning hurts recovery/latency'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - "Ordering holds within a single partition (via a high-cardinality key like `order_id`), and a consumer group's active parallelism cannot exceed the topic's partition count."
+        - 'Adding 50 consumers to a 10-partition topic multiplies throughput by 5×.'
+        - 'Kafka guarantees strict global ordering across all partitions.'
+      correct: 0
+      explanation: 'One consumer per partition per group preserves per-partition ordering and caps group parallelism at the partition count.'
+  delivery-outbox-and-durability:
+    prompt: 'Explain how to achieve reliable end-to-end event publishing and consumption without losing events or double-processing state.'
+    rubric:
+      - 'Explains the DB + broker dual-write bug and fixes it with the transactional outbox pattern (or CDC like Debezium)'
+      - 'Specifies durable broker settings (`RF=3`, `min.insync.replicas=2`, `acks=all`)'
+      - 'Explains at-least-once consumption (process first, commit offset second) paired with idempotent deduplication by `event_id`'
+    flawCheck:
+      prompt: 'Which combination prevents both lost events and duplicate side effects?'
+      options:
+        - 'Transactional outbox/CDC on the producer, `acks=all` + `RF=3` + `min.insync.replicas=2` on the broker, and at-least-once + idempotent consumers.'
+        - 'Commit Kafka offsets before processing and use `acks=0`.'
+        - 'Write to PostgreSQL and then call `kafka.produce()` directly with no outbox.'
+      correct: 0
+      explanation: 'Outbox/CDC closes the producer dual-write gap, `acks=all` protects broker commits, and idempotent consumers neutralize duplicates.'
+  sizing-and-operations:
+    prompt: 'Explain how to size a Kafka topic (partitions and disk retention) and handle operational hazards like poison pills and rebalances.'
+    rubric:
+      - 'Computes minimum partitions from `peak_rate / per_consumer_rate` with headroom'
+      - 'Computes storage as `average_ingress_rate × retention_seconds × replication_factor`'
+      - 'Explains routing poison pills to a Dead-Letter Topic to avoid head-of-line blocking, and mentions cooperative rebalancing'
+    flawCheck:
+      prompt: 'Which operational practice is accurate?'
+      options:
+        - 'Size partitions from peak rate / consumer capacity (plus headroom), budget `ingress × retention × RF` for disk, and route poison pills to a Dead-Letter Topic after bounded retries.'
+        - 'Retry unparseable poison-pill messages infinitely so the partition stays blocked.'
+        - 'Multiply broker disk storage by the number of consumer groups.'
+      correct: 0
+      explanation: 'Consumer groups share the same retained log segments on disk, and DLTs prevent a single bad message from halting a partition.'
+
+capstone:
+  title: 'Designing a reliable e-commerce order-event pipeline'
+  scenario: 'You are building the `order-events` Kafka backbone for a checkout service peaking at 10,000 orders/sec (1 KB each). Four independent teams (`billing`, `inventory`, `email`, `analytics`) consume the topic. Each `inventory` worker processes 500 events/sec, and no committed order may ever be lost or double-charged.'
+  subskills:
+    [
+      pubsub-vs-streams,
+      partitions-and-consumer-groups,
+      delivery-outbox-and-durability,
+      sizing-and-operations,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'What is the minimum number of partitions required so the `inventory` consumer group (500 events/sec per worker) can keep up with the 10,000 orders/sec peak?'
+      answer: 20
+      unit: 'partitions'
+      tolerance: 0.05
+      explanation: '`10,000 / 500 = 20` partitions minimum (provision 32–48 in practice for headroom and replay catch-up).'
+    - type: choice
+      prompt: 'How should the checkout service publish `OrderPlaced` events so an OOM crash right after committing the order in PostgreSQL never leaves `billing` and `inventory` missing that order?'
+      options:
+        - 'Insert the event into an `outbox` table inside the same PostgreSQL transaction and stream committed outbox rows to Kafka via CDC (Debezium) or a relay worker, with `acks=all`, `RF=3`, and `min.insync.replicas=2`'
+        - 'Commit to PostgreSQL first, then call `kafka.produce()` with `acks=0`'
+        - 'Have `billing` and `inventory` poll PostgreSQL every 10 ms instead of using an event stream'
+      correct: 0
+      explanation: 'The transactional outbox + CDC eliminates the dual-write failure window while `acks=all` and `min.insync.replicas=2` protect broker durability.'
+    - type: choice
+      prompt: 'During a `billing` rolling deploy, a consumer rebalance causes offset 8,412 (`OrderPlaced` for `order_id = A123`) to be delivered a second time. What prevents double-charging the customer?'
+      options:
+        - 'Partition by `order_id` AND make `billing` idempotent by storing `event_id` with a unique constraint in its ledger transaction so the duplicate delivery is safely ignored'
+        - 'Commit the Kafka offset before charging the card so duplicates never happen'
+        - 'Switch from Kafka to a single-node in-memory queue'
+      correct: 0
+      explanation: 'At-least-once delivery is unavoidable during rebalances; idempotent deduplication on `event_id` guarantees every order is charged exactly once.'

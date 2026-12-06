@@ -1,0 +1,385 @@
+module: api-design
+
+subskills:
+  - id: rest-grpc-graphql
+    title: REST vs gRPC vs GraphQL
+    sectionAnchor: trade-offs
+    intro: 'Default to REST for public, CDN-cacheable APIs; gRPC (Protobuf over HTTP/2) for high-throughput internal microservices and streaming; GraphQL when diverse web/mobile clients fetch varied nested views in one round trip.'
+  - id: pagination-cursor-vs-offset
+    title: Cursor vs offset pagination
+    sectionAnchor: how-it-works
+    intro: 'Never return unbounded lists. Offset pagination (`OFFSET 100000`) scans and discards rows slowly and duplicates/skips items when new rows insert. Cursor (keyset) pagination jumps straight to an indexed pointer in O(limit) time and stays stable.'
+  - id: idempotency-and-versioning
+    title: Idempotency, versioning & webhooks
+    sectionAnchor: how-it-works
+    intro: 'Add fields freely, but put breaking changes behind a new version (`/v2` or version header) with deprecation windows. Protect mutating POSTs with `Idempotency-Key`, and secure webhooks with HMAC signatures, async retries, and unique `event_id`s.'
+  - id: graphql-and-grpc-pitfalls
+    title: GraphQL N+1, cost limits & Protobuf evolution
+    sectionAnchor: worked-example
+    intro: 'GraphQL loses URL caching and risks N+1 resolver storms and deeply nested DoS queries — fix with DataLoader batching, depth/cost limits, and persisted queries. Protobuf evolves safely by adding new numbered tags and never reusing deleted tags.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [rest-grpc-graphql]
+    prompt: 'Which API style is the strongest default for high-throughput internal service-to-service communication across Go, Java, and Python?'
+    options:
+      - 'gRPC (compact binary Protobuf over HTTP/2 with generated typed clients)'
+      - 'XML SOAP over HTTP/1.0'
+      - 'Unbounded GraphQL without depth limits'
+      - 'CSV over FTP'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [pagination-cursor-vs-offset]
+    prompt: 'Why does cursor (keyset) pagination beat `OFFSET` pagination on a large, frequently updated social feed?'
+    options:
+      - 'Cursors jump directly to an indexed row (`O(limit)`) instead of scanning/discarding `OFFSET` rows, and stay stable without duplicates when new posts insert'
+      - 'SQL does not support `OFFSET`'
+      - 'Cursors return the entire table at once'
+      - 'Offsets cannot be used with REST'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [idempotency-and-versioning, graphql-and-grpc-pitfalls]
+    prompt: "A GraphQL query fetches 50 orders and each order's `customer` resolver runs its own SQL query (51 queries total). What pattern collapses those 50 customer queries into 1?"
+    options:
+      - 'DataLoader batching (collecting all 50 IDs in one event-loop tick into a single `WHERE id IN (...)` query)'
+      - 'Switching from JSON to XML'
+      - 'Removing pagination limits'
+      - 'Increasing the HTTP timeout to 60 seconds'
+    correct: 0
+
+probes:
+  # --- rest-grpc-graphql ---
+  - id: rgg-1
+    subskill: rest-grpc-graphql
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You are building a public developer API where third-party partners cache `GET /v1/products/42` on CDNs and debug calls with `curl`. Which style fits best?'
+    options:
+      - text: 'REST + JSON — natural HTTP URL/ETag caching, human-readable payloads, and universal tooling'
+      - text: 'gRPC — native browser and CDN caching out of the box'
+        misconceptionTag: grpc-public-cdn
+        followUp:
+          prompt: 'gRPC sends binary Protobuf over HTTP/2 `POST` — is it easy for partners to cache on CDNs and inspect with `curl`?'
+          options:
+            - 'No — REST + JSON fits public, CDN-cacheable developer APIs much better'
+            - 'Yes'
+          correct: 0
+      - text: 'GraphQL over `POST /graphql` so CDN URL caching works automatically'
+        misconceptionTag: graphql-url-caching
+        followUp:
+          prompt: 'Standard GraphQL sends every query to the exact same `POST /graphql` URL. Does standard HTTP URL caching work on `POST /graphql`?'
+          options:
+            - 'No — REST gives natural URL + `ETag` caching out of the box'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When DOES GraphQL clearly beat REST for a client-facing API?'
+      options:
+        - 'When diverse mobile/web clients need different nested combinations of related entities in 1 round trip over cellular networks (avoiding over-fetching and chatty multi-call REST screens)'
+        - 'When serving static binary images'
+      correct: 0
+      explanation: 'GraphQL shines as a BFF when multiple client UIs need tailored nested shapes in a single round trip.'
+    microExplanation: 'Default to REST for public/cacheable APIs, gRPC for internal microservice calls, and GraphQL for multi-client BFFs with nested data.'
+    referenceAnchor: trade-offs
+
+  - id: rgg-2
+    subskill: rest-grpc-graphql
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the REST anti-pattern: `POST /api/v1/getUserItems?id=42` returning `200 OK` with `{ error: 'Not Found' }`."
+    options:
+      - text: 'REST uses noun URIs, `GET` for reads (`GET /v1/users/42/items`), and proper HTTP status codes (`404 Not Found`) so proxies, caches, and SDKs understand failures'
+      - text: 'REST forbids query parameters'
+        misconceptionTag: rest-no-query
+        followUp:
+          prompt: 'Query parameters are fine for filters/pagination — what two REST principles did `POST /getUserItems` returning `200 OK` on error violate?'
+          options:
+            - 'Using `POST` + verb URL for a read, and hiding a `404` error inside `200 OK`'
+            - 'Using `/v1`'
+          correct: 0
+      - text: 'REST responses cannot use JSON'
+        misconceptionTag: rest-no-json
+        followUp:
+          prompt: "JSON is standard for REST. What should a read of user 42's items use instead of `POST /getUserItems` + `200 OK` on missing?"
+          options:
+            - '`GET /v1/users/42/items` returning `404 Not Found` when missing'
+            - '`DELETE /v1/users/42`'
+          correct: 0
+    correct: 0
+    microExplanation: 'Clean REST maps resources to noun URIs, actions to HTTP verbs, and outcomes to standard HTTP status codes.'
+    referenceAnchor: how-it-works
+
+  # --- pagination-cursor-vs-offset ---
+  - id: pag-1
+    subskill: pagination-cursor-vs-offset
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A user is viewing Page 1 (`OFFSET 0 LIMIT 20`) of a live timeline. Before they click Page 2 (`OFFSET 20 LIMIT 20`), 5 brand-new posts are inserted at the top. What does the user see on Page 2?'
+    options:
+      - text: 'The last 5 posts from Page 1 appear again as duplicates at the top of Page 2'
+      - text: 'A clean, duplicate-free next 20 posts'
+        misconceptionTag: offset-stable
+        followUp:
+          prompt: 'Inserting 5 new rows at positions 1..5 pushes old rows 16..20 down to positions 21..25. When `OFFSET 20 LIMIT 20` fetches positions 21..40, what are the first 5 rows?'
+          options:
+            - 'Duplicates of rows 16..20 from Page 1! Cursor pagination fixes this'
+            - 'Brand new rows'
+          correct: 0
+      - text: 'The database throws a syntax error'
+        misconceptionTag: offset-syntax-error
+        followUp:
+          prompt: 'The SQL executes fine — it just shifts the row window. What does the user actually see when 5 rows insert at the top?'
+          options:
+            - '5 duplicate posts from the bottom of Page 1'
+            - 'An error'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What is the ONE UX feature that cursor pagination gives up compared to offset pagination?'
+      options:
+        - "Jumping directly to an arbitrary page number (like clicking 'Page 14' in an admin table) — fine for infinite feeds, sometimes needed in small static admin UIs"
+        - 'Sorting by descending timestamp'
+      correct: 0
+      explanation: 'Cursors are fast and stable for sequential next/prev traversal; offset is still fine for small static tables needing arbitrary page jumps.'
+    microExplanation: 'Offset pagination drifts on live inserts/deletes and degrades to O(offset) on deep pages; cursor pagination stays O(limit) and stable.'
+    referenceAnchor: how-it-works
+
+  - id: pag-2
+    subskill: pagination-cursor-vs-offset
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our `GET /v1/orders` endpoint returns all orders for the logged-in user in a single JSON array without a `limit` parameter.'"
+    options:
+      - text: 'An unbounded list lets a power user with 500,000 orders OOM the server, saturate DB/network bandwidth, and time out — always enforce a default and max page size with cursor pagination'
+      - text: 'JSON arrays cannot hold more than 100 elements'
+        misconceptionTag: json-100-limit
+        followUp:
+          prompt: 'JSON arrays can hold millions of items — which is the exact problem! What happens when one enterprise user has 500,000 orders?'
+          options:
+            - 'Huge DB scan, massive memory spike, slow serialization, and timeouts — always paginate with a max `limit`'
+            - 'Nothing'
+          correct: 0
+      - text: '`GET` endpoints should never return arrays'
+        misconceptionTag: get-no-arrays
+        followUp:
+          prompt: 'Returning a paginated array (e.g. `limit=50` + `next_cursor`) is great — why is an UNBOUNDED array dangerous?'
+          options:
+            - 'Unbounded memory, DB scan, and latency blowups for power users'
+            - 'Arrays are illegal in `GET`'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always enforce pagination with a bounded default and maximum `limit` on every collection endpoint.'
+    referenceAnchor: how-it-works
+
+  # --- idempotency-and-versioning ---
+  - id: iv-1
+    subskill: idempotency-and-versioning
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You want to send payment webhooks (`order.paid`) to external merchants. How do you protect merchants against spoofed webhooks, replay attacks, AND duplicate deliveries?'
+    options:
+      - text: 'Sign `timestamp + payload` with HMAC-SHA256 (rejecting timestamps >5 min old) and include a unique `event_id` so merchants deduplicate at-least-once retries idempotently'
+      - text: 'Send unsigned JSON over plain HTTP and never retry failed deliveries'
+        misconceptionTag: unsigned-webhook
+        followUp:
+          prompt: "Without an HMAC signature, anyone on the internet can POST a fake `order.paid` to the merchant's URL. And without an `event_id`, what happens if your retry sends the event twice?"
+          options:
+            - 'Merchants ship the order twice — HMAC + timestamp + `event_id` solves spoofing, replays, and duplicates'
+            - 'Nothing'
+          correct: 0
+      - text: 'Require every merchant to share direct SQL access to your database'
+        misconceptionTag: shared-db-partners
+        followUp:
+          prompt: 'Partners never get direct DB access. How do standard APIs like Stripe secure and deduplicate webhooks?'
+          options:
+            - 'HMAC-SHA256 signed payload + timestamp + unique `event_id` with async jittered retries'
+            - 'Shared SQL passwords'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "What happens if one slow partner's webhook URL takes 60 seconds to respond?"
+      options:
+        - 'Without tight timeouts (5-10 s) and per-partner isolation/circuit breaking, slow partners tie up your webhook worker pool and delay healthy partners'
+        - "Nothing — webhooks don't use worker threads"
+      correct: 0
+      explanation: 'Enforce tight 5-10 s delivery timeouts, async queues, backoff retries, and auto-disable consistently dead endpoints.'
+    microExplanation: 'Production webhooks use HMAC-SHA256 signatures + timestamp checks (anti-spoof/replay), async jittered retries with tight timeouts, and unique `event_id`s for receiver idempotency.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: iv-2
+    subskill: idempotency-and-versioning
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Which API change is safe to ship WITHOUT bumping from `/v1` to `/v2`?'
+    options:
+      - text: 'Adding a new optional field to a JSON response (assuming clients ignore unknown fields)'
+      - text: 'Renaming `price_cents` to `amount` in place'
+        misconceptionTag: rename-is-safe
+        followUp:
+          prompt: 'If existing mobile apps read `response.price_cents`, what happens when you rename it to `amount` in `/v1`?'
+          options:
+            - 'Every existing client breaks — only additive optional fields are backwards-compatible'
+            - 'Old apps rename it automatically'
+          correct: 0
+      - text: 'Changing `user_id` from a string to an integer in place'
+        misconceptionTag: type-change-safe
+        followUp:
+          prompt: "Is changing a field's data type backwards-compatible for strongly typed clients?"
+          options:
+            - "No — that's a breaking change requiring `/v2` (or a new additive field)"
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Additive optional fields are backwards-compatible; renames, removals, and type/semantic changes require a new version and deprecation window.'
+    referenceAnchor: how-it-works
+
+  # --- graphql-and-grpc-pitfalls ---
+  - id: gg-1
+    subskill: graphql-and-grpc-pitfalls
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: "A GraphQL query fetches 50 orders, and each order's `customer` resolver runs a separate SQL query (no DataLoader batching). How many total SQL queries hit the database for that 1 GraphQL request?"
+    answer: 51
+    unit: 'queries'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: '1 SQL query fetches the 50 orders, plus 1 query per order to fetch its customer (`1 + N`). What is 1 + 50?'
+      options:
+        - '51 queries'
+        - '2 queries'
+        - '50 queries'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Even after you add DataLoader to fix N+1, an attacker sends a 15-level deeply nested query (`user -> friends -> friends -> ...`). What stops that query from melting your servers?'
+      options:
+        - 'Enforce a max query depth limit (e.g. 5), static query-cost budgeting before execution, and persisted query allowlists in production'
+        - 'DataLoader automatically blocks deeply nested queries'
+      correct: 0
+      explanation: 'DataLoader fixes N+1 per level, while depth limits, cost analysis, and persisted queries stop exponential nesting DoS.'
+    microExplanation: 'Pair GraphQL with DataLoader batching (collapsing `1 + N` queries into 2) plus depth limits, cost budgets, and persisted queries.'
+    referenceAnchor: worked-example
+
+  - id: gg-2
+    subskill: graphql-and-grpc-pitfalls
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the Protobuf/gRPC schema-evolution bug: 'We deleted `string legacy_code = 3;` from our `.proto` file last month, so today I'll reuse tag `3` for `int64 account_balance = 3;`.'"
+    options:
+      - text: 'Protobuf encodes fields by numeric tag, not name — reusing tag `3` with a different type corrupts decoding for older clients/messages; mark tag `3` as `reserved` and use a new tag number'
+      - text: 'Protobuf does not allow `int64` fields'
+        misconceptionTag: proto-no-int64
+        followUp:
+          prompt: 'On the wire, Protobuf sends tag number `3` (not the field name). What happens when an older service sends a string on tag `3` and the new service decodes tag `3` as `int64`?'
+          options:
+            - 'Wire-type mismatch / silent data corruption — always `reserve` deleted tags and assign a brand-new number'
+            - 'Protobuf matches by field name'
+          correct: 0
+      - text: 'Protobuf schemas can never add new fields'
+        misconceptionTag: proto-immutable
+        followUp:
+          prompt: 'Adding a NEW unused tag number is completely safe in Protobuf — why is REUSING a deleted tag number broken?'
+          options:
+            - 'Because old serialized messages or clients still associate tag `3` with the old string field'
+            - 'Because Protobuf is immutable'
+          correct: 0
+    correct: 0
+    microExplanation: 'Protobuf identifies fields by tag number on the wire: always `reserve` removed tags and assign fresh numbers for new fields.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  rest-grpc-graphql:
+    prompt: 'Compare REST, gRPC, and GraphQL and state the default rule of thumb for choosing each in a real system.'
+    rubric:
+      - 'Places REST on public/CDN-cacheable APIs, gRPC on internal high-throughput services, and GraphQL on multi-client nested BFFs'
+      - 'Names payload format and HTTP caching differences across all three'
+      - 'Calls out at least one major trade-off for each style'
+    flawCheck:
+      prompt: 'Which default is sound?'
+      options:
+        - 'REST for public cacheable APIs, gRPC (Protobuf/HTTP2) for internal services, and GraphQL (with cost/depth limits) for diverse clients needing tailored nested views.'
+        - 'Use gRPC for public CDN-cached browser endpoints and GraphQL for internal binary streaming.'
+        - 'REST always outperforms gRPC on internal payload size.'
+      correct: 0
+      explanation: 'Each paradigm shines at a specific boundary.'
+  pagination-cursor-vs-offset:
+    prompt: 'Explain why cursor pagination beats offset pagination on large, changing datasets and when offset is still acceptable.'
+    rubric:
+      - 'Explains `OFFSET N` scans/discards N rows (`O(offset)`) and duplicates/skips items on live inserts'
+      - 'Explains cursor pagination uses an indexed `WHERE` pointer (`O(limit)`) and stays stable'
+      - 'Notes offset is still fine on small static admin tables needing arbitrary page-number jumps'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Cursor pagination stays O(limit) and avoids duplicate/skipped items on live feeds, trading away arbitrary jump-to-page-N navigation.'
+        - 'OFFSET 100000 is O(1) in PostgreSQL.'
+        - 'Cursor pagination cannot work with SQL databases.'
+      correct: 0
+      explanation: 'Keyset/cursor pagination leverages B-tree indexes directly for constant-time deep pages.'
+  idempotency-and-versioning:
+    prompt: 'Explain how to version a public API cleanly and how to design reliable, secure webhooks.'
+    rubric:
+      - 'Distinguishes additive non-breaking changes from breaking changes requiring `/v2` (or dated version headers) + deprecation windows'
+      - 'Requires `Idempotency-Key` on mutating `POST` endpoints'
+      - 'Secures webhooks with HMAC-SHA256 + timestamp, async backoff retries with tight timeouts, and unique `event_id`s'
+    flawCheck:
+      prompt: 'Which practice is accurate?'
+      options:
+        - 'Ship breaking changes in a new version with deprecation windows, require `Idempotency-Key` on mutating POSTs, and sign webhooks with HMAC + timestamp + unique `event_id`.'
+        - 'Rename JSON response fields in place on `/v1` without notice.'
+        - 'Send unsigned webhooks synchronously inside the checkout transaction.'
+      correct: 0
+      explanation: 'Clean versioning, idempotency, and signed async webhooks make APIs trustworthy.'
+  graphql-and-grpc-pitfalls:
+    prompt: 'Explain how to prevent GraphQL N+1 and nested-query DoS attacks, and how Protobuf evolves schemas safely.'
+    rubric:
+      - 'Fixes GraphQL N+1 with DataLoader batching'
+      - 'Stops nested-query DoS with max depth, query-cost budgets, and persisted queries'
+      - 'Evolves Protobuf by adding new tag numbers and `reserve`-ing deleted tags (never reusing)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use DataLoader + depth/cost limits + persisted queries for GraphQL, and never reuse deleted numeric field tags in Protobuf.'
+        - 'Reuse deleted Protobuf field numbers to keep tag numbers small.'
+        - 'GraphQL prevents N+1 database queries automatically.'
+      correct: 0
+      explanation: 'DataLoader + depth/cost limits guard GraphQL, and reserved tags guard Protobuf wire compatibility.'
+
+capstone:
+  title: 'Designing a multi-surface e-commerce API layer'
+  scenario: 'Your e-commerce platform needs: (1) a public partner API with order exports & payment webhooks, (2) a mobile app product screen combining 4 nested resources in 1 call, and (3) internal 15,000 RPS Checkout -> Inventory RPCs.'
+  subskills:
+    [
+      rest-grpc-graphql,
+      pagination-cursor-vs-offset,
+      idempotency-and-versioning,
+      graphql-and-grpc-pitfalls,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Which API protocol assignment fits all three surfaces cleanly?'
+      options:
+        - 'Public partner API: versioned REST + cursor pagination + HMAC-signed webhooks; Mobile BFF: GraphQL with DataLoader, depth/cost limits, and persisted queries; Internal Checkout -> Inventory: gRPC over HTTP/2 behind L7 LB'
+        - 'Use unsigned `OFFSET`-paginated GraphQL for all three surfaces including internal 15k RPS RPCs'
+        - 'Expose raw internal gRPC directly to public CDN-cached browsers'
+      correct: 0
+      explanation: 'Each surface gets the exact protocol and safeguards that match its callers.'
+    - type: choice
+      prompt: "A partner asks to add an optional `gift_note` field to `GET /v1/orders` AND change `total_cents` from integer to formatted string `'$12.00'`. How do you ship both safely?"
+      options:
+        - "Add optional `gift_note` directly in `/v1` (non-breaking), and put the `total_cents` type change in `/v2` (or as a brand-new additive field) so existing `/v1` partners don't break"
+        - 'Change `total_cents` to a string in `/v1` immediately'
+        - 'Remove `GET /v1/orders` completely'
+      correct: 0
+      explanation: 'Additive optional fields stay in `/v1`; breaking type changes require a new version or new field.'

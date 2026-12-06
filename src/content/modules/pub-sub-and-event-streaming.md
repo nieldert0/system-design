@@ -1,6 +1,7 @@
 ---
 slug: pub-sub-and-event-streaming
 title: Pub/sub and event streaming
+socratic: true
 section: communication
 readFirst:
   - queues-and-back-pressure
@@ -77,6 +78,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PubSubReplayFlow from '#lib/diagrams/PubSubReplayFlow.svelte';
 </script>
 
@@ -116,6 +120,31 @@ A <Term id="consumer-group">consumer group</Term> is a set of consumers that sha
 
 Two consequences follow. A group can never usefully have more active consumers than the topic has partitions, so the partition count caps your parallelism. And when consumers join or leave, Kafka **rebalances**, reassigning partitions, which briefly pauses consumption.
 
+<SocraticStep
+label="Reason about consumer parallelism"
+prompt="An `orders` topic has 12 partitions. Lag spikes for a consumer group running 12 instances, so on-call scales the group to 24 instances. What happens to its maximum throughput?"
+options={[
+'It stays the same: each partition goes to one consumer in a group, so the 12 new instances sit idle',
+'It doubles: after a rebalance each partition is split between two consumers in the group',
+'It rises about 50%: new instances take over partitions whose consumers are running slowest'
+]}
+correct={0}
+nudge="Within one group, how many consumers may read the same partition at once, if per-partition order is to hold?"
+devilsAdvocate={{
+		prompt: 'If partitions cap parallelism, why not create every topic with 10,000 partitions?',
+		options: [
+			'Each partition costs file handles, metadata and failover work, and spreads producer batches thin',
+			'Kafka caps a cluster at a few thousand partitions in total, so one topic would use them all'
+		],
+		correct: 0,
+		note: 'Size partitions with headroom, say 2 to 4 times the peak consumer count, not in the thousands.'
+	}}
+>
+
+Within a consumer group, parallelism is capped by the partition count. Extra instances are warm standbys, not throughput. To go past 12 you add partitions, which changes where keys hash, or make each consumer faster. <Src id="wiki-kafka" />
+
+</SocraticStep>
+
 ### Replay
 
 Because the log is retained, a new service can start at offset 0 and build its own view of history, such as a [search index](/modules/search-and-inverted-indexes) of every order. A consumer with a bug can be fixed and reset to an earlier offset to reprocess. This is the property queues lack, and the reason a log often becomes the backbone that many systems read from. <Src id="wiki-kafka" />
@@ -128,6 +157,31 @@ Because the log is retained, a new service can start at offset 0 and build its o
 | Replay | No | Limited (seek or snapshots) | Yes, any retained offset |
 | Examples | SQS, RabbitMQ | SNS, Google Pub/Sub | Kafka, Kinesis, Redpanda |
 
+<SocraticStep
+label="Catch the dual-write bug"
+prompt="Checkout commits `INSERT INTO orders` in PostgreSQL, then publishes `OrderPlaced` to Kafka. The pod is killed between the two. What happens?"
+options={[
+'The order is committed but no event is ever published, so billing, inventory and email silently miss it',
+'PostgreSQL rolls the order back on restart, since the transaction never saw the Kafka publish finish',
+'The producer retries the publish when the pod restarts, so the event arrives late but nothing is lost'
+]}
+correct={0}
+nudge="The commit finished before the publish began. Do the database and the broker share anything that commits both or neither?"
+devilsAdvocate={{
+		prompt: 'Why does a Kafka producer transaction around both steps not fix it?',
+		options: [
+			'Kafka transactions cover only Kafka topics and offsets; they cannot commit or roll back PostgreSQL',
+			'Kafka transactions only apply to consumers, so a producer cannot open one for the publish step'
+		],
+		correct: 0,
+		note: 'Write the event to an outbox table in the same database transaction, then relay it to Kafka by polling or change data capture.'
+	}}
+>
+
+Writing to a database and a broker in two separate calls is a dual write: a crash between them splits the truth. The fix is the outbox pattern: insert the event into an `outbox` table in the same transaction as the order, and let a relay or change data capture publish committed rows to Kafka, at least once. <Src id="wiki-kafka" />
+
+</SocraticStep>
+
 ## Worked example
 
 A shop produces **5,000 order events per second** at peak, about 1 KB each. Three consumers care: fraud scoring, email, and analytics. You store them in a Kafka topic `orders` with **12 partitions**, replication factor 3, retention **7 days**, keyed by `order_id`.
@@ -135,6 +189,15 @@ A shop produces **5,000 order events per second** at peak, about 1 KB each. Thre
 **Step 1, storage.** 5,000 events/s × 1 KB = 5 MB/s. Over a day that is 5 MB × 86,400 ≈ **432 GB/day**, and 7 days of retention is about 3 TB. With 3 copies, the cluster stores about **9 TB**. That is the price of replay, and it sets how many brokers and disks you need.
 
 **Step 2, consumer parallelism.** Fraud scoring takes 4 ms per event, so one consumer handles about 250 events/s. To keep up with 5,000/s it needs 20 consumers. But the topic has 12 partitions, so in one group **only 12 consumers can read and 8 sit idle**, and the most the group can do is 12 × 250 = 3,000 events/s, falling further behind every second. The fix is more partitions. Teams pick partition counts with headroom for this reason; going to 24 partitions gives room for 24 consumers (6,000/s). Note that adding partitions later changes which partition a key hashes to, which breaks per-key ordering during the change, so it is better to size generously up front.
+
+<Checkpoint
+	prompt="Analytics returns with 54 million events of lag. It processes 15,000 events a second while 5,000 a second keep arriving. Roughly how many minutes to catch up?"
+	answer={90}
+	unit="minutes"
+	tolerance={0.05}
+	nudge="It only gains on the head of the log by its rate minus the arrival rate."
+	explanation="15,000 − 5,000 = 10,000 a second gained; 54,000,000 ÷ 10,000 = 5,400 s = 90 minutes."
+/>
 
 **Step 3, an outage.** The analytics consumer is down for **3 hours**. Meanwhile 5,000 × 10,800 s = **54 million events** pile up. Nothing is lost, since retention is 7 days. The gap between the newest offset and the group's committed offset is its <Term id="consumer-lag">consumer lag</Term>, here 54 million. When analytics returns, it resumes from its committed offset. If it can process 15,000 events/s, it gains 15,000 − 5,000 = 10,000/s on the head of the log, so catching up takes 54,000,000 / 10,000 = **90 minutes**. Fraud and email never noticed, because each group has its own offsets.
 
@@ -175,23 +238,43 @@ A shop produces **5,000 order events per second** at peak, about 1 KB each. Thre
 
 ### How do you get exactly-once processing?
 
+<FollowUpProbe>
+
 Across systems you generally do not; you get at-least-once delivery and make consumers idempotent, by keying writes on the event ID or using upserts. Inside Kafka, idempotent producers plus transactions let a consumer read, process, and write to another topic and commit its offset atomically, so a Kafka-to-Kafka pipeline can be exactly-once.
+
+</FollowUpProbe>
 
 ### How do you evolve the event schema?
 
+<FollowUpProbe>
+
 Treat events like a public API. Use a schema format such as Avro or Protobuf with a schema registry that rejects incompatible changes, only add optional fields, and never change what an existing field means. Consumers that do not know a new field ignore it.
+
+</FollowUpProbe>
 
 ### How do you publish an event reliably when you also write to a database?
 
+<FollowUpProbe>
+
 Use the <Term id="transactional-outbox">transactional outbox</Term>: write the order row and an outbox row in one transaction, then a relay (or a change-data-capture tool such as Debezium reading the database's log) publishes the outbox rows to Kafka. This avoids the case where the database commit succeeds and the publish is lost. [Distributed transactions](/modules/distributed-transactions) covers the outbox together with sagas and two-phase commit.
+
+</FollowUpProbe>
 
 ### What happens when a consumer falls behind past retention?
 
+<FollowUpProbe>
+
 The records it never read are deleted, and its committed offset points at data that no longer exists. Kafka then applies `auto.offset.reset`: jump to the earliest remaining record (losing the gap) or the latest (losing everything in between). Alarm on consumer lag long before that, and set retention well above your worst expected outage.
+
+</FollowUpProbe>
 
 ### When would you not use Kafka?
 
+<FollowUpProbe>
+
 For low-volume task distribution with per-message retries and delays, a queue such as SQS or RabbitMQ is simpler: it has per-message acknowledgement, DLQs, and no partitions to size. Kafka shines with high volume, ordering, and many readers of the same data.
+
+</FollowUpProbe>
 
 ## Go deeper
 

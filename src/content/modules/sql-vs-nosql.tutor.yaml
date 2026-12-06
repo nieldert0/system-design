@@ -1,0 +1,380 @@
+module: sql-vs-nosql
+
+subskills:
+  - id: sql-default-and-strengths
+    title: When SQL wins (and why it's the default)
+    sectionAnchor: how-it-works
+    intro: 'SQL (Postgres/MySQL) is the safe default whenever you need relational integrity, ad-hoc joins, evolving query patterns, or multi-row ACID transactions. Modern SQL scales far further than myths suggest via replicas, federation, JSONB, and sharding.'
+  - id: nosql-fit-and-modeling
+    title: When NoSQL wins & query-first modeling
+    sectionAnchor: how-it-works
+    intro: "NoSQL (KV, document, wide-column) wins for massive write ingest (100k+ writes/s), multi-TB fixed-key lookups, or specialized structures like Redis. Unlike SQL's entity-first normalization, NoSQL models upfront around exact partition-key queries."
+  - id: polyglot-and-sync
+    title: Polyglot persistence & avoiding dual-writes
+    sectionAnchor: worked-example
+    intro: 'Real systems often pair SQL (orders/billing) with Redis (sessions) and wide-column/object stores (clickstreams). Avoid operational sprawl by only adding stores when numbers force it, and sync across stores via Transactional Outbox or CDC — never blind dual-writes.'
+  - id: modern-blurring-lines
+    title: JSONB & Distributed SQL trade-offs
+    sectionAnchor: in-the-real-world
+    intro: 'Postgres JSONB handles moderate semi-structured attributes without adding MongoDB. Distributed SQL (Spanner/CockroachDB) adds automatic sharding to SQL+ACID, at the cost of cross-node consensus latency on writes.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [sql-default-and-strengths]
+    prompt: 'Which workload is the strongest fit for a relational SQL database?'
+    options:
+      - 'E-commerce orders, inventory, and double-entry payments requiring multi-row ACID transactions'
+      - '150,000/s append-only clickstream events retained for 90 days'
+      - 'Ephemeral 30-minute user sessions'
+      - 'Temporary rate-limit counters'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [nosql-fit-and-modeling]
+    prompt: 'How does schema modeling in DynamoDB/Cassandra fundamentally differ from SQL?'
+    options:
+      - 'SQL models normalized entities first and adds indexes/joins for new queries; DynamoDB/Cassandra models upfront around exact partition-key + sort-key access patterns'
+      - 'Cassandra requires 3rd normal form and foreign keys'
+      - 'SQL does not support primary keys'
+      - 'DynamoDB automatically joins any 5 tables at zero latency'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [polyglot-and-sync, modern-blurring-lines]
+    prompt: 'Your app stores orders in Postgres and also indexes them into Elasticsearch. Why is writing to Postgres and then writing to Elasticsearch inside the same HTTP handler dangerous?'
+    options:
+      - 'If the second write fails or the process crashes between writes, the two stores silently diverge (dual-write bug); use Transactional Outbox or CDC instead'
+      - 'HTTP handlers cannot open two TCP sockets'
+      - 'Elasticsearch rejects JSON from Postgres'
+      - 'Postgres cannot run inside the same VPC as Elasticsearch'
+    correct: 0
+
+probes:
+  # --- sql-default-and-strengths ---
+  - id: sq-1
+    subskill: sql-default-and-strengths
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We have 100,000 users and 500 writes/s on an e-commerce checkout app, so we must choose NoSQL because SQL databases cannot scale.'"
+    options:
+      - text: '500 writes/s fits effortlessly on a single Postgres primary with replicas, and checkout needs ACID transactions and relational constraints that NoSQL trades away'
+      - text: 'SQL databases can only handle 10 writes/s'
+        misconceptionTag: sql-10-wps
+        followUp:
+          prompt: 'A single well-indexed Postgres server handles thousands of QPS easily. What does checkout actually need most?'
+          options:
+            - 'ACID transactions and relational integrity (SQL)'
+            - 'Eventual consistency without transactions'
+          correct: 0
+      - text: 'E-commerce apps never use SQL'
+        misconceptionTag: ecomm-no-sql
+        followUp:
+          prompt: 'Why do Shopify, Stripe, and most e-commerce checkouts run orders/payments on relational SQL?'
+          options:
+            - 'Strong ACID transactions, unique constraints, and flexible reporting queries'
+            - "Because NoSQL doesn't exist"
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If SQL is the safe default, what concrete signal in an interview SHOULD make you switch a dataset to NoSQL?'
+      options:
+        - 'Extreme write ingest (e.g. 100k+ writes/s, multi-TB/day append-only logs), fixed single-key access at huge scale, or specialized in-memory structures like Redis TTLs/sorted sets'
+        - 'Wanting the architecture diagram to sound modern'
+      correct: 0
+      explanation: 'Switch away from SQL only when a concrete number or access pattern justifies the trade-off.'
+    microExplanation: 'Default to SQL for structured data, joins, and ACID; switch to a specific NoSQL family only when concrete scale or access patterns demand it.'
+    referenceAnchor: how-it-works
+
+  - id: sq-2
+    subskill: sql-default-and-strengths
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Product managers frequently invent brand-new filter and report queries every month for your internal CRM (100 GB, 500 QPS). Why does SQL beat a wide-column NoSQL store here?'
+    options:
+      - text: 'Normalized relational tables + secondary indexes let you run arbitrary ad-hoc joins and filters without redesigning and backfilling partition tables for every new query'
+      - text: 'Wide-column stores cannot store text strings'
+        misconceptionTag: wc-no-strings
+        followUp:
+          prompt: 'Wide-column stores (Cassandra) optimize for queries fixed upfront by partition key. What happens when PMs invent 5 new ad-hoc filter/join queries?'
+          options:
+            - 'In Cassandra you have to create and backfill new denormalized tables; in SQL you write a query and add an index'
+            - 'Cassandra runs arbitrary multi-table joins automatically'
+          correct: 0
+      - text: '100 GB is too small for NoSQL to boot'
+        misconceptionTag: nosql-min-size
+        followUp:
+          prompt: 'What makes SQL specifically shine when query patterns keep changing?'
+          options:
+            - 'Flexible ad-hoc SQL queries, joins, and secondary indexes over normalized tables'
+            - 'Minimum dataset size'
+          correct: 0
+    correct: 0
+    microExplanation: "When access patterns are unpredictable or relational, SQL's normalized model and ad-hoc query engine save enormous engineering effort."
+    referenceAnchor: how-it-works
+
+  # --- nosql-fit-and-modeling ---
+  - id: nq-1
+    subskill: nosql-fit-and-modeling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A clickstream pipeline ingests 150,000 events/s (200 bytes/event). Rounding a day to 100,000 seconds, how many TB of raw data is generated per day?'
+    answer: 3
+    unit: 'TB/day'
+    tolerance: 0.2
+    defaultFollowUp:
+      prompt: '150,000 × 100,000 = 1.5 × 10^10 events/day. Multiply by 200 bytes = 3 × 10^12 bytes. Since 1 TB = 10^12 bytes, how many TB/day is that?'
+      options:
+        - '3 TB/day'
+        - '300 GB/day'
+        - '30 TB/day'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'At 150,000 writes/s and 3 TB/day (270 TB over 90 days), why is a wide-column / append-only store (or Kafka + S3/ClickHouse) far better than Postgres?'
+      options:
+        - 'Built-in horizontal write partitioning and sequential LSM/columnar storage absorb 150k writes/s and hundreds of TB without manual Postgres sharding or B-tree random-I/O overhead'
+        - 'Because Postgres cannot store timestamps'
+      correct: 0
+      explanation: 'The numbers (150k writes/s + 270 TB) clearly justify horizontally partitioned append-only storage.'
+    microExplanation: '150k events/s × 10^5 s × 200 B = 3 TB/day — a textbook quantitative justification for wide-column or columnar/object storage over SQL.'
+    referenceAnchor: worked-example
+
+  - id: nq-2
+    subskill: nosql-fit-and-modeling
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Discord migrated trillions of chat messages (always queried by `(channel_id, message_id)` range) from MongoDB to Cassandra/ScyllaDB. What access-pattern property made wide-column NoSQL a great fit?'
+    options:
+      - text: 'Fixed composite-key access (`channel_id` partition key + `message_id` clustering sort key), massive append-heavy writes, and zero cross-channel joins'
+      - text: 'Heavy multi-table SQL joins across every user in the world'
+        misconceptionTag: chat-needs-joins
+        followUp:
+          prompt: 'When you open a Discord channel, do you run a 6-table join or fetch the last 50 messages for one `(channel_id, message_id)` slice?'
+          options:
+            - 'Fetch one `(channel_id, message_id)` slice — ideal for wide-column partitioning'
+            - 'A 6-table join'
+          correct: 0
+      - text: 'Chat messages never need to be persisted to disk'
+        misconceptionTag: chat-ephemeral
+        followUp:
+          prompt: 'Discord stores trillions of persistent messages on disk — what made Cassandra/ScyllaDB beat MongoDB at that scale?'
+          options:
+            - 'Native horizontal partitioning on `channel_id` + LSM-tree write efficiency + predictable range scans on `message_id`'
+            - 'Not persisting to disk'
+          correct: 0
+    correct: 0
+    microExplanation: 'Wide-column stores shine on massive append-heavy workloads with a single fixed `(partition_key, sort_key)` access pattern like chat messages or time-series.'
+    referenceAnchor: in-the-real-world
+
+  # --- polyglot-and-sync ---
+  - id: ps-1
+    subskill: polyglot-and-sync
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'In our `POST /products` handler, we insert the product into Postgres and then immediately call `elasticsearch.index(product)`. Now both stores stay perfectly in sync.'"
+    options:
+      - text: 'If the process crashes or Elasticsearch times out after Postgres commits, the two stores silently diverge (dual-write bug) — use Transactional Outbox or CDC instead'
+      - text: 'Postgres cannot store product names'
+        misconceptionTag: pg-no-products
+        followUp:
+          prompt: 'Suppose Postgres commits `product #99` successfully, and 1 ms later the app container gets OOM-killed before `elasticsearch.index()` finishes. What state are the two stores in?'
+          options:
+            - 'Out of sync forever — Transactional Outbox or CDC guarantees eventual delivery from the DB commit'
+            - 'Automatically rolled back in Postgres'
+          correct: 0
+      - text: 'Elasticsearch only accepts CSV files'
+        misconceptionTag: es-csv
+        followUp:
+          prompt: 'What is the distributed-systems failure mode of writing to two independent stores sequentially in one handler?'
+          options:
+            - 'Partial failure (dual-write inconsistency) between commit #1 and commit #2'
+            - 'File format'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If polyglot persistence lets you pick the optimal DB for every feature, why shouldn't a 5-engineer startup run Postgres + MongoDB + Cassandra + Neo4j + Redis on day one?"
+      options:
+        - 'Every extra database multiplies operational burden (backups, upgrades, monitoring, on-call expertise, and cross-store sync) — minimize distinct stores until a real bottleneck justifies adding one'
+        - 'Cloud providers limit accounts to 2 databases'
+      correct: 0
+      explanation: 'Operational simplicity is a huge multiplier; add a new database technology only when numbers or semantics force it.'
+    microExplanation: 'Use polyglot persistence deliberately, keep distinct database types minimal, and sync derived stores via Transactional Outbox or CDC — never blind dual-writes.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: ps-2
+    subskill: polyglot-and-sync
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'An e-commerce app has 2 million products (~4 GB total, 50 writes/s) with varying attributes (shoes vs. laptops), plus orders in Postgres. Should you spin up a separate MongoDB cluster just for the product attributes?'
+    options:
+      - text: 'No — at 4 GB and 50 writes/s, storing flexible attributes in a Postgres `JSONB` column (with a Redis cache for reads) avoids running a second database cluster'
+      - text: 'Yes — Postgres cannot store flexible JSON attributes'
+        misconceptionTag: pg-no-jsonb
+        followUp:
+          prompt: 'PostgreSQL has native binary `JSONB` columns with GIN indexing. At 4 GB and 50 writes/s, does keeping products in Postgres + `JSONB` save operational complexity?'
+          options:
+            - 'Yes — you get flexible attributes AND ACID joins with orders in one database'
+            - 'No'
+          correct: 0
+      - text: 'Store all 2 million products in browser cookies'
+        misconceptionTag: cookie-catalogue
+        followUp:
+          prompt: 'Where do 4 GB of products with flexible attributes fit simplest when you already run Postgres?'
+          options:
+            - 'Postgres `JSONB` + Redis read cache'
+            - 'Browser cookies'
+          correct: 0
+    correct: 0
+    microExplanation: 'Postgres `JSONB` handles moderate-scale semi-structured data cleanly without introducing the operational sprawl of a separate document database.'
+    referenceAnchor: worked-example
+
+  # --- modern-blurring-lines ---
+  - id: mb-1
+    subskill: modern-blurring-lines
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: "Distributed SQL databases like Google Spanner and CockroachDB give you BOTH SQL/ACID AND automatic horizontal sharding. Why doesn't every startup use them instead of single-primary Postgres?"
+    options:
+      - text: 'Every write pays multi-node consensus (Paxos/Raft) network round-trip latency plus higher compute/operational cost — overkill when a single-region Postgres primary suffices'
+      - text: 'Distributed SQL databases do not support `SELECT` queries'
+        misconceptionTag: newsql-no-select
+        followUp:
+          prompt: 'Distributed SQL supports full SQL, so what is its main performance and cost trade-off compared to a single-primary Postgres?'
+          options:
+            - 'Cross-node consensus latency on writes and higher operational/hardware cost'
+            - 'Lack of `SELECT`'
+          correct: 0
+      - text: 'Spanner and CockroachDB cannot scale beyond 100 GB'
+        misconceptionTag: newsql-small
+        followUp:
+          prompt: 'Spanner scales to petabytes — why is single-primary Postgres still faster and cheaper for a 500 GB single-region app?'
+          options:
+            - 'Local commits avoid multi-node Raft/Paxos consensus round trips on every write'
+            - 'Spanner is limited to 100 GB'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS Distributed SQL (Spanner/CockroachDB) the right choice over manual Postgres sharding or Cassandra?'
+      options:
+        - 'When you genuinely need global/multi-region strong ACID transactions AND automatic horizontal write scaling beyond one primary (e.g. global financial ledgers or inventory)'
+        - 'For a 10 GB single-region blog'
+      correct: 0
+      explanation: 'Distributed SQL earns its consensus latency when you need both ACID and multi-node horizontal write scale.'
+    microExplanation: 'Distributed SQL trades consensus write latency for horizontal ACID; use single-primary Postgres until global ACID or multi-primary write scale requires it.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: mb-2
+    subskill: modern-blurring-lines
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: "A teammate claims: 'NoSQL databases can NEVER do transactions, so if you need atomic updates to 2 items you must use SQL.' How do you correct that nuance?"
+    options:
+      - text: "Modern NoSQL stores like DynamoDB (`TransactWriteItems`) and MongoDB support bounded multi-item ACID transactions, though complex cross-table relational transactions remain SQL's home turf"
+      - text: 'They are 100% right — zero NoSQL databases support any kind of transaction'
+        misconceptionTag: nosql-zero-tx
+        followUp:
+          prompt: 'Does DynamoDB offer `TransactWriteItems` (atomic across up to 100 items) and MongoDB offer multi-document transactions?'
+          options:
+            - 'Yes — bounded transactions exist in modern NoSQL, even though SQL is still better for complex relational transactions'
+            - 'No'
+          correct: 0
+      - text: 'SQL databases cannot do multi-row transactions either'
+        misconceptionTag: sql-no-tx
+        followUp:
+          prompt: "Multi-row ACID transactions are SQL's core strength. What nuance applies to modern NoSQL?"
+          options:
+            - 'Modern NoSQL offers bounded transactions, while SQL excels at arbitrary relational transactions and joins'
+            - 'Neither supports transactions'
+          correct: 0
+    correct: 0
+    microExplanation: 'Modern NoSQL supports bounded transactions (e.g. DynamoDB `TransactWriteItems`), while SQL remains best for complex relational transactions and ad-hoc joins.'
+    referenceAnchor: interview-tips
+
+teachIt:
+  sql-default-and-strengths:
+    prompt: 'Explain why SQL is the default starting choice in system design interviews and what concrete properties make it win.'
+    rubric:
+      - 'Names relational integrity, ad-hoc joins/queries, and multi-row ACID transactions'
+      - 'Dispels the myth that SQL cannot scale (replicas, federation, sharding)'
+      - 'States you only switch to NoSQL for a concrete scale, latency, or data-shape reason'
+    flawCheck:
+      prompt: 'Which recommendation is accurate?'
+      options:
+        - 'Default to SQL for structured relational data, ad-hoc queries, and ACID transactions; move specific datasets to NoSQL only when concrete scale or access patterns justify the trade-off.'
+        - 'Always pick NoSQL because SQL cannot handle more than 500 QPS.'
+        - 'Never use SQL for payments.'
+      correct: 0
+      explanation: 'SQL is the proven default; justify any move to NoSQL with concrete numbers or access patterns.'
+  nosql-fit-and-modeling:
+    prompt: 'Explain what workloads genuinely fit NoSQL and how query-first modeling differs from SQL normalization.'
+    rubric:
+      - 'Names concrete NoSQL workloads (high-volume append-only clickstreams/chat, massive fixed-key lookups, ephemeral Redis sessions)'
+      - "Contrasts SQL's entity-first normalization with NoSQL's upfront query-first partition-key modeling"
+      - 'Notes that adding brand-new query patterns in NoSQL often requires new GSIs or backfilled tables'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Wide-column and key-value NoSQL stores shine on massive fixed-key write/read workloads, requiring you to design partition and sort keys around known queries upfront.'
+        - 'Cassandra lets you run arbitrary ad-hoc 5-table joins effortlessly.'
+        - 'NoSQL eliminates the need to think about access patterns.'
+      correct: 0
+      explanation: 'NoSQL trades ad-hoc query flexibility for horizontal scale around pre-designed key access patterns.'
+  polyglot-and-sync:
+    prompt: 'Explain polyglot persistence, why you should limit the number of distinct databases, and how to sync across stores safely.'
+    rubric:
+      - 'Shows splitting datasets by workload (e.g. Postgres for orders, Redis for sessions, Kafka+S3/ClickHouse for telemetry)'
+      - 'Balances polyglot fit against operational sprawl (backups, monitoring, on-call)'
+      - 'Replaces fragile dual-writes with Transactional Outbox or CDC'
+    flawCheck:
+      prompt: 'Which architecture is sound?'
+      options:
+        - 'Keep distinct stores minimal (e.g. Postgres + JSONB for orders/catalog, Redis for sessions, Kafka+S3 for 150k/s events) and sync derived stores via Outbox or CDC.'
+        - 'Write directly to Postgres and Elasticsearch in one HTTP handler and assume neither fails.'
+        - 'Use 5 different database engines for a 100-user CRUD app.'
+      correct: 0
+      explanation: 'Minimal polyglot persistence + CDC/Outbox avoids both operational sprawl and dual-write bugs.'
+  modern-blurring-lines:
+    prompt: 'Explain how Postgres JSONB and Distributed SQL (Spanner/CockroachDB) blur the traditional SQL vs NoSQL boundary, and their trade-offs.'
+    rubric:
+      - 'Explains Postgres JSONB covers moderate semi-structured attributes without running MongoDB'
+      - 'Explains Distributed SQL combines SQL/ACID with automatic horizontal sharding'
+      - 'Notes Distributed SQL pays cross-node consensus latency on writes compared to single-primary Postgres'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Postgres JSONB handles moderate flexible attributes inside SQL, while Distributed SQL adds automatic sharding to ACID SQL at the cost of consensus write latency.'
+        - 'Distributed SQL has zero write-latency overhead compared to local Postgres.'
+        - 'Postgres cannot index JSON fields.'
+      correct: 0
+      explanation: 'JSONB and Distributed SQL bridge the gap, each with clear trade-offs.'
+
+capstone:
+  title: 'Picking databases for a 5M DAU marketplace'
+  scenario: 'Your marketplace has: (1) Orders/Payments (1,000 writes/s, 500 GB/yr, strict ACID), (2) Product Catalog (2M items, ~4 GB, flexible attributes, 50 writes/s), (3) Sessions/Rate limits (80k ops/s, 30m TTL), and (4) Clickstream telemetry (150k events/s, 3 TB/day).'
+  subskills:
+    [sql-default-and-strengths, nosql-fit-and-modeling, polyglot-and-sync]
+  stages:
+    - type: choice
+      prompt: 'Which database lineup best fits all four datasets while minimizing operational sprawl?'
+      options:
+        - 'Postgres (orders/payments + JSONB product catalog), Redis (sessions/rate limits + product read cache), and Kafka -> S3/ClickHouse (or Cassandra) for 150k/s clickstream'
+        - 'Put all four — including the 3 TB/day clickstream — into one Postgres primary'
+        - 'Put orders and payments into Redis without persistence, and products into Cassandra'
+      correct: 0
+      explanation: 'Postgres covers ACID orders + small flexible JSONB catalog, Redis covers 80k/s TTL state, and append-only storage absorbs 3 TB/day clickstream.'
+    - type: choice
+      prompt: 'You also want products searchable in Elasticsearch. How do you keep Postgres and Elasticsearch consistent?'
+      options:
+        - 'Use Change Data Capture (CDC) or a Transactional Outbox from Postgres -> Kafka -> Elasticsearch consumer (never blind dual-writes in the HTTP handler)'
+        - 'Call `postgres.insert()` then `elasticsearch.index()` in the HTTP handler with no outbox'
+        - 'Run a full 2-million-row table copy every 5 seconds'
+      correct: 0
+      explanation: 'CDC or Transactional Outbox eliminates dual-write divergence between Postgres and search.'

@@ -1,0 +1,385 @@
+module: back-of-the-envelope
+
+subskills:
+  - id: qps-and-peaks
+    title: QPS & peak multipliers
+    sectionAnchor: how-it-works
+    intro: 'Round a day to 10^5 seconds (86,400), a month to 2.5 × 10^6, and a year to 3 × 10^7. Divide daily actions by 10^5 for average QPS, then multiply by 2-10x for peak traffic.'
+  - id: storage-and-overhead
+    title: Storage, retention & replication
+    sectionAnchor: worked-example
+    intro: 'Compute `items/day × bytes/item × days_kept`, then multiply by replication factor (often 3x) and index/overhead (1.5-2x). Knowing whether a system needs 100 GB vs 10 PB decides SQL vs object storage.'
+  - id: bandwidth-bits-bytes
+    title: Bandwidth (bits vs bytes)
+    sectionAnchor: worked-example
+    intro: 'Compute `peak_req/s × response_bytes` to get bytes/s, then multiply by 8 to convert to bits/s (Mbps/Gbps) because network links and cloud NICs are rated in bits per second.'
+  - id: latency-and-ratios
+    title: Latency numbers & machine limits
+    sectionAnchor: how-it-works
+    intro: "Memorize the ratios rather than exact 2012 digits: RAM (~100 ns) beats SSD (~150 us) beats HDD seek (~10 ms) beats cross-continent RTT (~150 ms, only 6-7 round trips/s). Compare your totals against one machine's limits."
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [qps-and-peaks]
+    prompt: 'An app gets 10 million requests per day. Rounded for a back-of-the-envelope estimate, what is the average request rate per second?'
+    options:
+      - '10 req/s'
+      - '100 req/s'
+      - '1,000 req/s'
+      - '10,000 req/s'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [storage-and-overhead]
+    prompt: 'You store 1 KB per user for 100 million users. Roughly how much raw storage is that?'
+    options:
+      - '100 MB'
+      - '10 GB'
+      - '100 GB'
+      - '100 TB'
+    correct: 2
+  - id: diag-3
+    difficulty: hard
+    subskills: [bandwidth-bits-bytes, latency-and-ratios]
+    prompt: 'A photo service serves 50,000 thumbnails/s at peak, each 50 KB. Roughly how much egress bandwidth is that in Gbps?'
+    options:
+      - '250 Mbps'
+      - '2.5 Gbps'
+      - '20 Gbps'
+      - '200 Gbps'
+    correct: 2
+
+probes:
+  # --- qps-and-peaks ---
+  - id: qps-1
+    subskill: qps-and-peaks
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'A photo app has 10 million DAU, and each user views 50 photos/day (500 million views/day). Rounding a day to 10^5 seconds, what is the average view rate in requests per second?'
+    answer: 5000
+    unit: 'req/s'
+    tolerance: 0.15
+    defaultFollowUp:
+      prompt: 'Divide 5 × 10^8 views/day by 10^5 seconds/day: what is `5 × 10^(8-5)`?'
+      options:
+        - '5,000 req/s'
+        - '500 req/s'
+        - '50,000 req/s'
+      correct: 0
+    devilsAdvocate:
+      prompt: "Why shouldn't you stop once you compute 5,000 req/s average?"
+      options:
+        - 'Traffic is uneven across the day — peak traffic is typically 2-10x higher (10,000-50,000 req/s), and designing for average fails at peak'
+        - 'Because 86,400 vs 100,000 is a 10x error'
+      correct: 0
+      explanation: 'Always state a peak multiplier (typically 3-5x for consumer apps, up to 10x for events) so capacity matches real peaks.'
+    microExplanation: '5 × 10^8 / 10^5 = 5,000 req/s average; multiply by 3-10x for peak (15,000-50,000 req/s).'
+    referenceAnchor: worked-example
+
+  - id: qps-2
+    subskill: qps-and-peaks
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Peak load is 20,000 req/s and one server handles 2,000 req/s at 60% busy, so 10 servers across 3 availability zones guarantees we survive losing an entire AZ.'"
+    options:
+      - text: "Losing 1 of 3 AZs leaves only ~6-7 servers (capacity 12,000-14,000/s < 20,000/s); surviving a full AZ loss requires 10 servers' worth in any 2 zones — 15 servers total (5 per AZ)"
+      - text: '20,000 / 2,000 is 20 servers'
+        misconceptionTag: division-slip
+        followUp:
+          prompt: '20,000 / 2,000 = 10 servers needed alive at peak. If you spread 10 servers across 3 AZs and lose 1 AZ, how many survive?'
+          options:
+            - 'Only 6-7 servers — short of the 10 needed; you need 5 per AZ (15 total)'
+            - 'All 10 survive'
+          correct: 0
+      - text: 'Availability zones never fail'
+        misconceptionTag: az-never-fails
+        followUp:
+          prompt: 'If an AZ outage is in scope, how must the remaining N-1 zones be sized?'
+          options:
+            - 'The surviving N-1 zones must carry 100% of peak load at safe utilisation'
+            - 'Only 50% of peak load'
+          correct: 0
+    correct: 0
+    microExplanation: 'N+1 spares survive a single host loss; surviving a whole AZ across 3 zones requires `3/2 × baseline` (5 servers per zone = 15 total so any 2 zones hold 10).'
+    referenceAnchor: common-follow-up-questions
+
+  # --- storage-and-overhead ---
+  - id: sto-1
+    subskill: storage-and-overhead
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '20 million photo uploads/day at 500 KB each equals 10 TB/day raw. Over 1 year (~365 days) with 3x replication, roughly how many PB of storage is needed?'
+    answer: 11
+    unit: 'PB'
+    tolerance: 0.2
+    misconceptions:
+      - min: 2.5
+        max: 4.5
+        tag: forgot-replication-factor
+        followUp:
+          prompt: '~3.6 PB is the RAW 1-year total (10 TB × 365). What happens when you multiply by 3x replication?'
+          options:
+            - '3.6 PB × 3 ≈ 11 PB/year'
+            - 'Still 3.6 PB'
+          correct: 0
+    defaultFollowUp:
+      prompt: '10 TB/day × 365 days ≈ 3.65 PB raw. Multiply by 3 copies for replication.'
+      options:
+        - '~11 PB/year'
+        - '~110 TB/year'
+        - '~1.1 PB/year'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Once you calculate 11 PB/year of photos (vs ~3.6 TB/year of metadata), what architectural decision does that number force?'
+      options:
+        - 'Store the 11 PB of image blobs in object storage (S3) behind a CDN, and keep only the ~3.6 TB of metadata in a database'
+        - 'Put all 11 PB inside a single vertically scaled Postgres server'
+      correct: 0
+      explanation: 'An estimate only earns its keep when it drives a concrete architectural choice — 11 PB rules out relational storage for blobs.'
+    microExplanation: '10 TB/day × 365 × 3 replicas ≈ 11 PB/year — immediately proving photos belong in object storage while metadata (3.6 TB/year) fits a relational DB.'
+    referenceAnchor: worked-example
+
+  - id: sto-2
+    subskill: storage-and-overhead
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A database has 1 TB of total data, of which 20% is hot. You want to size a Redis cache cluster. What should you size RAM against?'
+    options:
+      - text: 'The 20% working set (~200 GB + overhead -> a few 64 GB nodes), not the entire 1 TB dataset'
+      - text: 'Always size Redis RAM for 3x the entire 1 TB database (3 TB RAM)'
+        misconceptionTag: cache-full-db
+        followUp:
+          prompt: 'Does an application cache need to hold the 80% of cold rows nobody reads?'
+          options:
+            - 'No — size cache memory for the hot working set'
+            - 'Yes — every row must be cached'
+          correct: 0
+      - text: 'Size Redis for 1 GB regardless of working set'
+        misconceptionTag: ignore-working-set
+        followUp:
+          prompt: 'If the hot working set is 200 GB and your cache is 1 GB, what happens to hit ratio?'
+          options:
+            - 'Constant thrashing and near-0% hit ratio'
+            - '99% hit ratio'
+          correct: 0
+    correct: 0
+    microExplanation: 'Cache sizing is driven by the hot working set (commonly ~20% of active data), not total cold storage.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- bandwidth-bits-bytes ---
+  - id: bw-1
+    subskill: bandwidth-bits-bytes
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'At 50,000 thumbnail views/s peak and 50 KB per thumbnail, egress is 2.5 GB/s. Converting bytes to bits (×8), how many Gbps of network egress is that?'
+    answer: 20
+    unit: 'Gbps'
+    tolerance: 0.1
+    misconceptions:
+      - min: 2
+        max: 3
+        tag: forgot-bits-x8
+        followUp:
+          prompt: '2.5 is in GigaBYTES per second (GB/s), while network links are rated in GigaBITS per second (Gbps). Multiply 2.5 by 8.'
+          options:
+            - '20 Gbps'
+            - '2.5 Gbps'
+          correct: 0
+    defaultFollowUp:
+      prompt: '1 byte = 8 bits. What is 2.5 GB/s × 8?'
+      options:
+        - '20 Gbps'
+        - '0.31 Gbps'
+        - '200 Gbps'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If egress is 20 Gbps and ingress uploads are 4 Gbps, how do you keep app servers from carrying either stream?'
+      options:
+        - 'Serve thumbnails from a CDN (cutting origin egress to ~1 Gbps at 95% hit ratio) and upload straight from clients to S3 using pre-signed URLs'
+        - 'Compress all photos to 1 byte'
+      correct: 0
+      explanation: 'CDN offloads egress and pre-signed S3 uploads offload ingress, keeping app servers lightweight.'
+    microExplanation: 'Always multiply bytes/s by 8 to compare against Gbps network limits: 2.5 GB/s × 8 = 20 Gbps, which immediately justifies a CDN.'
+    referenceAnchor: worked-example
+
+  - id: bw-2
+    subskill: bandwidth-bits-bytes
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our peak egress is 2.5 GB/s, and one EC2 instance has a 10 Gbps network card, so one server has 4x headroom.'"
+    options:
+      - text: "2.5 GB/s is 20 Gbps (×8), which is DOUBLE a 10 Gbps NIC's ceiling — mixing bytes and bits made egress look 8x smaller than reality"
+      - text: 'EC2 instances cannot serve egress traffic'
+        misconceptionTag: ec2-no-egress
+        followUp:
+          prompt: 'Compare units: 2.5 GB/s is in BYTES, 10 Gbps is in BITS. Convert 2.5 GB/s to Gbps.'
+          options:
+            - '20 Gbps — exceeding the 10 Gbps NIC'
+            - '2.5 Gbps'
+          correct: 0
+      - text: 'You divide by 8 to convert bytes to bits'
+        misconceptionTag: divide-instead-of-multiply
+        followUp:
+          prompt: 'Since 1 byte = 8 bits, is the number of bits LARGER or SMALLER than the number of bytes?'
+          options:
+            - '8x larger (multiply bytes by 8)'
+            - '8x smaller'
+          correct: 0
+    correct: 0
+    microExplanation: 'Mixing GB/s and Gbps is one of the most common interview mistakes — 1 GB/s = 8 Gbps.'
+    referenceAnchor: interview-tips
+
+  # --- latency-and-ratios ---
+  - id: lat-1
+    subskill: latency-and-ratios
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A service in California makes 5 sequential synchronous RPCs to a database in Europe (150 ms RTT each) to render one page. What is the minimum network latency before any server work?'
+    options:
+      - text: 'About 750 ms (5 × 150 ms) — only 6-7 cross-continent round trips fit in a whole second'
+      - text: 'About 2.5 ms (5 × 0.5 ms)'
+        misconceptionTag: dc-vs-wan-rtt
+        followUp:
+          prompt: '0.5 ms is a round trip INSIDE one data centre. How long is a California-to-Europe round trip?'
+          options:
+            - '~150 ms (300x slower than in-DC)'
+            - '~0.5 ms'
+          correct: 0
+      - text: 'About 50 microseconds'
+        misconceptionTag: ram-vs-wan
+        followUp:
+          prompt: 'Can light travel from California to Europe and back in 10 microseconds?'
+          options:
+            - 'No — speed of light + fiber puts CA <-> EU RTT around ~150 ms'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'How long does it take to rebuild a failed 10 TB replica by reading sequentially from a single 1 GB/s SSD?'
+      options:
+        - '10,000 GB / 1 GB/s = 10,000 seconds (~2.8 hours) on one disk — or minutes if parallelized across 50 shards'
+        - 'About 10 seconds'
+      correct: 0
+      explanation: 'Dividing dataset size by sequential throughput tells you replica rebuild time, which directly affects durability and copy count.'
+    microExplanation: 'Intercontinental RTT (~150 ms) is ~300× slower than an in-datacentre round trip (~0.5 ms). Never put sequential cross-ocean RPCs on a low-latency read path.'
+    referenceAnchor: how-it-works
+
+  - id: lat-2
+    subskill: latency-and-ratios
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why do engineers round 2^10 (1,024) to 1,000 and 86,400 seconds/day to 100,000 during system design estimates?'
+    options:
+      - text: 'Fast order-of-magnitude math decides architecture (1 box vs 100 boxes, SQL vs S3) without wasting interview time on 2-15% precision differences'
+      - text: 'Because computers only use powers of 10'
+        misconceptionTag: computers-base10
+        followUp:
+          prompt: 'Does the 2.4% gap between 1,024 and 1,000 ever change whether you need a CDN or sharding?'
+          options:
+            - 'No — order-of-magnitude rounding is fast and architecturally equivalent'
+            - 'Yes'
+          correct: 0
+      - text: 'Because exact multiplication is forbidden in interviews'
+        misconceptionTag: forbidden-math
+        followUp:
+          prompt: 'What is the real cost of doing long division by 86,400 on a whiteboard?'
+          options:
+            - 'Wasted interview minutes and arithmetic mistakes for zero architectural benefit'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    microExplanation: 'Round boldly to powers of 10 and state your assumptions out loud; the right order of magnitude in 2 minutes beats exact arithmetic in 15.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  qps-and-peaks:
+    prompt: 'Explain how to turn daily active users into average QPS, peak QPS, and AZ-resilient server count.'
+    rubric:
+      - 'Divides daily requests by 10^5 s/day to get average QPS'
+      - 'Applies a 2-10x peak multiplier and separates reads from writes'
+      - 'Sizes servers at safe utilisation (50-70%) plus spares (or N-1 AZ headroom)'
+    flawCheck:
+      prompt: 'Which calculation is accurate?'
+      options:
+        - '10M requests/day / 10^5 s ≈ 100 req/s average, ~300-1,000 req/s peak; size servers for peak at ~60% busy plus node/AZ spares.'
+        - '10M requests/day is about 10,000 req/s average.'
+        - 'Always size servers for average QPS at 100% CPU.'
+      correct: 0
+      explanation: 'Divide by 10^5, multiply for peak, and leave utilisation + failure headroom.'
+  storage-and-overhead:
+    prompt: 'Explain how to estimate multi-year storage and explain why replication and working-set size change architecture.'
+    rubric:
+      - 'Multiplies daily items × item size × retention days × replication/index overhead (3-6x)'
+      - 'Uses total size to choose storage class (e.g. TB in SQL vs PB in object storage)'
+      - 'Sizes cache RAM against the hot working set (~20%) rather than total storage'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Multiply raw storage by retention and replication (~3x) to pick DB vs object storage, and size cache RAM from the hot working set.'
+        - 'Raw daily storage equals 1-year replicated storage.'
+        - 'Cache RAM must always equal 100% of disk storage.'
+      correct: 0
+      explanation: 'Retention + 3x replication often turn GB/day into PB/year, while caches only hold the hot working set.'
+  bandwidth-bits-bytes:
+    prompt: 'Explain how to compute network bandwidth from QPS and payload size, and why forgetting ×8 is dangerous.'
+    rubric:
+      - 'Multiplies peak QPS × bytes/response to get bytes/s'
+      - 'Multiplies bytes/s by 8 to convert to bits/s (Mbps/Gbps) matching NIC/link ratings'
+      - 'Uses the result to decide whether a CDN or pre-signed uploads are needed'
+    flawCheck:
+      prompt: 'Which conversion is accurate?'
+      options:
+        - '2.5 GB/s equals 20 Gbps (×8), exceeding a 10 Gbps NIC and justifying a CDN.'
+        - '2.5 GB/s equals 2.5 Gbps, fitting easily on a 10 Gbps NIC.'
+        - '2.5 GB/s equals 0.31 Gbps.'
+      correct: 0
+      explanation: 'Bytes to bits is always ×8.'
+  latency-and-ratios:
+    prompt: 'Summarize the key latency ratios every system designer should know and how they constrain architecture.'
+    rubric:
+      - 'Orders RAM (~100 ns) << SSD (~150 us) << HDD seek (~10 ms) << cross-continent RTT (~150 ms)'
+      - 'Notes cross-continent RTT is ~300x an in-datacentre round trip (~0.5 ms)'
+      - 'Connects sequential throughput (e.g. 1 GB/s SSD) to backup/replica rebuild times'
+    flawCheck:
+      prompt: 'Which ordering from fastest to slowest is accurate?'
+      options:
+        - 'RAM reference -> 1 MB from memory -> DC round trip -> HDD seek -> intercontinental round trip.'
+        - 'Intercontinental round trip -> DC round trip -> RAM reference.'
+        - 'HDD seek -> RAM reference -> 1 MB from memory.'
+      correct: 0
+      explanation: 'RAM (~100 ns) < 1 MB RAM (~250 us) < DC RTT (~500 us) < HDD seek (~10 ms) < WAN RTT (~150 ms).'
+
+capstone:
+  title: 'Sizing a photo-sharing backend in 2 minutes'
+  scenario: '10M DAU upload 2 photos/day (500 KB each) and view 50 thumbnails/day (50 KB each). Peak is 5x average for writes and 10x for reads. Photos are kept forever with 3 copies.'
+  subskills: [qps-and-peaks, storage-and-overhead, bandwidth-bits-bytes]
+  stages:
+    - type: numeric
+      prompt: 'What is the average upload write rate (20M uploads/day ÷ 10^5 s) in uploads/s?'
+      answer: 200
+      unit: 'uploads/s'
+      tolerance: 0.15
+      explanation: '2 × 10^7 / 10^5 = 200 uploads/s average (~1,000/s at 5x peak).'
+    - type: numeric
+      prompt: 'At 50,000 peak thumbnail views/s × 50 KB each (= 2.5 GB/s), how many Gbps of egress is that?'
+      answer: 20
+      unit: 'Gbps'
+      tolerance: 0.1
+      explanation: '2.5 GB/s × 8 bits/byte = 20 Gbps — forcing a CDN for thumbnails.'
+    - type: choice
+      prompt: 'Given ~11 PB/year of replicated photos, 20 Gbps thumbnail egress, and 1,000 uploads/s peak, what architecture do the numbers dictate?'
+      options:
+        - 'Object storage (S3) for photos + pre-signed client uploads + CDN for thumbnails + relational DB for metadata only'
+        - 'Store all 11 PB of photos in a single relational database and proxy all uploads through app servers'
+        - 'Put all 11 PB of photos in Redis RAM'
+      correct: 0
+      explanation: 'Storage (11 PB/yr) and egress (20 Gbps) dominate — object storage + pre-signed uploads + CDN solve both cleanly.'

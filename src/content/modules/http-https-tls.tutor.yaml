@@ -1,0 +1,393 @@
+module: http-https-tls
+
+subskills:
+  - id: http-methods-and-caching
+    title: Methods, idempotency & status codes
+    sectionAnchor: how-it-works
+    intro: 'HTTP verbs encode safety and idempotency: GET is safe and idempotent; PUT and DELETE are idempotent; POST is neither and needs an idempotency key for safe retries. Cache-Control and ETag/304 let clients avoid redundant transfers.'
+  - id: tls-handshake-and-termination
+    title: TLS handshake & termination
+    sectionAnchor: how-it-works
+    intro: 'HTTPS runs HTTP over TLS for encryption, integrity, and CA-verified server identity. Asymmetric crypto runs only during the 1-RTT TLS 1.3 handshake to establish fast symmetric session keys. Production systems terminate TLS at the edge/LB and optionally use mTLS internally.'
+  - id: http-versions
+    title: HTTP/1.1 vs HTTP/2 vs HTTP/3
+    sectionAnchor: how-it-works
+    intro: 'HTTP/1.1 sends 1 request per TCP connection; HTTP/2 multiplexes streams over 1 TCP connection with header compression (but still suffers TCP head-of-line blocking on packet loss); HTTP/3 runs over QUIC/UDP for independent stream recovery and 1-RTT setup.'
+  - id: round-trip-latency
+    title: Counting round trips (RTT)
+    sectionAnchor: worked-example
+    intro: 'A cold HTTPS request pays DNS + 1 RTT TCP + 1 RTT TLS 1.3 + 1 RTT HTTP. Keep-alive/HTTP/2 reuse removes setup RTTs, HTTP/3 merges transport+TLS into 1 RTT, and CDN edge termination shrinks RTT distance dramatically.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [http-methods-and-caching]
+    prompt: 'Which HTTP verb is idempotent (safe to repeat) but NOT safe (it modifies server state)?'
+    options:
+      - 'GET'
+      - 'POST'
+      - 'PUT'
+      - 'OPTIONS'
+    correct: 2
+  - id: diag-2
+    difficulty: standard
+    subskills: [tls-handshake-and-termination]
+    prompt: 'Why does TLS use asymmetric cryptography during the handshake and symmetric cryptography afterward?'
+    options:
+      - 'Symmetric crypto cannot encrypt HTTP headers'
+      - 'Asymmetric crypto verifies identity and exchanges a shared secret safely over an untrusted network, while symmetric crypto is orders of magnitude faster for bulk payload encryption'
+      - 'Asymmetric crypto only works on HTTP/1.1'
+      - 'Symmetric crypto does not require keys'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [http-versions, round-trip-latency]
+    prompt: 'Why can HTTP/2 feel slower than HTTP/1.1 on a mobile connection with 2% packet loss, and how does HTTP/3 fix it?'
+    options:
+      - 'HTTP/2 multiplexes all streams on one ordered TCP connection, so 1 lost packet stalls every stream (TCP head-of-line blocking); HTTP/3 uses QUIC over UDP with independent per-stream recovery'
+      - 'HTTP/2 disables TLS compression'
+      - 'HTTP/3 removes encryption completely'
+      - 'HTTP/2 cannot reuse connections'
+    correct: 0
+
+probes:
+  # --- http-methods-and-caching ---
+  - id: hm-1
+    subskill: http-methods-and-caching
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our API uses `GET /orders/create?item=42` so links are easy to test in a browser.'"
+    options:
+      - text: '`GET` must be safe and read-only — browser prefetches, crawlers, proxies, and retries will freely call `GET` URLs and create unintended duplicate orders'
+      - text: '`GET` requests cannot carry query parameters'
+        misconceptionTag: get-no-query
+        followUp:
+          prompt: '`GET` supports query parameters fine. What happens when a browser prefetcher or search crawler follows a `GET` URL that mutates state?'
+          options:
+            - 'It triggers unintended side effects (creating orders) because `GET` is assumed safe and cacheable'
+            - 'Nothing'
+          correct: 0
+      - text: '`GET` is slower than `POST`'
+        misconceptionTag: get-slower
+        followUp:
+          prompt: "Is the bug speed, or violating HTTP's safety contract for `GET`?"
+          options:
+            - "Violating `GET`'s read-only safety contract"
+            - 'Speed'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "When a cached HTTP response expires, how does the client avoid re-downloading a 2 MB JSON payload that hasn't changed?"
+      options:
+        - 'Send `If-None-Match` with the stored `ETag`; the server replies `304 Not Modified` with an empty body'
+        - 'Switch the request from `GET` to `POST`'
+      correct: 0
+      explanation: 'Conditional GET with `ETag` -> `304 Not Modified` validates freshness without resending the body.'
+    microExplanation: '`GET` must stay safe/read-only because browsers, crawlers, and caches replay it freely. Use `POST` (+ idempotency key) or `PUT`/`DELETE` for mutations, and `Cache-Control` + `ETag`/`304` for caching.'
+    referenceAnchor: how-it-works
+
+  - id: hm-2
+    subskill: http-methods-and-caching
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A client receives `429 Too Many Requests` with `Retry-After: 5`, vs. `400 Bad Request`. How should its HTTP SDK react to each?'
+    options:
+      - text: 'Wait at least 5 seconds (with jitter) and retry the `429`; fail immediately without retrying the `400`'
+      - text: 'Retry both immediately in a tight loop'
+        misconceptionTag: retry-400
+        followUp:
+          prompt: 'Will a malformed `400 Bad Request` ever succeed if you send the exact same broken payload again?'
+          options:
+            - 'No — never retry `400`; only retry transient errors like `429` (respecting `Retry-After`) and `502`/`503`/`504`'
+            - 'Yes'
+          correct: 0
+      - text: 'Never retry `429`'
+        misconceptionTag: never-retry-429
+        followUp:
+          prompt: '`429` means temporary rate limiting and explicitly includes `Retry-After: 5`. Is that transient or permanent?'
+          options:
+            - 'Transient — retry after the requested backoff'
+            - 'Permanent'
+          correct: 0
+    correct: 0
+    microExplanation: 'HTTP status codes guide automated retry logic: `429` and `502`/`503`/`504` are transient; `400`/`401`/`403`/`404` are non-retryable client errors.'
+    referenceAnchor: in-the-real-world
+
+  # --- tls-handshake-and-termination ---
+  - id: tls-1
+    subskill: tls-handshake-and-termination
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'What does terminating TLS at an edge load balancer gain, and what trade-off does it introduce inside your VPC?'
+    options:
+      - text: 'Centralizes X.509 certificate management and offloads crypto from app servers, at the cost of plaintext internal traffic unless you re-encrypt (e.g. mTLS)'
+      - text: 'It removes the need for HTTPS certificates entirely'
+        misconceptionTag: no-certs-at-lb
+        followUp:
+          prompt: 'Where do the HTTPS certificates live when you terminate TLS at the load balancer?'
+          options:
+            - 'On the load balancer itself (centralized in one place instead of every app server)'
+            - 'Nowhere'
+          correct: 0
+      - text: 'It blocks all HTTP/2 traffic'
+        misconceptionTag: lb-blocks-h2
+        followUp:
+          prompt: 'Do modern load balancers (ALB, Nginx, Envoy) terminate TLS and speak HTTP/2?'
+          options:
+            - 'Yes — the real trade-off is plaintext internal hops unless you re-encrypt with mTLS'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'TLS 1.3 offers 0-RTT session resumption so repeat visitors send HTTP data in packet #1. Why is it dangerous to allow `POST /transfer` over 0-RTT?'
+      options:
+        - '0-RTT packets are vulnerable to network replay attacks, so servers must restrict 0-RTT strictly to safe/idempotent requests like `GET`'
+        - '0-RTT sends data in plaintext'
+      correct: 0
+      explanation: '0-RTT data is encrypted, but lacks anti-replay protection — keep it strictly for safe `GET` requests.'
+    microExplanation: 'Edge TLS termination centralizes certs and offloads CPU; pair it with internal mTLS when zero-trust internal encryption is required.'
+    referenceAnchor: trade-offs
+
+  - id: tls-2
+    subskill: tls-handshake-and-termination
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'HTTPS encrypts every HTTP response body using the server's RSA public key.'"
+    options:
+      - text: 'Asymmetric crypto is only used during the TLS handshake to authenticate and agree on session keys; the actual HTTP payloads are encrypted with fast symmetric keys (AES-GCM / ChaCha20)'
+      - text: 'HTTPS does not encrypt response bodies, only headers'
+        misconceptionTag: https-headers-only
+        followUp:
+          prompt: 'HTTPS encrypts both HTTP headers and bodies — which type of cipher does the bulk encryption?'
+          options:
+            - 'Fast symmetric encryption using the session key derived in the handshake'
+            - 'Asymmetric RSA on every byte'
+          correct: 0
+      - text: 'HTTPS only authenticates the server and never encrypts'
+        misconceptionTag: https-no-encrypt
+        followUp:
+          prompt: 'HTTPS provides encryption, integrity, AND authentication. Which cipher encrypts the bulk data?'
+          options:
+            - 'Symmetric session key (AES-GCM / ChaCha20)'
+            - 'None'
+          correct: 0
+    correct: 0
+    microExplanation: 'TLS combines asymmetric crypto (authentication + key exchange during the handshake) with fast symmetric crypto (bulk data encryption).'
+    referenceAnchor: how-it-works
+
+  # --- http-versions ---
+  - id: hv-1
+    subskill: http-versions
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A user on a commuter train switches from Wi-Fi to 5G mid-download. Compare what happens on HTTP/2 (over TCP) vs. HTTP/3 (over QUIC/UDP).'
+    options:
+      - text: "HTTP/2's TCP connection breaks because the client's IP changed (requiring a fresh TCP + TLS handshake), while QUIC identifies connections by a Connection ID and migrates seamlessly"
+      - text: 'HTTP/2 migrates seamlessly while HTTP/3 disconnects'
+        misconceptionTag: tcp-vs-quic-migration
+        followUp:
+          prompt: "A TCP connection is identified by the 4-tuple `(src IP, src port, dst IP, dst port)`. What happens when your phone's IP changes from Wi-Fi to 5G?"
+          options:
+            - 'The TCP connection breaks; QUIC uses a Connection ID independent of IP so HTTP/3 stays alive'
+            - 'TCP keeps the same IP'
+          correct: 0
+      - text: 'Both require a full DNS re-lookup'
+        misconceptionTag: network-switch-dns
+        followUp:
+          prompt: 'Which protocol explicitly supports connection migration across IP changes via a Connection ID?'
+          options:
+            - 'HTTP/3 over QUIC'
+            - 'HTTP/1.1'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If HTTP/3 is faster on cold connections and mobile networks, why do servers still keep HTTP/2 enabled alongside it?'
+      options:
+        - 'Some corporate firewalls block or throttle UDP port 443, so browsers race QUIC and fall back seamlessly to HTTP/2 over TCP'
+        - 'Because HTTP/3 does not support encryption'
+      correct: 0
+      explanation: 'QUIC/HTTP/3 always encrypts via TLS 1.3, and servers advertise it via `Alt-Svc` with clean HTTP/2 fallback.'
+    microExplanation: 'HTTP/3 over QUIC eliminates TCP head-of-line blocking, cuts setup to 1 RTT, and supports seamless Wi-Fi-to-cellular connection migration.'
+    referenceAnchor: how-it-works
+
+  - id: hv-2
+    subskill: http-versions
+    angle: connect
+    difficulty: easy
+    type: choice
+    prompt: "Why did HTTP/1.1 web apps resort to opening 6 parallel TCP connections per domain and 'domain sharding' (`img1.site.com`, `img2.site.com`) — and why is that now an anti-pattern under HTTP/2?"
+    options:
+      - text: 'HTTP/1.1 could only serve 1 request at a time per connection; HTTP/2 multiplexes all streams over 1 connection, so domain sharding wastes extra TCP+TLS handshakes and hurts header compression'
+      - text: 'HTTP/2 only allows 1 domain per browser'
+        misconceptionTag: h2-one-domain
+        followUp:
+          prompt: 'Under HTTP/2, if you split assets across 4 subdomains, how many TCP+TLS handshakes does the browser have to pay instead of 1?'
+          options:
+            - '4 separate handshakes instead of 1 multiplexed connection'
+            - '0 handshakes'
+          correct: 0
+      - text: "HTTP/1.1 didn't support images"
+        misconceptionTag: h1-images
+        followUp:
+          prompt: 'What limitation of HTTP/1.1 forced browsers to open multiple connections?'
+          options:
+            - 'One in-flight request per connection (application head-of-line blocking)'
+            - 'Lack of image support'
+          correct: 0
+    correct: 0
+    microExplanation: 'HTTP/2 multiplexing makes one connection handle dozens of concurrent streams; legacy HTTP/1.1 domain sharding wastes extra handshakes.'
+    referenceAnchor: how-it-works
+
+  # --- round-trip-latency ---
+  - id: rtt-1
+    subskill: round-trip-latency
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'London to New York RTT is 80 ms. On a cold HTTP/2 + TLS 1.3 connection (1 RTT TCP + 1 RTT TLS 1.3 + 1 RTT HTTP GET), how many milliseconds are spent on those 3 network round trips alone (ignoring DNS and server compute)?'
+    answer: 240
+    unit: 'ms'
+    tolerance: 0.05
+    misconceptions:
+      - min: 70
+        max: 90
+        tag: forgot-handshake-rtts
+        followUp:
+          prompt: '80 ms is only 1 RTT (the HTTP GET). You also pay 1 RTT for TCP handshake + 1 RTT for TLS 1.3 handshake. What is 3 × 80 ms?'
+          options:
+            - '240 ms'
+            - '80 ms'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Count the 3 sequential round trips: TCP (1) + TLS 1.3 (1) + HTTP GET (1) = 3 RTTs × 80 ms.'
+      options:
+        - '240 ms'
+        - '160 ms'
+        - '320 ms'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If you terminate TLS at a London CDN edge (10 ms RTT from the user) which maintains warm pooled connections back to New York (80 ms RTT), how much time do TCP + TLS handshakes take for the user?'
+      options:
+        - 'Only 2 × 10 ms = 20 ms at the London edge (instead of 160 ms across the Atlantic), saving 140 ms on every cold visit'
+        - 'Still 160 ms because New York must run the TLS handshake'
+      correct: 0
+      explanation: 'Edge TLS termination moves the 2 handshake RTTs from 80 ms transatlantic hops down to 10 ms local hops.'
+    microExplanation: 'Counting RTTs (TCP + TLS 1.3 + HTTP = 3 RTTs) immediately explains why keep-alive, HTTP/3 (2 RTTs cold), and CDN edge TLS termination produce massive speedups.'
+    referenceAnchor: worked-example
+
+  - id: rtt-2
+    subskill: round-trip-latency
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'On an already-open HTTP/2 keep-alive connection with an 80 ms RTT, how many network round trips does a new `GET /profile` request take?'
+    options:
+      - text: '1 RTT (80 ms) — TCP and TLS are already established'
+      - text: '3 RTTs (240 ms)'
+        misconceptionTag: handshake-every-request
+        followUp:
+          prompt: 'With keep-alive / connection reuse, do you repeat the TCP and TLS handshakes on every request?'
+          options:
+            - 'No — only on a cold connection; warm requests pay just 1 HTTP RTT'
+            - 'Yes'
+          correct: 0
+      - text: '0 RTTs (0 ms)'
+        misconceptionTag: zero-rtt-warm
+        followUp:
+          prompt: 'Unless the response is cached locally in the browser, the request still has to travel to the server and back — how many RTTs is that?'
+          options:
+            - '1 RTT'
+            - '0 RTTs'
+          correct: 0
+    correct: 0
+    microExplanation: 'Connection reuse eliminates TCP and TLS handshakes on subsequent requests, leaving only 1 RTT for the HTTP request/response.'
+    referenceAnchor: worked-example
+
+teachIt:
+  http-methods-and-caching:
+    prompt: 'Explain HTTP method safety vs. idempotency, and how `Cache-Control` and `ETag`/`304` cut network traffic.'
+    rubric:
+      - 'Distinguishes safe (`GET`) from idempotent (`GET`, `PUT`, `DELETE`) vs. non-idempotent (`POST`)'
+      - 'Connects idempotency directly to safe retries on network timeout'
+      - 'Explains `Cache-Control` (zero network call while fresh) and `ETag` -> `304 Not Modified` (revalidation without resending body)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'GET is safe and idempotent, PUT/DELETE are idempotent, POST needs an idempotency key for safe retries; Cache-Control avoids calls while fresh and ETag/304 avoids re-sending unchanged bodies.'
+        - 'POST is safe and idempotent by default.'
+        - '304 Not Modified resends the entire response body.'
+      correct: 0
+      explanation: 'Proper method semantics and conditional caching directly improve reliability and bandwidth.'
+  tls-handshake-and-termination:
+    prompt: 'Explain what TLS guarantees, how asymmetric and symmetric crypto split the work, and the trade-off of terminating TLS at a load balancer.'
+    rubric:
+      - 'Lists encryption, integrity, and CA-based server authentication'
+      - 'Explains asymmetric crypto is for handshake/key exchange and symmetric crypto is for fast bulk data'
+      - 'Explains edge TLS termination centralizes certs/offloads CPU, with optional internal mTLS'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'TLS uses asymmetric crypto in the 1-RTT handshake to verify identity and derive fast symmetric session keys; terminating at the edge centralizes certs, and mTLS encrypts internal hops.'
+        - 'TLS encrypts every HTTP byte with RSA asymmetric keys.'
+        - 'TLS 1.3 0-RTT is safe for mutating POST payments.'
+      correct: 0
+      explanation: 'Symmetric session keys encrypt bulk traffic, and 0-RTT is replayable so it must stay read-only.'
+  http-versions:
+    prompt: 'Compare HTTP/1.1, HTTP/2, and HTTP/3 in terms of multiplexing, head-of-line blocking, and mobile networks.'
+    rubric:
+      - 'Contrasts HTTP/1.1 (1 req/conn) with HTTP/2 (multiplexed streams on 1 TCP conn + header compression)'
+      - 'Identifies TCP head-of-line blocking under packet loss in HTTP/2'
+      - 'Explains HTTP/3 uses QUIC/UDP for independent stream recovery, 1-RTT setup, and IP migration (with HTTP/2 fallback)'
+    flawCheck:
+      prompt: 'Which comparison is accurate?'
+      options:
+        - 'HTTP/2 fixes HTTP-level blocking via multiplexing over 1 TCP connection but still suffers TCP packet-loss blocking; HTTP/3 moves to QUIC over UDP for independent streams and seamless network migration.'
+        - 'HTTP/2 runs over UDP while HTTP/3 runs over TCP.'
+        - 'HTTP/2 completely eliminates TCP head-of-line blocking.'
+      correct: 0
+      explanation: 'QUIC over UDP is what finally removes TCP-level head-of-line blocking.'
+  round-trip-latency:
+    prompt: 'Explain how to count cold-connection HTTPS round trips and name three ways to shrink them.'
+    rubric:
+      - 'Counts TCP (1 RTT) + TLS 1.3 (1 RTT) + HTTP (1 RTT) = 3 RTTs on cold HTTP/2'
+      - 'Names keep-alive / connection reuse to drop setup RTTs on subsequent calls'
+      - 'Names HTTP/3 (1 RTT combined setup) and CDN edge TLS termination (shorter RTT distance)'
+    flawCheck:
+      prompt: 'Which calculation is accurate?'
+      options:
+        - 'At 80 ms RTT, a cold HTTP/2 + TLS 1.3 call spends 3 RTTs (240 ms) on network handshakes and GET; edge TLS termination at 10 ms RTT cuts the 2 handshake RTTs from 160 ms to 20 ms.'
+        - 'A cold HTTPS request takes only 1 RTT total.'
+        - 'Keep-alive repeats the TLS handshake on every request.'
+      correct: 0
+      explanation: 'Edge TLS termination + warm pooled origin connections slash cold-start latency.'
+
+capstone:
+  title: 'Cutting global mobile API latency'
+  scenario: 'Users in Tokyo hit your US-West API (110 ms RTT) over flaky cellular networks using HTTP/1.1 + TLS 1.2 (2-RTT TLS handshake). Cold loads feel sluggish and timeouts on `POST /checkout` have caused duplicate orders.'
+  subskills:
+    [
+      http-methods-and-caching,
+      tls-handshake-and-termination,
+      http-versions,
+      round-trip-latency,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'On HTTP/1.1 + TLS 1.2 (1 RTT TCP + 2 RTT TLS 1.2 + 1 RTT HTTP) at 110 ms RTT, how many milliseconds are spent purely on those 4 round trips?'
+      answer: 440
+      unit: 'ms'
+      tolerance: 0.05
+      explanation: '4 RTTs × 110 ms = 440 ms of pure handshake + request waiting before server compute.'
+    - type: choice
+      prompt: 'Which upgrade set best fixes BOTH the mobile latency and the duplicate-order retries?'
+      options:
+        - 'Terminate TLS 1.3 + HTTP/3 (with HTTP/2 fallback) at a Tokyo CDN edge with warm origin connections, and require a client-generated Idempotency-Key on `POST /checkout` (never allowing 0-RTT on `POST`)'
+        - 'Switch `POST /checkout` to `GET /checkout` over 0-RTT TLS 1.3'
+        - 'Disable HTTPS to save handshake RTTs'
+      correct: 0
+      explanation: 'Edge TLS 1.3 + HTTP/3 slashes cold RTTs and packet-loss stalls, while idempotency keys (and blocking 0-RTT on POST) prevent duplicate orders.'

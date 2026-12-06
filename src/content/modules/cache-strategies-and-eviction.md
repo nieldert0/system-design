@@ -1,6 +1,7 @@
 ---
 slug: cache-strategies-and-eviction
 title: Cache strategies and eviction
+socratic: true
 section: caching
 readFirst:
   - where-to-cache
@@ -92,6 +93,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CacheAsideFlow from '#lib/diagrams/CacheAsideFlow.svelte';
 	import WriteThroughBehindFlow from '#lib/diagrams/WriteThroughBehindFlow.svelte';
 	import LruFlow from '#lib/diagrams/LruFlow.svelte';
@@ -159,6 +162,15 @@ A product page service gets **10,000 reads a second**. The database (one primary
 
 **Step 2, the cache is too small.** Marketing adds 5× more products, the working set no longer fits, and LRU keeps evicting entries before they are read twice. The hit ratio drops to 80%. The database now gets 20% of 10,000 = **2,000 reads/s**, exactly its limit. Notice that the hit ratio fell by 15 points but database load went up four times, because the database sees the *miss* ratio (5% → 20%). This is why small hit-ratio changes matter so much. The fix is more cache memory, or only caching what is hot.
 
+<Checkpoint
+	prompt="A hot key gets 2,000 requests a second. When its TTL expires, the database read to refill it takes 50 ms, and every request in that window also misses. Roughly how many identical queries hit the database?"
+	answer={100}
+	unit="queries"
+	tolerance={0.05}
+	nudge="Requests arriving during the refill: rate times the length of the window, in seconds."
+	explanation="2,000 × 0.05 s = 100 identical queries at once: the thundering herd. Request coalescing turns them into 1."
+/>
+
 **Step 3, a hot key expires.** One product is on the home page and gets **2,000 requests/s**. When its TTL runs out, the first request misses and starts a 50 ms database read. Every request that arrives during those 50 ms also misses, and that is about 2,000 × 0.05 = **100 identical queries** hitting the database at the same moment. This is the <Term id="thundering-herd">thundering herd</Term> (also called a cache stampede). With heavier queries or several hot keys expiring together, it can tip a healthy database over. <Src id="wiki-herd" />
 
 Three fixes, which you can combine:
@@ -206,23 +218,43 @@ Three fixes, which you can combine:
 
 ### How do you keep the cache consistent with the database?
 
+<FollowUpProbe>
+
 You usually do not make it perfectly consistent; you bound the staleness. Write the database first, then delete the cache key, and give every key a TTL as a safety net in case a delete is lost. If you need tighter guarantees, publish database changes (for example with change data capture from the database log) and have a consumer invalidate keys, so invalidation cannot be skipped by a code path that forgot.
+
+</FollowUpProbe>
 
 ### What if the cache goes down completely?
 
+<FollowUpProbe>
+
 The database takes the full read load, which may be several times what it can handle. Protect it with a [circuit breaker](/modules/handling-failure) or a <Term id="rate-limiting">rate limit</Term> in front of the database, serve stale data from a local in-process cache where acceptable, and run the cache as a replicated cluster so one node failure is not a full outage.
+
+</FollowUpProbe>
 
 ### LRU or LFU?
 
+<FollowUpProbe>
+
 LRU when popularity shifts quickly (news, feeds, sessions); LFU when a stable set of items stays popular for a long time (product catalogue, configuration). Modern caches such as Caffeine and Redis's `allkeys-lfu` decay old counts so LFU can still adapt.
+
+</FollowUpProbe>
 
 ### How do you cache a key that is too hot for one cache node?
 
+<FollowUpProbe>
+
 Replicate it: store copies under `product:42#1` to `product:42#8` and have readers pick one at random, or keep a tiny in-process cache on each web server for the top few keys. Both spread load that would otherwise land on a single node.
+
+</FollowUpProbe>
 
 ### Should you cache negative results?
 
+<FollowUpProbe>
+
 Yes, briefly. If a key does not exist in the database, cache a "not found" marker with a short TTL, otherwise every request for that missing key goes to the database. This also blunts attackers who request random keys on purpose.
+
+</FollowUpProbe>
 
 ## Go deeper
 

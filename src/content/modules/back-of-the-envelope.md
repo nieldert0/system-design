@@ -1,6 +1,7 @@
 ---
 slug: back-of-the-envelope
 title: Back-of-the-envelope numbers
+socratic: true
 section: start-here
 readFirst:
   - latency-vs-throughput
@@ -90,6 +91,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 </script>
 
 Rough estimates tell you how big a system must be before you design it. Know a handful of numbers, round hard, and aim for the right <Term id="order-of-magnitude">order of magnitude</Term>.
@@ -179,6 +182,15 @@ A photo app has **10 million daily active users**. Each uploads **2 photos a day
 
 **Step 3, storage.** 2 × 10^7 uploads × 5 × 10^5 bytes = 10^13 bytes, **10 TB a day**. Over a year, 10 TB × 365 ≈ 3.6 PB, and with three copies about **11 PB a year**. Add thumbnails (10% of original size, stored with the same three copies, so roughly another 1 PB) and metadata: 2 × 10^7 rows a day × 500 bytes = 10 GB a day, about **3.6 TB a year** of metadata.
 
+<Checkpoint
+	prompt="At the peak of 50,000 thumbnail views a second, each 50 KB, how many gigabits a second of egress does the origin need without a CDN?"
+	answer={20}
+	unit="Gbps"
+	tolerance={0.1}
+	nudge="Get bytes per second first, then remember links are rated in bits: multiply by 8."
+	explanation="50,000 × 50 KB = 2.5 GB/s, and × 8 ≈ 20 Gbps. That is why thumbnails must come from a CDN."
+/>
+
 **Step 4, bandwidth.** At the 50,000-per-second peak, 5 × 10^4 views × 5 × 10^4 bytes = 2.5 × 10^9 bytes per second, which × 8 is about **20 Gbps** of egress (outbound traffic). Uploads at peak add 1,000 × 500 KB = 500 MB/s, about 4 Gbps of ingress (inbound traffic).
 
 **Step 5, what it means for the design.**
@@ -222,19 +234,35 @@ The conclusion matters more than the digits: storage and egress, not request rat
 
 ### How many servers do you need?
 
+<FollowUpProbe>
+
 Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load, and [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) takes the same reasoning up a level. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
+
+</FollowUpProbe>
 
 ### Will the data fit in memory?
 
+<FollowUpProbe>
+
 Estimate the working set, the part of the data that is read often, not the whole dataset. If 20% of 1 TB is hot, that is 200 GB, which fits in a cache cluster of a few nodes with 64 GB each. If the whole dataset fits in one machine's RAM, a cache may be unnecessary and an in-memory store can be the primary.
+
+</FollowUpProbe>
 
 ### How long would a full scan or backup take?
 
+<FollowUpProbe>
+
 Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep; [replication](/modules/replication) covers how those copies stay in sync.
+
+</FollowUpProbe>
 
 ### How do you estimate how many IDs or codes you need?
 
+<FollowUpProbe>
+
 Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version, and [unique ID generation](/modules/unique-id-generation) for how to mint those keys without collisions.
+
+</FollowUpProbe>
 
 ## Go deeper
 

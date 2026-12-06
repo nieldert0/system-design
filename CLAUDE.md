@@ -1,9 +1,7 @@
-## Agent skills
+Before finishing: `pnpm test && pnpm check && pnpm build`. The checks encode the content and design rules; their errors say how to fix.
 
-### Issue tracker
+Before adding a module or folding a topic in, read `docs/adr/`.
 
-Issues live in GitHub Issues (nieldert0/system-design) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Design judgment the checks can't catch: `docs/design-system.md`.
 
-### Domain docs
-
-Single-context: one root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+Issues: GitHub (nieldert0/system-design) via `gh`; conventions in `docs/agents/issue-tracker.md`.

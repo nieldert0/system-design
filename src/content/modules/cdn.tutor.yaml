@@ -1,0 +1,388 @@
+module: cdn
+
+subskills:
+  - id: push-vs-pull-and-routing
+    title: Push vs pull & edge routing
+    sectionAnchor: how-it-works
+    intro: 'CDNs cache content in global edge PoPs reached via DNS or BGP Anycast, cutting both user latency and origin load. Pull CDNs fetch lazily on first miss (best for large, dynamic traffic); push CDNs pre-upload files ahead of time (best for small static sets or predictable pre-warming).'
+  - id: invalidation-and-headers
+    title: Cache invalidation & Cache-Control
+    sectionAnchor: how-it-works
+    intro: 'Content-hashed filenames (`app.3f9a.js`) with `max-age=1y, immutable` + short-TTL HTML solve static asset updates with zero stale-cache races. Always mark user-specific responses `Cache-Control: private, no-store` so shared edge caches never leak private data.'
+  - id: origin-protection
+    title: Origin Shield, miss ratio & coalescing
+    sectionAnchor: worked-example
+    intro: 'Your origin sees the CDN miss ratio (`1 - hit_ratio`). Origin Shield (tiered caching) and collapsed forwarding prevent 200 global edge PoPs from simultaneously hammering your origin when a viral asset misses.'
+  - id: dynamic-and-private-content
+    title: Signed URLs & dynamic acceleration
+    sectionAnchor: common-follow-up-questions
+    intro: 'CDNs serve private/paid media safely using short-lived signed URLs or signed cookies verified at the edge against a private origin. Even uncacheable APIs get faster via edge TLS termination and warm backbone connections to the origin.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [push-vs-pull-and-routing]
+    prompt: 'In a pull CDN, when is an asset fetched from your origin server?'
+    options:
+      - 'Whenever you commit code to Git'
+      - 'Lazily when the first user in an edge PoP requests it (then cached until TTL expires)'
+      - 'Every 100 milliseconds on a timer'
+      - 'Never — pull CDNs do not talk to origins'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [invalidation-and-headers]
+    prompt: 'What is the cleanest way to cache `app.js` on a CDN for 1 year while ensuring users get bug fixes immediately on deploy?'
+    options:
+      - 'Content-hash the filename (`app.3f9a.js`) with `immutable` 1-year TTL and keep `index.html` on a short/revalidated TTL'
+      - 'Set `max-age=31536000` on both `index.html` and `app.js`'
+      - 'Disable CDN caching for JavaScript'
+      - 'Change the domain name on every deploy'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [origin-protection, dynamic-and-private-content]
+    prompt: 'A viral 2 MB image is requested simultaneously across 150 CDN edge PoPs for the first time. What CDN feature prevents all 150 PoPs from hitting your origin at once?'
+    options:
+      - 'Origin Shield (tiered mid-tier caching) combined with collapsed forwarding'
+      - 'Disabling HTTPS'
+      - 'Adding `?utm_source=viral` to the cache key'
+      - 'Switching from `GET` to `POST`'
+    correct: 0
+
+probes:
+  # --- push-vs-pull-and-routing ---
+  - id: pp-1
+    subskill: push-vs-pull-and-routing
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'You run a user-generated photo site with 500 million uploaded photos, where 90% of older photos are rarely viewed again. Should you use a push CDN or a pull CDN?'
+    options:
+      - text: 'Pull CDN — only actually requested hot photos are pulled into edge PoPs, avoiding paying to push and store 500 million cold images across 200 edge locations'
+      - text: 'Push CDN — proactively replicate all 500 million photos to every edge PoP on upload'
+        misconceptionTag: push-for-large-ugc
+        followUp:
+          prompt: 'If 90% of photos are never viewed again, what does pushing all 500M photos to 200 PoPs waste?'
+          options:
+            - 'Massive edge storage and upload bandwidth — a pull CDN caches only what users actually request'
+            - 'Nothing — edge storage is free'
+          correct: 0
+      - text: 'Neither — CDNs cannot serve photos'
+        misconceptionTag: cdn-no-photos
+        followUp:
+          prompt: 'Images and video are the #1 workload for CDNs. Which model (push vs pull) caches lazily on demand?'
+          options:
+            - 'Pull CDN'
+            - 'Push CDN'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When DOES a push model beat a pull CDN even at massive scale (like Netflix Open Connect)?'
+      options:
+        - 'When you know a huge, predictable spike is coming (e.g. a new hit series premiere) and pre-push files overnight during off-peak hours so launch hour sees 0% cold misses'
+        - 'Whenever content changes every second'
+      correct: 0
+      explanation: 'Pre-populating predictable blockbuster launches eliminates cold-miss storms at peak hour.'
+    microExplanation: 'Pull CDNs are the default for large catalogues because only hot items use edge storage; push fits small static sets or scheduled pre-warming.'
+    referenceAnchor: how-it-works
+
+  - id: pp-2
+    subskill: push-vs-pull-and-routing
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does a user in Tokyo automatically connect to a Tokyo CDN edge server instead of a Virginia origin when visiting `cdn.shop.com`?'
+    options:
+      - text: 'Geo/latency-based DNS resolution (or BGP Anycast routing) directs the client to the topologically closest edge PoP'
+      - text: "The user's browser pings every server on earth before loading the page"
+        misconceptionTag: browser-pings-all
+        followUp:
+          prompt: 'Which layer translates `cdn.shop.com` to a nearby edge IP before TCP connects?'
+          options:
+            - 'DNS (GeoDNS/latency routing) or BGP Anycast'
+            - 'Browser pings'
+          correct: 0
+      - text: 'HTTP 302 redirects from the Virginia origin'
+        misconceptionTag: origin-redirects-to-cdn
+        followUp:
+          prompt: "If the user had to connect to Virginia first just to get redirected, wouldn't they still pay the cross-ocean handshake? What routes them to Tokyo *before* TCP connects?"
+          options:
+            - 'DNS / BGP Anycast'
+            - 'Virginia HTTP 302'
+          correct: 0
+    correct: 0
+    microExplanation: 'Geo/latency DNS or BGP Anycast steers clients straight to the nearest edge PoP before TCP and TLS even begin.'
+    referenceAnchor: what-it-is
+
+  # --- invalidation-and-headers ---
+  - id: ih-1
+    subskill: invalidation-and-headers
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the catastrophic security flaw: 'We put our entire API behind a CDN with a default rule caching all `200 OK` GET responses for 60 seconds, including `GET /api/me`.'"
+    options:
+      - text: "Without `Cache-Control: private, no-store` on `/api/me`, the shared CDN edge caches User A's personal account data and serves it to User B for 60 seconds"
+      - text: '60 seconds is too short for a CDN TTL'
+        misconceptionTag: ttl-too-short
+        followUp:
+          prompt: 'If User A calls `GET /api/me` and the CDN caches the JSON response under the URL `/api/me`, what does User B receive 5 seconds later?'
+          options:
+            - "User A's private account data! Personalized responses must send `Cache-Control: private, no-store`"
+            - "User B's own data"
+          correct: 0
+      - text: 'CDNs cannot cache JSON'
+        misconceptionTag: cdn-no-json
+        followUp:
+          prompt: 'CDNs happily cache JSON if configured to — so what happens when two different users hit the same cached URL `/api/me`?'
+          options:
+            - 'Cross-user data leak unless marked `private, no-store`'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A marketing team adds `?utm_source=instagram&fbclid=99812` to links pointing to your cached product images. Suddenly your CDN hit ratio drops from 96% to 35%. Why?'
+      options:
+        - 'Every unique tracking query string created a distinct cache key (cache key fragmentation) — strip irrelevant marketing query params from the CDN cache key'
+        - 'Instagram blocks HTTPS'
+      correct: 0
+      explanation: 'Normalizing the cache key (ignoring marketing query params) restores hit ratio immediately.'
+    microExplanation: "Always set `Cache-Control: private, no-store` on authenticated/user-specific responses, and normalize CDN cache keys so tracking query params don't fragment hit ratio."
+    referenceAnchor: worked-example
+
+  - id: ih-2
+    subskill: invalidation-and-headers
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'Your team ships content-hashed bundles (`app.v2.js` with `max-age=31536000, immutable`), but accidentally also sets `max-age=31536000` on `index.html`. What happens when you deploy `v2`?'
+    options:
+      - text: 'Returning users keep receiving the cached `index.html` referencing `app.v1.js`, so they never see `v2` until you purge `index.html`'
+      - text: 'Browsers automatically guess the new hash `app.v2.js`'
+        misconceptionTag: browser-guesses-hash
+        followUp:
+          prompt: 'Where does the browser learn the filename `app.v2.js` from?'
+          options:
+            - 'From `index.html` — which is why `index.html` must have a short TTL or `no-cache` revalidation'
+            - 'By guessing'
+          correct: 0
+      - text: 'The CDN automatically rewrites `index.html`'
+        misconceptionTag: cdn-rewrites-html
+        followUp:
+          prompt: 'If the CDN serves a cached copy of `index.html` unchanged, which JS bundle URL is inside that HTML?'
+          options:
+            - 'The old `app.v1.js` — `index.html` must stay short-TTL/revalidated'
+            - 'The new `app.v2.js`'
+          correct: 0
+    correct: 0
+    microExplanation: 'Pair immutable 1-year caching on hashed assets with short-TTL (or `no-cache` + `ETag`) on the HTML entry point.'
+    referenceAnchor: how-it-works
+
+  # --- origin-protection ---
+  - id: op-1
+    subskill: origin-protection
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your global image site serves 20 Gbps of egress through a CDN. If the CDN hit ratio is 95%, how many Gbps of traffic reach your origin?'
+    answer: 1
+    unit: 'Gbps'
+    tolerance: 0.1
+    misconceptions:
+      - min: 18
+        max: 20
+        tag: used-hit-instead-of-miss
+        followUp:
+          prompt: '19 Gbps is what the CDN SERVED (95% hits). What percentage MISSES the CDN and reaches your origin?'
+          options:
+            - '5% of 20 Gbps = 1 Gbps'
+            - '95% of 20 Gbps = 19 Gbps'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The origin sees the miss ratio (`1 - 0.95 = 0.05`). Multiply 20 Gbps by 0.05.'
+      options:
+        - '1 Gbps'
+        - '10 Gbps'
+        - '19 Gbps'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If your CDN hit ratio slips from 98% down to 90%, by what factor does origin load increase?'
+      options:
+        - '5x (miss ratio jumps from 2% to 10%)'
+        - 'Only 8%'
+      correct: 0
+      explanation: 'Just like application caches, origin load tracks the miss ratio (`10% / 2% = 5x`).'
+    microExplanation: 'Origin traffic equals `total_egress × (1 - hit_ratio)`. At 95% hits on 20 Gbps, origin sees just 1 Gbps — and a drop from 98% to 90% hits multiplies origin load 5×.'
+    referenceAnchor: worked-example
+
+  - id: op-2
+    subskill: origin-protection
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How do Origin Shield and collapsed forwarding work together to protect an origin during a viral product launch across 200 global PoPs?'
+    options:
+      - text: "Collapsed forwarding merges concurrent misses inside each PoP into 1 upstream fetch, and Origin Shield merges all 200 PoPs' misses into 1 regional shield fetch to the origin"
+      - text: 'Origin Shield disables caching so every PoP talks directly to the origin'
+        misconceptionTag: shield-disables-cache
+        followUp:
+          prompt: 'Origin Shield adds a mid-tier cache layer between the 200 edge PoPs and your origin. Does that multiply or collapse origin requests?'
+          options:
+            - 'Collapses 200 PoP misses down to ~1 origin fetch'
+            - 'Multiplies them'
+          correct: 0
+      - text: 'Collapsed forwarding compresses images to half their size'
+        misconceptionTag: coalescing-compression
+        followUp:
+          prompt: 'Collapsed forwarding is request coalescing at the CDN edge — what does it collapse?'
+          options:
+            - 'Hundreds of simultaneous cache misses for the same URL into a single upstream request'
+            - 'Image pixels'
+          correct: 0
+    correct: 0
+    microExplanation: 'Collapsed forwarding deduplicates concurrent misses per PoP, and Origin Shield deduplicates misses across all global PoPs into a single mid-tier fetch.'
+    referenceAnchor: how-it-works
+
+  # --- dynamic-and-private-content ---
+  - id: dp-1
+    subskill: dynamic-and-private-content
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You run a paid video course platform with videos in a private S3 bucket. How do you serve videos fast via CloudFront without making the S3 bucket public or proxying video bytes through your API servers?'
+    options:
+      - text: 'Grant CloudFront private Origin Access Control to S3, have your API issue short-lived signed URLs/cookies after auth, and let CloudFront edge PoPs validate signatures locally'
+      - text: 'Make the S3 bucket public and hope nobody guesses the filenames'
+        misconceptionTag: security-by-obscurity
+        followUp:
+          prompt: 'If a paid subscriber shares a public S3 URL on Reddit, can you expire it? How do signed URLs fix that?'
+          options:
+            - 'Signed URLs carry a short expiry + cryptographic signature checked at the CDN edge while S3 stays private'
+            - 'Public URLs expire automatically'
+          correct: 0
+      - text: 'Stream every 4K video byte through your Node.js API servers'
+        misconceptionTag: proxy-video-through-api
+        followUp:
+          prompt: 'Streaming gigabits of video through app servers saturates API bandwidth and loses edge caching. What lets the CDN enforce auth directly?'
+          options:
+            - 'Signed URLs / signed cookies validated at the CDN edge'
+            - 'Proxying through Node.js'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'For HLS/DASH video streaming (where 1 movie is split into 1,000 tiny `.ts`/`.m4s` chunk URLs), why do teams prefer **signed cookies** over **signed URLs**?'
+      options:
+        - 'One signed cookie authorizes access to an entire path prefix (`/courses/42/*`) without rewriting and signing 1,000 individual chunk URLs inside the playlist manifest'
+        - 'Signed URLs cannot expire'
+      correct: 0
+      explanation: 'Signed URLs are great for single files; signed cookies cleanly cover multi-chunk video streams.'
+    microExplanation: 'Private origin (OAC) + edge-validated signed URLs/cookies let CDNs cache and serve paid media globally without exposing S3 or touching app servers.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: dp-2
+    subskill: dynamic-and-private-content
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can placing a CDN in front of a completely uncacheable dynamic API (`Cache-Control: no-store`) still noticeably reduce latency for global users?'
+    options:
+      - text: "Edge PoPs terminate TCP + TLS handshakes 10-20 ms from the user and forward requests over warm, persistent connections across the CDN's private backbone"
+      - text: 'The CDN secretly caches `no-store` responses anyway'
+        misconceptionTag: cdn-ignores-nostore
+        followUp:
+          prompt: 'Compliant CDNs never cache `no-store`. What part of a cold HTTPS request happens BEFORE the HTTP request even reaches the origin?'
+          options:
+            - 'TCP + TLS handshakes — terminating them at a nearby edge PoP saves 2 full cross-ocean RTTs'
+            - 'Database indexing'
+          correct: 0
+      - text: 'It cannot — CDNs only help static files'
+        misconceptionTag: cdn-static-only
+        followUp:
+          prompt: 'If a user in Tokyo hits a US origin (150 ms RTT), how much time does terminating TCP + TLS at a Tokyo PoP (10 ms RTT) save on a cold connection?'
+          options:
+            - '2 × 140 ms = 280 ms saved on handshakes alone, plus warm origin pooling'
+            - '0 ms'
+          correct: 0
+    correct: 0
+    microExplanation: 'Even without caching responses, CDNs speed up dynamic APIs via local edge TLS termination and warm private-backbone connections to the origin.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  push-vs-pull-and-routing:
+    prompt: 'Explain how a CDN routes users to nearby PoPs and when to choose a pull CDN vs. a push CDN.'
+    rubric:
+      - 'Explains Geo/latency DNS or BGP Anycast steering users to the closest PoP'
+      - 'Contrasts pull CDNs (lazy load on first miss, best for large/dynamic catalogues) with push CDNs (pre-upload, best for small static files or predictable pre-warming)'
+      - 'States both core benefits: lower user latency and lower origin load'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'DNS/Anycast routes users to the nearest PoP; pull CDNs lazily cache hot objects on first miss, while push CDNs pre-upload predictable static files.'
+        - 'Push CDNs fetch files lazily when the first user requests them.'
+        - 'Pull CDNs require pushing all 500M files to every edge server on upload.'
+      correct: 0
+      explanation: 'Pull is lazy on-demand caching; push is proactive pre-upload.'
+  invalidation-and-headers:
+    prompt: 'Explain how to avoid stale static assets AND prevent cross-user privacy leaks on a CDN.'
+    rubric:
+      - 'Uses content-hashed filenames with `max-age=1y, immutable` + short-TTL/revalidated HTML'
+      - 'Marks personalized/authenticated responses `Cache-Control: private, no-store`'
+      - 'Normalizes cache keys (stripping marketing query params like `utm_*`) to avoid fragmentation'
+    flawCheck:
+      prompt: 'Which configuration is safe and fast?'
+      options:
+        - 'Content-hashed JS/CSS with `immutable` 1-year TTL, short-TTL HTML, `private, no-store` on user endpoints, and normalized cache keys.'
+        - '1-year TTL on both `index.html` and `/api/me`.'
+        - 'Include every `utm_*` and `fbclid` parameter in the CDN cache key.'
+      correct: 0
+      explanation: 'Immutable hashed assets + `private, no-store` on personal endpoints + clean cache keys keep CDNs fast and safe.'
+  origin-protection:
+    prompt: 'Explain how CDN hit ratio maps to origin load, and how Origin Shield + collapsed forwarding protect the origin during viral spikes.'
+    rubric:
+      - 'Shows origin load scales with miss ratio (`1 - hit_ratio`), e.g. 98% -> 90% is 5x origin load'
+      - 'Explains collapsed forwarding deduplicates concurrent misses inside one PoP'
+      - 'Explains Origin Shield (tiered caching) collapses misses across hundreds of global PoPs into ~1 origin fetch'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Dropping hit ratio from 98% to 90% increases origin load 5x; collapsed forwarding and Origin Shield merge concurrent global misses into a single origin fetch.'
+        - 'Dropping hit ratio from 98% to 90% increases origin load by only 8%.'
+        - 'Origin Shield forces every edge PoP to talk directly to the origin.'
+      correct: 0
+      explanation: 'Origin load tracks the miss ratio, and tiered shielding prevents multi-PoP stampedes.'
+  dynamic-and-private-content:
+    prompt: 'Explain how a CDN safely serves paid/private media and how it still accelerates uncacheable dynamic APIs.'
+    rubric:
+      - 'Uses private origin access (e.g. S3 OAC) + edge-validated signed URLs or signed cookies (for HLS/DASH chunks)'
+      - 'Explains edge TLS termination shrinks cold TCP+TLS handshake RTTs for dynamic APIs'
+      - "Mentions warm persistent connections over the CDN's private backbone to the origin"
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Keep S3 private with CDN Origin Access Control, validate signed URLs/cookies at the edge, and terminate TLS at edge PoPs for dynamic APIs.'
+        - 'Make the S3 bucket public so the CDN can cache paid courses.'
+        - 'CDNs provide zero latency benefit for `no-store` dynamic APIs.'
+      correct: 0
+      explanation: 'Signed URLs/cookies keep private media secure at the edge, and edge TLS termination speeds up dynamic calls.'
+
+capstone:
+  title: 'Scaling a global paid-media platform'
+  scenario: "Your course platform serves 20 Gbps of video/images (paid subscribers only) plus dynamic `/api/me` calls from US-East to users in Europe and Asia. A viral launch caused origin S3 costs to spike 5x and some users saw another subscriber's `/api/me` data."
+  subskills:
+    [invalidation-and-headers, origin-protection, dynamic-and-private-content]
+  stages:
+    - type: numeric
+      prompt: 'Your CDN hit ratio fell from 98% to 90% due to `utm_*` query params fragmenting cache keys. By what factor did origin load jump?'
+      answer: 5
+      unit: 'x'
+      tolerance: 0.05
+      explanation: 'Miss ratio rose from 2% to 10% (`10 / 2 = 5x` more origin traffic).'
+    - type: choice
+      prompt: 'Which combined fix solves the `/api/me` data leak, the 5x origin spike, and paid video security?'
+      options:
+        - 'Set `Cache-Control: private, no-store` on `/api/me`, strip `utm_*` params from cache keys + enable Origin Shield & collapsed forwarding, and keep S3 private behind edge-validated signed cookies'
+        - 'Set `Cache-Control: public, max-age=3600` on `/api/me` and make S3 public'
+        - 'Remove the CDN and stream all 20 Gbps directly from US-East app servers'
+      correct: 0
+      explanation: 'Marks personal endpoints non-cacheable, restores hit ratio + origin shielding, and secures multi-chunk paid video with signed cookies at the edge.'

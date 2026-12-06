@@ -1,6 +1,7 @@
 ---
 slug: performance-vs-scalability
 title: Performance vs scalability
+socratic: true
 section: start-here
 readFirst:
   - approach-a-design-interview
@@ -85,6 +86,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import ScaleUpOutFlow from '#lib/diagrams/ScaleUpOutFlow.svelte';
 </script>
 
@@ -136,6 +139,15 @@ An online shop needs checkout to handle **2,000 requests per second** at peak (a
 
 **Step 3, fix performance first.** Batching the 12 queries into 2 (one join for the cart and items, one for stock) brings checkout to about 2 × 20 + 20 = **60 ms**. Each worker now handles about 16 requests per second, and at 60% utilisation 2,000 / (0.6 × 16 × 50) ≈ **4 servers** are enough. The shop could even shrink the fleet. Fixing one request turned an 18-server problem into a 4-server one.
 
+<Checkpoint
+	prompt="After batching, each checkout makes 2 database queries, and peak is 2,000 checkouts a second. How many queries a second reach the database?"
+	answer={4000}
+	unit="queries/s"
+	tolerance={0.05}
+	nudge="Every checkout sends its queries to the one shared database, however many app servers there are."
+	explanation="2 × 2,000 = 4,000 queries a second, above the roughly 3,000 the database was sized for. The shared tier is now the bottleneck."
+/>
+
 **Step 4, find the shared bottleneck.** The database now receives 2 queries × 2,000 = **4,000 queries per second**. It was sized for about 3,000, and at peak its CPU sits at 95% and query latency rises from 20 ms to 150 ms. Checkout latency rises with it. Adding app servers now would make this worse, since it only sends more concurrent queries to the database. This is the scalability problem: the shared tier is full.
 
 **Step 5, scale the right tier.** The stock and product reads are 80% of queries and tolerate being a second or two stale, so they move to two read replicas and a cache, [where to cache](/modules/where-to-cache) deciding which tier holds what. The primary now takes about 800 writes and fresh reads per second, well inside its capacity, and checkout returns to about 60 ms at peak. If the business grows 10×, the next bottleneck will be writes on the primary, and the answer then is sharding orders by customer or region, which you would mention but not build today.
@@ -175,19 +187,35 @@ The order of work was: measure, fix the single-request cost, then scale the tier
 
 ### When would you choose vertical over horizontal scaling?
 
+<FollowUpProbe>
+
 When the component is hard to split, the load fits on one large machine with room to grow, and a short failover is acceptable: most relational databases early in a product's life, for example. It avoids sharding, which is one of the most expensive changes to undo. Go horizontal when you outgrow the largest sensible machine, or when you need the redundancy of many copies.
+
+</FollowUpProbe>
 
 ### How do you know the bottleneck is the database and not the app?
 
+<FollowUpProbe>
+
 Look at where requests wait. If app servers are at low CPU but request latency is high, and database CPU, I/O wait, connection count or lock waits are high, the database is the constraint. Traces make this explicit: the time is in the query spans. Then check whether the cost is a few slow queries (performance, fix with indexes or rewrites) or many fast queries (scalability, fix with replicas, caching or sharding).
+
+</FollowUpProbe>
 
 ### What does "linear scalability" mean, and is it realistic?
 
+<FollowUpProbe>
+
 Linear means doubling machines doubles throughput. It is realistic only for work that shares nothing: stateless web servers, independent batch tasks, a well-partitioned key-value store. Anything that coordinates (transactions across shards, global locks, keeping replicas consistent) scales sub-linearly, and Amdahl's law sets the ceiling.
+
+</FollowUpProbe>
 
 ### Can a system have both problems at once?
 
+<FollowUpProbe>
+
 Usually it does. A slow query is a performance problem at low load and becomes a scalability problem at high load, because it holds a database connection for longer and the connections run out sooner. Fixing the query helps both, which is another reason to fix performance first.
+
+</FollowUpProbe>
 
 ## Go deeper
 

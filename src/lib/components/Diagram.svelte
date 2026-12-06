@@ -18,8 +18,9 @@
 	<div class="diagram-card overflow-x-auto rounded-lg bg-raised p-4 shadow-card">
 		<!-- Static figures never shrink below 80% of drawn size (labels stay ≥9.6px) and scroll instead;
 		     animated ones `fit`, so moving dots never leave view, and enlarge their labels on phones. -->
-		<svg {viewBox} role="img" aria-labelledby="{uid}-t {uid}-d" class="diagram block h-auto w-full" style:min-width={fit ? undefined : `${Number(viewBox.split(' ')[2]) * 0.8}px`}>
-			<title id="{uid}-t">{title}</title>
+		<!-- The name lives in aria-label, not <title>: a <title> pops a native hover tooltip that repeats
+		     the visible heading and gets clipped at the viewport edge. -->
+		<svg {viewBox} role="img" aria-label={title} aria-describedby="{uid}-d" class="diagram block h-auto w-full" style:min-width={fit ? undefined : `${Number(viewBox.split(' ')[2]) * 0.8}px`}>
 			<desc id="{uid}-d">{desc}</desc>
 			{@render children()}
 		</svg>

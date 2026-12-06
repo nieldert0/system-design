@@ -29,7 +29,7 @@
 	viewBox="0 0 530 160"
 	{steps}
 >
-	{#snippet children(step: number)}
+	{#snippet children(step: number, started: boolean)}
 		<text class="d-meta" x="160" y="30" text-anchor="middle">Queue</text>
 		<line class="d-line" x1="40" y1="105" x2="290" y2="105" />
 		<rect class="d-box" x="320" y="25" width="120" height="50" rx="6" />
@@ -39,8 +39,8 @@
 			<text class="d-meta" x="452" y="124">Server B</text>
 		</g>
 		{#each at[step] as p, i (i)}
-			{@const [x, y] = place(p, i, step)}
-			<g style="transform: translate({x}px, {y}px); opacity: {p ? 1 : 0}">
+			{@const [x, y] = started ? place(p, i, step) : [20, 85]}
+			<g style="transform: translate({x}px, {y}px); opacity: {started && p ? 1 : 0}">
 				<circle r="10" class={queued(p) ? 'd-wait' : 'd-token'} />
 			</g>
 		{/each}

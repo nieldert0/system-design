@@ -1,6 +1,7 @@
 ---
 slug: unique-id-generation
 title: Unique ID generation
+socratic: true
 section: availability
 readFirst:
   - federation-sharding-denormalization
@@ -93,6 +94,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import SnowflakeIdFlow from '#lib/diagrams/SnowflakeIdFlow.svelte';
 </script>
 
@@ -127,6 +131,31 @@ The cost is that UUIDv4s are random. Inserting them into a B-tree index puts eac
 UUIDv7, standardised in RFC 9562 in 2024, keeps the 128-bit UUID format but puts a **48-bit Unix timestamp in milliseconds** first, followed by version bits and **74 random bits**. IDs made later sort later, so inserts go to the end of the index, while two machines making IDs in the same millisecond still almost never collide, because of the random part. <Src id="rfc9562" />
 
 ULID is an older community format with the same layout idea: 48 bits of milliseconds and 80 random bits, written as 26 characters in Crockford base32, a 32-symbol alphabet that drops the letters I, L, O and U so nobody confuses a digit with a letter, such as `01HQ3ZK8Y2N4V6...`. Both are drop-in improvements over UUIDv4 for database keys. Their downside is that the creation time is readable from the ID, which may leak information.
+
+<SocraticStep
+label="Spot the hidden B-tree cost"
+prompt="A team moves a 500-million-row MySQL `orders` table from a 64-bit auto-increment key to random UUIDv4, so app servers need no coordination. Write throughput drops about 3× and buffer-pool misses soar. Why?"
+options={[
+'Random keys insert at random leaf pages across the B-tree, causing page splits and random disk reads, and the keys are twice as big',
+'MySQL stores UUIDs as 36-character strings, and comparing strings on every insert costs far more CPU than comparing integers',
+'Each insert must check the whole table for a duplicate UUID, since UUIDv4 values can collide and the engine cannot rule it out'
+]}
+correct={0}
+nudge="InnoDB stores rows in primary-key order. Where does a time-ordered key land on insert, and where does a random one?"
+devilsAdvocate={{
+		prompt: 'How does UUIDv7 keep UUIDv4’s zero coordination while fixing the insert problem?',
+		options: [
+			'It puts a 48-bit millisecond timestamp in the high bits and randomness below, so new keys append at the right edge of the index',
+			'It derives each value from a hash of the machine and process ID, so each server writes into its own region of the index'
+		],
+		correct: 0,
+		note: 'UUIDv7 and ULID give index locality with no machine IDs to manage; the remaining cost against Snowflake is 128 bits versus 64.'
+	}}
+>
+
+UUIDv4 needs no coordination, but random inserts scatter writes across the index and push hot pages out of memory, and the key is twice the size of a 64-bit integer. UUIDv7 puts the timestamp first, so inserts append like a counter while still needing no coordination. <Src id="rfc9562" />
+
+</SocraticStep>
 
 ### Snowflake: 64 bits, made locally
 
@@ -168,6 +197,15 @@ A social app stores **10 billion posts** across **16 shards** and takes **50,000
 **Step 2, one central counter.** One database issuing 50,000 IDs/s is possible, but every post now needs a round trip to it (about 0.5 ms in one data centre) and fails when it is down. Using blocks of 1,000 cuts the load to 50 requests/s, which is fine, but it is still one more system that must be highly available. Keep it as a fallback idea.
 
 **Step 3, UUIDv4.** No coordination, so it works. Size: 16 bytes against 8 for a 64-bit ID, so 8 extra bytes × 10 billion rows × 3 copies (the primary key plus 2 secondary indexes) = **240 GB** of extra index. Inserts land at random places in indexes much bigger than memory; each insert is likely to read a random page from disk. On a shard handling 50,000 / 16 ≈ 3,100 inserts/s, that is thousands of random reads per second on indexes alone.
+
+<Checkpoint
+	prompt="Under Snowflake, 50,000 posts a second are spread over 20 app servers. How many IDs per millisecond does each server generate?"
+	answer={2.5}
+	unit="IDs/ms"
+	tolerance={0.05}
+	nudge="Per-server rate first, then convert seconds to milliseconds."
+	explanation="50,000 ÷ 20 = 2,500 a second, or 2.5 per millisecond, far below the 4,096 a 12-bit sequence allows."
+/>
 
 **Step 4, Snowflake.** Give each of the 20 app servers a machine ID from 0 to 19 at start-up. Each server makes 50,000 / 20 = **2,500 IDs/s**, which is **2.5 per millisecond**, far below the 4,096 limit. No network call per ID. The keys are 8 bytes and time ordered, so each shard's inserts go to the right-hand edge of its indexes, which stays in memory. There is room for 1,024 machine IDs, so the app can grow 50 times before running out. Pick the epoch as the launch date, say 1 January 2026, and the IDs last until about 2095.
 
@@ -215,19 +253,35 @@ A social app stores **10 billion posts** across **16 shards** and takes **50,000
 
 ### How would you assign machine IDs in an autoscaling fleet?
 
+<FollowUpProbe>
+
 Use a coordination service: each instance takes a lease on the lowest free number in etcd or ZooKeeper and renews it while running; if it dies, the number frees up after the lease expires. Alternatively, a StatefulSet gives stable ordinals, or a central database hands out numbers at start-up. Always make sure a number cannot be reused while the old holder might still be running.
+
+</FollowUpProbe>
 
 ### What happens after the 69 years run out?
 
+<FollowUpProbe>
+
 The 41-bit timestamp overflows into the sign bit and IDs become negative or wrap around. Choosing a recent custom epoch, rather than 1970, gives the full 69 years from launch. Systems that expect to outlive that can borrow bits from the sequence or machine fields, or move to 128-bit IDs.
+
+</FollowUpProbe>
 
 ### Can you get strictly increasing IDs across all machines?
 
+<FollowUpProbe>
+
 Only through a single point of order: one counter, or a consensus-backed sequence, which costs a round trip and caps throughput. Most systems do not need it; "roughly in time order" is enough for sorting feeds and for B-tree locality. Where strict order matters, such as a bank ledger, it is usually per account, which one shard can provide.
+
+</FollowUpProbe>
 
 ### UUIDv7 or Snowflake?
 
+<FollowUpProbe>
+
 UUIDv7 if you want zero coordination and can afford 16 bytes, or if IDs come from many independent places such as mobile clients. Snowflake if you want 8-byte keys and control the servers that make IDs. Both keep inserts at the end of the index.
+
+</FollowUpProbe>
 
 ## Go deeper
 

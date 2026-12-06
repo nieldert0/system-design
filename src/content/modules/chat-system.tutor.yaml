@@ -1,0 +1,499 @@
+module: chat-system
+
+subskills:
+  - id: capacity-and-connections
+    title: Capacity & connection sizing
+    sectionAnchor: capacity-estimates
+    intro: 'Chat is write-heavy and connection-heavy. Estimating daily message volume (~400 GB/day, ~146 TB/year), peak write QPS (~100k/s), and concurrent WebSockets (~10M across ~200 stateful gateways) drives your choice of LSM-tree storage and gateway fleet architecture.'
+  - id: stateful-gateways
+    title: Stateful gateways & connection draining
+    sectionAnchor: deep-dives
+    intro: 'Separate stateful WebSocket Gateways (holding TCP sockets) from stateless Chat Services (business logic and persistence). Use a Redis Session Registry to route messages to the right gateway, and drain gateways with jittered reconnect hints during deploys to avoid thundering herds.'
+  - id: message-ordering-and-storage
+    title: Message ordering & time-bucketed storage
+    sectionAnchor: deep-dives
+    intro: 'Never trust client clocks for ordering. Assign server-side Snowflake IDs (or per-channel monotonic sequences for strict gap detection) and persist messages in an LSM-tree wide-column store partitioned by (channel_id, bucket) and clustered by message_id DESC.'
+  - id: group-fanout
+    title: Small-group vs large-channel fan-out
+    sectionAnchor: deep-dives
+    intro: 'Always store one copy of each message per channel rather than copying into per-user inboxes. For small groups, batch-deliver via Session Registry lookups; for large channels (10k+ members), publish once to a channel pub/sub topic so gateways fan out in memory to active viewers.'
+  - id: presence-and-sync
+    title: Presence heartbeats, offline sync & multi-device
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Use lease-based heartbeats with a TTL, debounce brief disconnects, and scope presence queries to visible contacts. Persist messages before pushing, wake offline users via APNs/FCM, and sync missed messages per device using cursor-based pagination (after=last_seen_id).'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [capacity-and-connections]
+    prompt: 'Why is WebSocket preferred over HTTP short polling for interactive real-time chat?'
+    options:
+      - 'WebSockets keep a persistent, full-duplex TCP connection open so servers push messages immediately without repeated HTTP polling overhead'
+      - 'HTTP requests cannot carry UTF-8 text payloads'
+      - 'WebSockets eliminate the need to store messages in a database'
+      - 'Short polling cannot traverse HTTPS load balancers'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [stateful-gateways]
+    prompt: 'Why does a chat architecture separate stateful WebSocket Gateways from stateless Chat Services?'
+    options:
+      - 'So business logic can be deployed and scaled freely while connection state stays isolated in a thin gateway tier that routes via a Session Registry'
+      - 'Because stateless services cannot open database connections'
+      - 'Because WebSocket gateways cannot validate JWTs'
+      - 'To remove the need for a load balancer'
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [message-ordering-and-storage]
+    prompt: 'Why do wide-column LSM-tree stores (Cassandra/ScyllaDB) partitioned by `(channel_id, bucket)` fit chat history well?'
+    options:
+      - 'Chat is write-heavy and append-only; time-bucketed channel partitions bound partition size while keeping recent history reads a single sequential scan'
+      - 'LSM-trees support multi-table SQL joins across billions of rows'
+      - 'Partitioning by bucket eliminates the need for replication'
+      - 'Wide-column stores automatically sort messages using the sender phone clock'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [group-fanout, presence-and-sync]
+    prompt: 'What happens if you design a 50,000-member channel using fan-out-on-write into per-user inbox tables and broadcast every presence disconnect globally?'
+    options:
+      - 'One message triggers 50,000 database writes and every mobile tunnel flap triggers a massive presence broadcast storm'
+      - 'Database writes drop to 1 per message because inboxes deduplicate automatically'
+      - 'Latency drops below 5 ms because every user has a private table'
+      - 'Presence heartbeats no longer need a TTL'
+    correct: 0
+
+probes:
+  # --- capacity-and-connections ---
+  - id: cap-1
+    subskill: capacity-and-connections
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your chat platform has 50M DAU, each sending 40 messages/day (2 billion messages/day) at an average of 200 bytes/message. Roughly how many GB of raw message data arrive each day?'
+    answer: 400
+    unit: 'GB'
+    tolerance: 0.2
+    misconceptions:
+      - min: 3000
+        max: 50000
+        tag: unit-magnitude-error
+        followUp:
+          prompt: 'Check the unit conversion: 2 × 10^9 messages × 200 bytes = 400 × 10^9 bytes. How many GB is 400 billion bytes?'
+          options:
+            - '400 GB (1 GB ≈ 10^9 bytes)'
+            - '4,000 GB (4 TB)'
+            - '40 GB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply 2 billion messages by 200 bytes: 2 × 200 = 400 billion bytes. Convert 400 billion bytes to gigabytes.'
+      options:
+        - '400 GB/day'
+        - '40 GB/day'
+        - '4,000 GB/day'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If text bandwidth at 100k peak messages/s is only ~20 MB/s, why do you still need ~200 WebSocket Gateway servers for 10 million concurrent users?'
+      options:
+        - 'Because each server is constrained by concurrent socket state (file descriptors, kernel TCP buffers, and RAM at ~50k connections/box), not raw text bandwidth'
+        - 'Because a single Linux server can only send 100 KB/s over TCP'
+        - 'Because each WebSocket requires its own dedicated CPU core'
+      correct: 0
+      explanation: 'At 10M concurrent sockets, per-connection memory (~15–30 KB), file descriptor limits, and safe rolling-drain headroom determine gateway count, not text throughput.'
+    microExplanation: '2B messages/day × 200 B = 400 GB/day (~146 TB/year raw, ~450 TB replicated). That immediately pushes you toward horizontally sharded LSM-tree storage rather than a single relational database.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-connections
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'How should a chat system handle 5 MB photo and video attachments without overwhelming the WebSocket Gateways and Message Store?'
+    options:
+      - text: 'Upload media directly from the client to object storage via pre-signed URLs, serve downloads through a CDN, and send only the lightweight attachment ID over WebSocket'
+      - text: 'Base64-encode the 5 MB file and send it inside the WebSocket JSON frame and Cassandra row'
+        misconceptionTag: inline-media-ws
+        followUp:
+          prompt: 'What happens to WebSocket head-of-line latency and Cassandra compaction if you stuff 5 MB base64 blobs into message rows?'
+          options:
+            - 'Text messages stall behind huge frames and storage bloat wrecks compaction latency'
+            - 'It makes text delivery faster'
+          correct: 0
+      - text: 'Stream binary chunks through Redis Pub/Sub to every recipient'
+        misconceptionTag: redis-binary-stream
+        followUp:
+          prompt: 'Is Redis designed for storing and streaming multi-megabyte media files?'
+          options:
+            - 'No — object storage + CDN is built for large immutable blobs'
+            - 'Yes — Redis replaces S3 and CDNs'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keep the chat control plane lightweight: pre-signed uploads to object storage + CDN downloads keep WebSocket frames tiny and message partitions lean.'
+    referenceAnchor: api
+
+  # --- stateful-gateways ---
+  - id: gw-1
+    subskill: stateful-gateways
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'You roll out a new build to all 200 WebSocket Gateways simultaneously, dropping 10 million open connections in one second. What is the immediate failure mode?'
+    options:
+      - text: 'A reconnect thundering herd hits your load balancers, auth layer, Redis Session Registry, and history sync endpoints all at once'
+      - text: 'Live TCP sockets seamlessly migrate to the new gateway processes without clients noticing'
+        misconceptionTag: tcp-auto-migration
+        followUp:
+          prompt: 'Can a kernel TCP socket automatically jump from a terminated process to a different server?'
+          options:
+            - 'No — clients lose the TCP connection and must reconnect and re-authenticate'
+            - 'Yes — TCP migrates sockets automatically'
+          correct: 0
+      - text: 'Only the 1% of users actively typing notice any disruption'
+        misconceptionTag: idle-sockets-unaffected
+        followUp:
+          prompt: 'Does an idle mobile chat app still hold an open WebSocket that triggers auto-reconnect when the server closes it?'
+          options:
+            - 'Yes — all 10 million connected clients attempt to reconnect immediately'
+            - 'No — idle clients stay connected'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'How do you safely deploy a gateway upgrade without causing a reconnect storm?'
+      options:
+        - 'Remove one batch of gateways from the load balancer, send staggered reconnect frames with randomized jitter (e.g. 500–1,000 sockets/s), and terminate only after draining'
+        - 'Send SIGKILL to one gateway every 100 ms'
+        - 'Disable TLS during deployments so handshakes are faster'
+      correct: 0
+      explanation: 'Controlled, jittered draining spreads the reconnect and sync load evenly across minutes.'
+    microExplanation: 'Stateful gateways require graceful connection draining: stop new handshakes, send jittered reconnect hints at a bounded rate, and verify JWTs locally with cached public keys.'
+    referenceAnchor: deep-dives
+
+  - id: gw-2
+    subskill: stateful-gateways
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'To minimize latency, Chat Service pushes a new message straight to Bob's WebSocket Gateway first, and writes it to the Message Store asynchronously afterwards.'"
+    options:
+      - text: "If Chat Service crashes or Bob's phone drops signal after the push but before persistence, the message is permanently lost and missing from history on reconnect"
+      - text: 'WebSocket Gateways cannot receive RPCs from Chat Service'
+        misconceptionTag: gw-no-rpc
+        followUp:
+          prompt: 'Can Chat Service call a WebSocket Gateway over gRPC? What is the actual durability bug in pushing before persisting?'
+          options:
+            - 'Pushing before persisting creates a window where an acknowledged or delivered message disappears on crash or reconnect'
+            - 'gRPC cannot talk to WebSocket gateways'
+          correct: 0
+      - text: 'Writing to the Message Store first takes several seconds'
+        misconceptionTag: write-too-slow
+        followUp:
+          prompt: 'How long does a LOCAL_QUORUM write to an LSM-tree store like ScyllaDB or Cassandra typically take?'
+          options:
+            - 'Single-digit milliseconds — well within a 200 ms delivery budget'
+            - '5 to 10 seconds'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always persist durably to the Message Store before acknowledging the sender or pushing to recipients, so crashes and flaky mobile networks can always recover via cursor sync.'
+    referenceAnchor: how-it-works
+
+  # --- message-ordering-and-storage ---
+  - id: ord-1
+    subskill: message-ordering-and-storage
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Each client stamps its outgoing message with `Date.now()` so the server does not need an ID generator and every device sorts messages by client timestamp.'"
+    options:
+      - text: 'Client clocks drift, can be skewed by minutes or hours, or can be manually changed — causing messages to appear out of order or jump backwards in history'
+      - text: 'JavaScript timestamps do not include milliseconds'
+        misconceptionTag: js-ms
+        followUp:
+          prompt: '`Date.now()` has millisecond precision, but does every user phone agree on the exact wall-clock time?'
+          options:
+            - 'No — client clocks are untrusted and skewed across devices'
+            - 'Yes — every phone clock is perfectly synchronized'
+          correct: 0
+      - text: 'Cassandra cannot cluster rows by a numeric timestamp'
+        misconceptionTag: cassandra-cluster
+        followUp:
+          prompt: 'Is the problem Cassandra clustering, or relying on untrusted, drifting client clocks for ordering?'
+          options:
+            - 'Untrusted, drifting client clocks break ordering and allow duplicate timestamps'
+            - 'Cassandra cannot sort integers'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Snowflake IDs eliminate the single-counter bottleneck, so why do some chat systems still maintain a per-channel monotonic sequence number (1, 2, 3...)?'
+      options:
+        - 'Contiguous per-channel sequences let clients immediately detect dropped frames via gap detection (seeing 41 then 43 proves 42 is missing)'
+        - 'Because Snowflake IDs are not unique across servers'
+        - 'Because Snowflake IDs cannot fit in a 64-bit integer'
+      correct: 0
+      explanation: 'Snowflake IDs are non-contiguous and k-sorted; per-channel sequences trade extra write-routing complexity for exact gap detection and strict causal order.'
+    microExplanation: 'Ordering must be server-assigned. Snowflake IDs give lock-free, globally unique 64-bit time-sortable IDs; per-channel sequences add contiguous gap detection when needed.'
+    referenceAnchor: deep-dives
+
+  - id: ord-2
+    subskill: message-ordering-and-storage
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'In `PRIMARY KEY ((channel_id, bucket), message_id)` for a wide-column message table, what specific scaling problem does adding `bucket` (e.g., 10-day or monthly time bucket) solve?'
+    options:
+      - text: 'It bounds maximum partition size on disk so long-lived, high-traffic channels do not grow into multi-gigabyte hot partitions that stall compaction and reads'
+      - text: 'It encrypts message bodies automatically'
+        misconceptionTag: bucket-encryption
+        followUp:
+          prompt: 'Does a partition key column encrypt data, or control how rows are split across storage partitions?'
+          options:
+            - 'It splits a channel history into bounded time chunks so no single partition grows forever'
+            - 'It encrypts rows'
+          correct: 0
+      - text: 'It removes the need for `message_id` as a clustering key'
+        misconceptionTag: bucket-replaces-clustering
+        followUp:
+          prompt: 'Within a single 10-day bucket, how are messages kept sorted newest-first?'
+          options:
+            - 'By the clustering key `message_id DESC` — `bucket` only bounds partition size'
+            - 'By random hash order'
+          correct: 0
+    correct: 0
+    microExplanation: 'Partitioning by `(channel_id, bucket)` keeps recent channel history on one node for fast sequential scans while capping partition size for multi-year or ultra-active channels.'
+    referenceAnchor: data-model
+
+  # --- group-fanout ---
+  - id: fan-1
+    subskill: group-fanout
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You support both 50-person team groups and 50,000-member community channels. What is the right storage and live-delivery combination?'
+    options:
+      - text: 'Store every message once per channel; for small groups batch-deliver via Session Registry lookups, and for large channels publish once to a channel pub/sub topic for active gateways'
+      - text: 'Copy every message into each member personal inbox table in Cassandra for both small and large groups'
+        misconceptionTag: fanout-write-all
+        followUp:
+          prompt: 'What happens to write throughput when one message in a 50,000-member channel writes 50,000 database rows?'
+          options:
+            - '50,000× write amplification saturates the database immediately'
+            - 'It cuts storage usage in half'
+          correct: 0
+      - text: 'Send 50,000 individual gRPC calls from Chat Service to gateways on every message'
+        misconceptionTag: individual-rpc-fanout
+        followUp:
+          prompt: 'If 50,000 members are spread across 200 gateways, why look up 50,000 Redis keys and make 50,000 calls when each gateway can subscribe to `channel:{id}`?'
+          options:
+            - 'Channel pub/sub sends 1 event per subscribed gateway and lets gateways fan out in memory'
+            - '50,000 individual RPCs are faster than pub/sub'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even in a 200-person small group, if 40 members are connected to the same `WS Gateway B`, how should Chat Service avoid unnecessary network chatter?'
+      options:
+        - 'Group recipient user IDs by destination gateway and send one batched delivery RPC containing the message once plus the list of 40 target user IDs'
+        - 'Open 40 separate TCP connections to WS Gateway B'
+        - 'Force all 40 users onto 40 different gateways'
+      correct: 0
+      explanation: 'Coalescing deliveries per gateway turns 40 RPCs into 1 RPC with a single copy of the message payload.'
+    microExplanation: 'Channel-centric storage avoids write amplification at any group size. Batch per-gateway RPCs handle small groups cleanly, while channel-scoped pub/sub + lazy pull scales large rooms.'
+    referenceAnchor: deep-dives
+
+  - id: fan-2
+    subskill: group-fanout
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A 100,000-member announcement channel sends a message when 95,000 members are offline. If you blindly enqueue 95,000 APNs/FCM push notifications on every message in an active chat, what breaks?'
+    options:
+      - text: 'Push queues back up, APNs/FCM rate-limits throttle your app, and users disable notifications from alert fatigue — large channels should only push on @mentions or opt-in alerts'
+      - text: 'The Message Store deletes the message after 1,000 pushes'
+        misconceptionTag: push-deletes-msg
+        followUp:
+          prompt: 'Does push notification delivery affect the durability of the Message Store, or does it overwhelm the push pipeline and users?'
+          options:
+            - 'It overwhelms the push queue/providers and spams users; offline members should pull history lazily unless @mentioned'
+            - 'It deletes messages from Cassandra'
+          correct: 0
+      - text: 'Nothing breaks because APNs and FCM have infinite per-app burst limits'
+        misconceptionTag: infinite-push
+        followUp:
+          prompt: 'If 10 messages/second fire in a 100k-member room, that is 1 million pushes/second. Can external push pipelines sustain that without back-pressure?'
+          options:
+            - 'No — external push providers throttle heavily and queues will saturate'
+            - 'Yes — 1 million pushes/s is negligible'
+          correct: 0
+    correct: 0
+    microExplanation: 'Large channels decouple offline notification from message persistence: only push for direct @mentions or explicit alerts, and let offline members catch up via cursor sync when they open the channel.'
+    referenceAnchor: deep-dives
+
+  # --- presence-and-sync ---
+  - id: pres-1
+    subskill: presence-and-sync
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does a presence service combine periodic client heartbeats (every 20–30 s) with a Redis key TTL (e.g. 60 s) instead of relying solely on TCP disconnect callbacks?'
+    options:
+      - text: 'Mobile connections often vanish silently (tunnels, dead batteries, airplane mode) without sending a TCP FIN, so TTL expiry guarantees stale online states clear automatically'
+      - text: 'TCP does not support closing a connection'
+        misconceptionTag: tcp-no-close
+        followUp:
+          prompt: 'TCP has a FIN handshake for clean closes, but what happens when a phone battery dies mid-connection?'
+          options:
+            - 'No FIN packet is ever sent, leaving the server unaware until a heartbeat lease/TTL expires'
+            - 'The dead battery sends a FIN packet'
+          correct: 0
+      - text: 'Heartbeats are required to keep Cassandra partitions sorted'
+        misconceptionTag: heartbeat-cassandra
+        followUp:
+          prompt: 'Are presence heartbeats written to Cassandra, or to an in-memory store like Redis?'
+          options:
+            - 'Redis with a short TTL — presence is ephemeral and never needs durable message storage'
+            - 'Cassandra'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even with a 30-second heartbeat, if a user with 500 friends rides a subway through patchy signal, how do you stop their status from spamming 500 friends every minute?'
+      options:
+        - 'Debounce offline transitions by 5–10 seconds and only query or subscribe to presence for contacts currently visible in the user viewport'
+        - 'Broadcast every heartbeat to all 500 friends via push notification'
+        - 'Increase the heartbeat frequency to once per second'
+      correct: 0
+      explanation: 'Debouncing absorbs brief mobile handoffs, and viewport-scoped presence eliminates unnecessary global fan-out.'
+    microExplanation: 'Lease-based TTLs handle silent mobile drops, debouncing suppresses brief Wi-Fi/5G flaps, and viewport-scoped subscriptions avoid O(friends) broadcast storms.'
+    referenceAnchor: deep-dives
+
+  - id: pres-2
+    subskill: presence-and-sync
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Alice sends a message on flaky mobile data. Her client times out waiting for `message.ack` and retries the send twice. How do you ensure Bob only sees the message once?'
+    options:
+      - text: 'Attach a client-generated `client_msg_id` (UUID) as an idempotency key; Chat Service deduplicates retries in Redis before inserting and returns the original `message_id`'
+      - text: 'Disable client retries completely so messages are only ever sent once'
+        misconceptionTag: disable-retries
+        followUp:
+          prompt: 'If you disable retries on a flaky mobile network, what happens when a packet actually drops before reaching the server?'
+          options:
+            - 'The message is silently lost — you need retries plus server-side idempotency'
+            - 'TCP guarantees the app never drops a message across reconnects'
+          correct: 0
+      - text: 'Deduplicate solely by comparing the message text body'
+        misconceptionTag: dedupe-by-body
+        followUp:
+          prompt: 'What if Alice intentionally sends "ok" twice in a row?'
+          options:
+            - 'Deduplicating by body text would wrongly drop her second "ok" — you need a unique `client_msg_id` per send attempt'
+            - 'Users never send the same word twice'
+          correct: 0
+    correct: 0
+    microExplanation: 'At-least-once delivery + `client_msg_id` idempotency keys on send + `message_id` deduplication on receive give users clean, duplicate-free messaging over unreliable mobile links.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  capacity-and-connections:
+    prompt: 'Explain how capacity numbers for a 50M DAU chat system shape the storage engine and WebSocket gateway fleet.'
+    rubric:
+      - 'Calculates daily message volume (~400 GB/day, ~146 TB/year) and peak write QPS (~100k/s)'
+      - 'Explains why ~10M concurrent WebSockets drive gateway count via socket RAM/file descriptors rather than raw text bandwidth'
+      - 'Offloads large media attachments to object storage + CDN via pre-signed URLs'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Chat is write-heavy and connection-heavy (~400 GB/day, ~10M sockets across ~200 gateways); store text in sharded LSM-tree storage and offload media to object storage + CDN.'
+        - 'Because text bandwidth is ~20 MB/s, 2 gateway servers can hold all 10 million WebSocket connections.'
+        - 'Embed 5 MB images as base64 inside WebSocket JSON frames and Cassandra rows.'
+      correct: 0
+      explanation: 'Concurrent socket state dictates gateway count, write-heavy append volume dictates LSM-tree storage, and media belongs in object storage.'
+  stateful-gateways:
+    prompt: 'Explain how messages route between users on different WebSocket Gateways and how to deploy gateway updates safely.'
+    rubric:
+      - 'Separates stateful WebSocket Gateways from stateless Chat Services'
+      - 'Uses a Redis Session Registry mapping (user_id, device_id) -> gateway_id for routing'
+      - 'Drains gateways gracefully with staggered, jittered reconnect hints to prevent thundering herds'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Chat Service persists messages first, looks up recipient gateways in Redis, routes via gRPC/pub-sub, and deploys gateways via staggered jittered connection draining.'
+        - 'Push to the recipient WebSocket first and persist to the database later for lower latency.'
+        - 'Restart all 200 gateways simultaneously during deployments so clients reconnect quickly.'
+      correct: 0
+      explanation: 'Persist before pushing for durability, and drain stateful connections gradually with jitter.'
+  message-ordering-and-storage:
+    prompt: 'Explain how to order messages reliably across devices and structure the wide-column message schema.'
+    rubric:
+      - 'Rejects client timestamps due to clock drift and skew'
+      - 'Compares Snowflake IDs (lock-free, k-sorted) vs per-channel monotonic sequences (exact gap detection)'
+      - 'Partitions by (channel_id, bucket) and clusters by message_id DESC to bound partition size and speed history scans'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Assign server-side Snowflake IDs (or per-channel sequences for gap detection) and partition Cassandra/ScyllaDB by (channel_id, bucket) clustered by message_id DESC.'
+        - 'Use a single global auto-increment SQL primary key at 100,000 writes/second.'
+        - 'Sort messages using the sender device clock and partition only by user_id.'
+      correct: 0
+      explanation: 'Time-bucketed channel partitions + server-assigned ordered IDs give fast writes, bounded partitions, and deterministic ordering.'
+  group-fanout:
+    prompt: 'Compare message storage and delivery for 1:1 chats, 50-person groups, and 50,000-member channels.'
+    rubric:
+      - 'Stores one copy per channel regardless of group size (channel-centric storage)'
+      - 'Uses batched per-gateway RPCs via Session Registry for 1:1 and small groups'
+      - 'Uses channel-scoped pub/sub for active viewers + lazy cursor pull (and @mention-only push) for large channels'
+    flawCheck:
+      prompt: 'Which strategy scales cleanly?'
+      options:
+        - 'Store once per channel; batch per-gateway RPCs for small groups, and switch to channel pub/sub + lazy pull for large channels.'
+        - 'Write 50,000 per-user inbox rows on every message in a large channel.'
+        - 'Send an APNs/FCM push notification to all 50,000 offline members on every chat message.'
+      correct: 0
+      explanation: 'Channel-centric storage avoids write amplification, and pub/sub + lazy pull avoids fan-out storms in huge rooms.'
+  presence-and-sync:
+    prompt: 'Explain how presence tracking, offline push notifications, and multi-device cursor sync work together.'
+    rubric:
+      - 'Uses heartbeat TTLs in Redis, disconnect debouncing, and viewport-scoped presence queries'
+      - 'Falls back to async APNs/FCM push notifications when no active socket exists'
+      - 'Tracks per-device sessions and syncs missed messages via cursor pagination (after=last_seen_id) with client_msg_id idempotency'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Refresh Redis presence TTLs via heartbeats, debounce disconnects, scope presence to visible contacts, wake offline users via push queues, and sync missed messages per device with cursor pagination.'
+        - 'Rely solely on TCP FIN events for presence and broadcast every status change to all 500 friends.'
+        - 'Deduplicate retried messages by comparing body text strings.'
+      correct: 0
+      explanation: 'TTL heartbeats handle silent drops, viewport scoping prevents storms, and cursor sync + client_msg_id guarantee reliable delivery.'
+
+capstone:
+  title: 'Designing a global chat platform for 50M DAU'
+  scenario: 'You are designing a messaging platform supporting 1:1 chats, 200-person team groups, and 50,000-member community channels for 50M DAU (2B messages/day, 10M concurrent users) across mobile and web.'
+  subskills:
+    [
+      capacity-and-connections,
+      stateful-gateways,
+      message-ordering-and-storage,
+      group-fanout,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 10 million concurrent WebSocket connections and a safe target of 50,000 connections per gateway server, how many WebSocket Gateway servers do you need?'
+      answer: 200
+      unit: 'servers'
+      tolerance: 0.2
+      explanation: '10,000,000 ÷ 50,000 = 200 WebSocket Gateway servers (plus ~15–25% headroom for rolling drains and zone failover).'
+    - type: choice
+      prompt: 'Which storage schema and ID strategy handles 100k peak writes/s while preventing multi-gigabyte hot partitions in long-lived channels?'
+      options:
+        - 'LSM-tree wide-column store (Cassandra/ScyllaDB) with PRIMARY KEY ((channel_id, bucket), message_id DESC) using server-assigned Snowflake IDs'
+        - 'Single unsharded PostgreSQL table sorted by client-side Date.now() timestamps'
+        - 'Per-user inbox tables in Redis with no disk persistence'
+      correct: 0
+      explanation: 'Time-bucketed channel partitions bound partition size, LSM-trees absorb high write rates, and Snowflake IDs provide lock-free deterministic ordering.'
+    - type: choice
+      prompt: 'How should live delivery and offline sync work across both 200-person groups and 50,000-member channels?'
+      options:
+        - 'Persist once per channel first; batch per-gateway RPCs for small groups, use channel pub/sub for active viewers in large channels, push offline alerts asynchronously, and sync missed messages via `after=last_seen_id` cursors'
+        - 'Push over WebSocket before persisting to disk, and copy every message into 50,000 user inbox tables'
+        - 'Disable WebSockets for groups and have clients poll REST every 500 ms'
+      correct: 0
+      explanation: 'Persisting first guarantees durability, channel-centric storage + pub/sub eliminates large-group write amplification, and cursor sync heals any offline gap.'

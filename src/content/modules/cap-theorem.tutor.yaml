@@ -1,0 +1,392 @@
+module: cap-theorem
+
+subskills:
+  - id: cap-definitions
+    title: C, A & P definitions
+    sectionAnchor: what-it-is
+    intro: 'In CAP, Consistency means every read returns the most recent write or an error (not ACID schema validity). Availability means every non-failing node returns a non-error response even if data is stale. Partition Tolerance means the system keeps running when network messages between nodes are dropped.'
+  - id: partition-inevitability
+    title: Why P is mandatory
+    sectionAnchor: what-it-is
+    intro: 'Real networks drop packets, switches fail, and slow nodes time out identically to dead ones. You cannot opt out of Partition Tolerance in a distributed system — so the real choice only activates during a partition: refuse requests (CP) or serve possibly stale data (AP).'
+  - id: cp-vs-ap-tradeoffs
+    title: CP vs AP trade-offs
+    sectionAnchor: trade-offs
+    intro: 'CP refuses or times out partitioned requests so no stale or conflicting writes happen (good for money, seats, unique keys). AP keeps answering on both sides of a split, meaning divergent writes must be merged once the partition heals (good for feeds, likes, carts).'
+  - id: pacelc-latency
+    title: PACELC & normal operation
+    sectionAnchor: how-it-works
+    intro: 'CAP only describes what happens during a partition. PACELC adds the Else branch: even when the network is healthy, waiting for remote replicas to agree takes network round-trips, forcing a trade-off between Latency (EL) and Consistency (EC).'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [cap-definitions]
+    prompt: 'In the CAP theorem, what does Consistency (C) mean?'
+    options:
+      - 'Every row obeys foreign-key and schema constraints (ACID C)'
+      - 'Every read receives the most recent write or an error'
+      - 'Every node responds within 10 ms'
+      - 'Writes are persisted to disk before returning'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [partition-inevitability, cp-vs-ap-tradeoffs]
+    prompt: "In an interview, someone says: 'Our distributed database picks CA so we get both consistency and availability.' What is the flaw?"
+    options:
+      - 'CA systems are too slow'
+      - 'Networks are unreliable, so partitions will happen — you cannot opt out of P; you must choose C or A when a partition occurs'
+      - 'Availability requires NoSQL'
+      - 'Consistency is impossible in distributed systems'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [pacelc-latency]
+    prompt: 'What trade-off does PACELC highlight that CAP misses?'
+    options:
+      - 'CAP ignores disk durability'
+      - 'Even when there is no network partition (Else), distributed systems still trade off Latency against Consistency'
+      - 'PACELC proves you can have C, A, and P simultaneously'
+      - 'PACELC replaces partition tolerance with throughput'
+    correct: 1
+
+probes:
+  # --- cap-definitions ---
+  - id: def-1
+    subskill: cap-definitions
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our Postgres cluster enforces NOT NULL and foreign keys, so it guarantees CAP Consistency.'"
+    options:
+      - text: 'Schema/invariant validity is ACID Consistency; CAP Consistency means linearizable reads (every read sees the latest write or an error)'
+      - text: 'Postgres cannot enforce foreign keys across tables'
+        misconceptionTag: pg-fk
+        followUp:
+          prompt: 'Does a foreign-key check tell you whether a replica has received the latest write from another node?'
+          options:
+            - 'No — replica freshness is CAP consistency; schema rules are ACID consistency'
+            - 'Yes'
+          correct: 0
+      - text: 'CAP Consistency only applies to NoSQL databases'
+        misconceptionTag: cap-nosql-only
+        followUp:
+          prompt: 'Does CAP apply to any distributed data store communicating over a network, SQL or NoSQL?'
+          options:
+            - 'Yes — any distributed store replicated across a network faces CAP'
+            - 'No — only NoSQL'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Does CAP 'Availability' mean 'five nines (99.999%) uptime'?"
+      options:
+        - 'No — CAP Availability specifically means every non-failing node returns a non-error response to every request, even during a partition (without guaranteeing the latest write)'
+        - 'Yes — CAP Availability is identical to SLA uptime percentage'
+        - 'No — CAP Availability means zero latency'
+      correct: 0
+      explanation: 'CAP A is a strict per-request liveness property during a partition, distinct from operational SLA uptime.'
+    microExplanation: 'CAP Consistency is about reads seeing the most recent write across nodes — not ACID schema invariants. CAP Availability means every reachable node responds without error, even if data is stale.'
+    referenceAnchor: what-it-is
+
+  - id: def-2
+    subskill: cap-definitions
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Two database nodes hold key `x = 1`. A network cut isolates Node B from Node A. A client writes `x = 2` to Node A. Another client reads `x` from Node B. If the system is AP, what must Node B do?'
+    options:
+      - text: 'Return `x = 1` (a non-error response, even though it is stale)'
+      - text: 'Return a timeout or 503 error until the link heals'
+        misconceptionTag: confused-cp-and-ap
+        followUp:
+          prompt: 'Returning an error to protect against stale data prioritizes which guarantee — Consistency (CP) or Availability (AP)?'
+          options:
+            - 'Consistency (CP) — AP must answer with the best local version it has'
+            - 'Availability (AP)'
+          correct: 0
+      - text: 'Return `x = 2` immediately'
+        misconceptionTag: magic-sync-during-partition
+        followUp:
+          prompt: 'Node B is physically partitioned from Node A. Can Node B know about `x = 2`?'
+          options:
+            - 'No — no messages can cross the partition'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: "During a partition, Node B cannot hear about Node A's write. An AP node answers with its local version (`x = 1`, stale); a CP node refuses or times out rather than lie."
+    referenceAnchor: how-it-works
+
+  # --- partition-inevitability ---
+  - id: part-1
+    subskill: partition-inevitability
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: "Why do distributed systems engineers say 'there is no such thing as a CA distributed system'?"
+    options:
+      - text: 'Real networks drop packets, switch ports fail, and GC pauses look like partitions — so P is forced by physics, leaving only C vs A during a partition'
+      - text: 'TCP guarantees partitions can never happen'
+        misconceptionTag: tcp-prevents-partitions
+        followUp:
+          prompt: 'If a fiber cable between two racks is cut, can TCP deliver packets across it?'
+          options:
+            - 'No — TCP retries and times out, which is a partition'
+            - 'Yes — TCP routes around cut cables automatically'
+          correct: 0
+      - text: 'CA only works in cloud providers like AWS'
+        misconceptionTag: cloud-no-partitions
+        followUp:
+          prompt: 'Do cross-AZ network partitions happen inside AWS and GCP?'
+          options:
+            - 'Yes — cloud networks partition regularly'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Wait — what about a single un-replicated Postgres server on one machine? Isn't that CA?"
+      options:
+        - "A single non-distributed node has no network between replicas, so CAP doesn't meaningfully apply — and if that machine dies, you lose availability anyway"
+        - 'Yes, a single node proves distributed CA systems exist'
+        - 'A single node is AP'
+      correct: 0
+      explanation: 'CAP governs distributed data across networked nodes; a single node avoids partitions only by not being distributed (creating a single point of failure).'
+    microExplanation: 'Partitions are not a feature you turn off; networks inevitably split or delay messages. The real engineering choice is whether each operation chooses C or A when a partition happens.'
+    referenceAnchor: what-it-is
+
+  - id: part-2
+    subskill: partition-inevitability
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Node A sends a heartbeat to Node B and gets no reply for 5 seconds. Can Node A tell whether Node B crashed or the network between them partitioned?'
+    options:
+      - text: 'No — over an asynchronous network, a slow/partitioned node is indistinguishable from a dead node'
+      - text: 'Yes — TCP immediately tells Node A whether Node B powered off'
+        misconceptionTag: tcp-distinguishes-crash
+        followUp:
+          prompt: 'If a switch silently drops all packets to Node B, what packet does Node A receive?'
+          options:
+            - 'Nothing — silence looks identical to a crashed server'
+            - 'A crash notification packet'
+          correct: 0
+      - text: 'Yes — DNS reports crashed nodes within 1 ms'
+        misconceptionTag: dns-health
+        followUp:
+          prompt: 'Does DNS detect live packet drops between two database replicas?'
+          options:
+            - 'No — DNS only resolves names to IPs'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'In distributed systems, silence is ambiguous: a crashed peer and a partitioned peer produce the exact same timeout, which is why split-brain and partition handling are unavoidable.'
+    referenceAnchor: how-it-works
+
+  # --- cp-vs-ap-tradeoffs ---
+  - id: cpap-1
+    subskill: cp-vs-ap-tradeoffs
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: "You are designing an e-commerce app with two features: (1) deducting the last concert ticket in stock, and (2) displaying a product's 'likes' counter. How should you apply CAP?"
+    options:
+      - text: 'Choose per feature: CP for ticket inventory (no overselling), AP for the likes counter (slightly stale is fine, downtime is not)'
+      - text: 'Make the entire application strictly CP'
+        misconceptionTag: all-or-nothing-cap
+        followUp:
+          prompt: 'If the likes service is partitioned, should users be blocked from viewing the product page?'
+          options:
+            - 'No — likes can degrade gracefully (AP) while inventory stays CP'
+            - 'Yes — better to error the whole page'
+          correct: 0
+      - text: 'Make the entire application AP and merge oversold tickets later'
+        misconceptionTag: ap-for-scarce-inventory
+        followUp:
+          prompt: 'Can two people sit in the same single concert seat if AP lets both buy it during a partition?'
+          options:
+            - 'No — scarce inventory/money needs CP (or explicit compensation)'
+            - 'Yes — eventual consistency fixes it'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Are you sure e-commerce shopping carts must be CP? Why did Amazon's Dynamo paper make the shopping cart AP?"
+      options:
+        - "Because a lost 'Add to Cart' click directly loses revenue; accepting writes during a partition and merging cart items on heal (and validating stock at checkout) beats rejecting adds"
+        - "Because Dynamo couldn't support primary keys"
+        - 'Because carts never need consistency even at payment time'
+      correct: 0
+      explanation: "Even within one product, 'add to cart' can be AP (mergeable) while 'charge card / reserve seat' is CP."
+    microExplanation: "Real systems are rarely 100% CP or 100% AP. Tie the choice to each feature's business risk: money, seats, and unique usernames lean CP; feeds, likes, and mergeable carts lean AP."
+    referenceAnchor: trade-offs
+
+  - id: cpap-2
+    subskill: cp-vs-ap-tradeoffs
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'We chose AP for our system, so once the network partition heals, our data is automatically consistent with zero extra work.'"
+    options:
+      - text: 'During a partition, both sides may have accepted conflicting writes to the same key — healing requires a conflict-resolution strategy (e.g. LWW, CRDTs, or app-level merge)'
+      - text: 'AP systems never heal after a partition'
+        misconceptionTag: ap-never-heals
+        followUp:
+          prompt: 'After the link comes back up, replicas can gossip again — what is the hard problem when both sides modified key K?'
+          options:
+            - 'Reconciling conflicting writes without silently losing updates'
+            - 'Reconnecting TCP'
+          correct: 0
+      - text: 'AP systems cannot accept writes at all'
+        misconceptionTag: ap-no-writes
+        followUp:
+          prompt: 'In an AP system during a partition, do reachable nodes accept writes?'
+          options:
+            - 'Yes — and conflicting writes on opposite sides must be merged later'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'AP keeps accepting writes on both sides of a split, creating divergent versions. When the partition heals, you must reconcile conflicts via timestamps, vector clocks, CRDTs, or application merges.'
+    referenceAnchor: trade-offs
+
+  # --- pacelc-latency ---
+  - id: pac-1
+    subskill: pacelc-latency
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Your network is 100% healthy with zero partitions. Why does a strongly consistent multi-region write still take longer than an eventually consistent one?'
+    options:
+      - text: "Because the system must wait for cross-region replicas to acknowledge before confirming the write (PACELC's Else: Latency vs Consistency)"
+      - text: 'Because CAP forbids low latency on healthy networks'
+        misconceptionTag: cap-covers-latency
+        followUp:
+          prompt: 'Does CAP say anything about latency when there is NO partition?'
+          options:
+            - 'No — CAP only covers partition behaviour; PACELC adds the Else (Latency vs Consistency) trade-off'
+            - 'Yes — CAP defines latency'
+          correct: 0
+      - text: "Because strongly consistent databases don't use indexes"
+        misconceptionTag: sc-no-indexes
+        followUp:
+          prompt: 'What actually adds 80-150 ms to a cross-region synchronous write?'
+          options:
+            - 'Network round-trip time waiting for remote replicas to agree'
+            - 'Missing B-tree indexes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'In PACELC notation, DynamoDB/Cassandra defaults are often called `PA/EL` and ZooKeeper/Spanner `PC/EC`. What does `PA/EL` mean in plain English?'
+      options:
+        - 'During a Partition choose Availability; Else (normal operation) choose lower Latency over strict Consistency'
+        - 'Partition-Aware / Eventual Locking'
+        - 'Prefer Availability always, never allow consistent reads'
+      correct: 0
+      explanation: 'PA/EL = Partition→Availability, Else→Latency; PC/EC = Partition→Consistency, Else→Consistency.'
+    microExplanation: 'PACELC extends CAP: if Partition, choose A or C; Else (healthy network), choose Latency or Consistency, because coordinating replicas across the network takes time.'
+    referenceAnchor: how-it-works
+
+  - id: pac-2
+    subskill: pacelc-latency
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'A global user-profile store must answer reads in <10 ms from both US and Europe during normal operation, and can tolerate 2 seconds of stale profile bio updates. Which PACELC profile fits?'
+    options:
+      - text: 'PA/EL (serve from local replica for low latency in normal operation, accept eventual consistency)'
+      - text: 'PC/EC (synchronous global consensus on every read and write)'
+        misconceptionTag: pcec-for-10ms-global
+        followUp:
+          prompt: 'A transatlantic round trip alone is ~70-100 ms. Can every read wait for a cross-ocean quorum and still stay under 10 ms?'
+          options:
+            - 'No — physics forces you to serve locally (EL) to stay under 10 ms'
+            - 'Yes — consensus finishes in 2 ms across oceans'
+          correct: 0
+      - text: 'CA/EL (disable partition tolerance)'
+        misconceptionTag: ca-in-pacelc
+        followUp:
+          prompt: 'Can you disable partitions between US and Europe?'
+          options:
+            - 'No — partitions are mandatory, so the P branch must be PA or PC'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Speed of light across oceans (~70–100 ms RTT) makes <10 ms global reads incompatible with cross-region synchronous consistency; PA/EL serves locally and replicates asynchronously.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  cap-definitions:
+    prompt: "Explain CAP's Consistency and Availability in plain English, explicitly contrasting CAP C with ACID C."
+    rubric:
+      - 'Defines CAP C as every read returning the latest write or an error (not ACID schema validity)'
+      - 'Defines CAP A as every reachable node returning a non-error response during a partition'
+      - 'Notes that both guarantees collide when a partition prevents nodes from communicating'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'CAP Consistency means reads reflect the latest write (unlike ACID schema validity), and CAP Availability means every non-failing node answers every request even when partitioned.'
+        - 'CAP Consistency means foreign keys are enforced, and CAP Availability means 99.99% annual uptime.'
+        - 'AP systems always return the most recent write during a partition.'
+      correct: 0
+      explanation: 'CAP C is linearizability/freshness across nodes; CAP A is per-request non-error response during a partition.'
+  partition-inevitability:
+    prompt: "Explain why 'picking CA' is a red flag in a system design interview."
+    rubric:
+      - 'Explains that network partitions are unavoidable in real distributed systems'
+      - 'States that P is not optional, so the real design choice is C vs A during a partition'
+      - 'Notes that a timeout cannot distinguish a crashed peer from a partitioned one'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Because real networks inevitably partition, P is mandatory; the real choice is whether to return an error (CP) or possibly stale data (AP) when a split occurs.'
+        - 'Modern cloud networks prevent partitions, so CA is the best default.'
+        - 'TCP eliminates network partitions.'
+      correct: 0
+      explanation: 'No network or transport protocol eliminates partitions.'
+  cp-vs-ap-tradeoffs:
+    prompt: 'Explain how to choose CP vs AP in a real product, giving one concrete example of each.'
+    rubric:
+      - 'Shows that the choice is per-feature rather than all-or-nothing for the whole app'
+      - 'Gives a CP example (payments, seat inventory, unique usernames) and an AP example (feeds, likes, mergeable carts)'
+      - 'Mentions that AP requires conflict resolution when the partition heals'
+    flawCheck:
+      prompt: 'Which recommendation is accurate?'
+      options:
+        - 'Choose per feature: use CP for payments or scarce inventory where stale/conflicting writes break invariants, and AP (with conflict merging) for feeds or counters where uptime beats freshness.'
+        - 'Always choose AP because downtime is worse than double-charging a credit card.'
+        - 'AP systems never have write conflicts after a partition heals.'
+      correct: 0
+      explanation: 'Per-feature selection ties CAP directly to business risk, and AP always requires post-partition reconciliation.'
+  pacelc-latency:
+    prompt: 'Explain what PACELC adds to CAP and why it matters even when nothing is broken.'
+    rubric:
+      - 'Expands PACELC: if Partition -> A or C; Else -> Latency or Consistency'
+      - 'Explains that waiting for replicas to agree adds network latency even on healthy networks'
+      - 'Gives an example contrasting PA/EL vs PC/EC'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Even with no partition, replicating synchronously for strong consistency adds network round-trip latency, so systems still trade Latency against Consistency (PACELC).'
+        - 'PACELC says there is no consistency cost when the network is healthy.'
+        - "PACELC replaces CAP by proving partitions don't happen."
+      correct: 0
+      explanation: 'PACELC captures the everyday latency-vs-consistency trade-off that occurs even without failures.'
+
+capstone:
+  title: 'Multi-region social commerce platform'
+  scenario: 'You run a global social commerce app across US and EU regions with three services: (A) wallet balance transfers, (B) product like counts, and (C) user profile bios (<15 ms global read SLA).'
+  subskills: [partition-inevitability, cp-vs-ap-tradeoffs, pacelc-latency]
+  stages:
+    - type: choice
+      prompt: 'A transatlantic fiber cut isolates the EU region from the US primary. How should Service A (wallet transfers) and Service B (like counts) behave in EU?'
+      options:
+        - 'Service A rejects or times out writes (CP) to prevent double-spend; Service B keeps serving/accepting likes locally (AP) and merges later'
+        - 'Both services pick CA so neither fails nor goes stale'
+        - 'Service A stays AP and reconciles negative balances next week; Service B goes offline'
+      correct: 0
+      explanation: 'Partitions force C vs A per feature: money demands CP while likes tolerate AP + async merge.'
+    - type: choice
+      prompt: 'The transatlantic link is fully healthy again. Service C (user profile bios) must serve reads in <15 ms in both US and EU. Which PACELC choice is required?'
+      options:
+        - 'EL (serve from local replicas for low latency, accepting brief replication lag)'
+        - 'EC (wait for a synchronous transatlantic quorum on every read)'
+        - 'CA (disable replication)'
+      correct: 0
+      explanation: 'Transatlantic RTT (~80 ms) exceeds 15 ms, so Service C must trade strict consistency for local read latency (EL).'

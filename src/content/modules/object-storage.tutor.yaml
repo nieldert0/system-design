@@ -1,0 +1,490 @@
+module: object-storage
+
+subskills:
+  - id: storage-model
+    title: Objects, buckets and keys
+    sectionAnchor: what-it-is
+    intro: 'Object storage keeps whole objects under keys in a flat bucket, with metadata. Unlike block or file storage there are no in-place edits, renames or real folders; the database keeps the key, the bucket keeps the bytes.'
+  - id: durability
+    title: Replication and erasure coding
+    sectionAnchor: how-it-works
+    intro: 'Stores survive lost disks by keeping full copies or by erasure coding: k data fragments plus m parity fragments, any k of which rebuild the object. 10 + 4 coding survives four losses at 1.4× overhead instead of 3×.'
+  - id: direct-uploads
+    title: Pre-signed URLs and multipart
+    sectionAnchor: how-it-works
+    intro: 'Your API signs a short-lived URL for one key so the client uploads straight to the bucket. Large files go in parallel parts, so a failure costs one part; abandoned parts need a cleanup rule.'
+  - id: classes-lifecycle
+    title: Storage classes and lifecycle
+    sectionAnchor: how-it-works
+    intro: 'Colder classes cost less to keep but charge for retrieval and may need a restore. Lifecycle rules move objects by age; versioning keeps old versions and needs its own expiry rule.'
+  - id: sizing
+    title: Sizing storage and reads
+    sectionAnchor: worked-example
+    intro: 'Daily data is uploads × size; raw disk multiplies that by the copy or coding overhead. Reads per second come from views per day divided by 86,400, and a CDN hit ratio cuts what reaches the bucket.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [storage-model]
+    prompt: 'Where should a social app keep user-uploaded photos?'
+    options:
+      - 'In a BLOB column in the main database'
+      - 'In a bucket, with the key in the database'
+      - 'On the local disk of the app server'
+      - 'In Redis, keyed by the user ID'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [direct-uploads]
+    prompt: 'Users upload 2 GB videos and your app servers run out of bandwidth. What fixes it?'
+    options:
+      - 'Bigger app servers with faster network cards'
+      - 'Pre-signed URLs so clients upload to the bucket'
+      - 'Compress every video on the app server first'
+      - "Give clients the bucket's permanent access keys"
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [durability, sizing]
+    prompt: 'A store uses 6 data + 3 parity fragments. What is its raw disk overhead?'
+    options:
+      - '1.5×'
+      - '3×'
+      - '2×'
+      - '9×'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [classes-lifecycle]
+    prompt: 'Logs older than a week are archived, but analysts query the last 90 days every day. What goes wrong?'
+    options:
+      - 'Nothing; archive is cheaper for every use'
+      - 'Logs are deleted when they are archived'
+      - 'Retrieval fees and restore delays pile up'
+      - 'The archive class rejects new writes'
+    correct: 2
+
+probes:
+  # --- storage-model ---
+  - id: model-1
+    subskill: storage-model
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why is renaming a "folder" with a million objects slow in object storage?'
+    options:
+      - text: 'Folders are locked while anyone is reading from them'
+        misconceptionTag: folder-locks
+        followUp:
+          prompt: 'Does a bucket have real folders that could be locked?'
+          options:
+            - 'No, only keys with slashes'
+            - 'Yes, a tree like a disk'
+          correct: 0
+      - text: 'Each object must be copied to a new key and deleted'
+      - text: 'The bucket must be rebuilt from its backups first'
+        misconceptionTag: rebuild-bucket
+        followUp:
+          prompt: 'Is a rename a restore, or a change to each key?'
+          options:
+            - 'A change to each key'
+            - 'A restore from backup'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If folders are fake, why do bucket consoles show them?'
+      options:
+        - 'They group keys by prefix for display'
+        - 'Buckets secretly store a directory tree'
+      correct: 0
+      explanation: 'The console splits keys on slashes to look familiar. Under the hood each key is one flat string.'
+    microExplanation: 'A "folder" is just a key prefix. Renaming it means copying every object to a new key and deleting the old one, a million operations.'
+    referenceAnchor: what-it-is
+
+  - id: model-2
+    subskill: storage-model
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We keep our app log in one object and append a line to it on every request."'
+    options:
+      - text: 'Each append rewrites the whole, growing object'
+      - text: 'Log lines must be stored in the database instead'
+        misconceptionTag: logs-in-db
+        followUp:
+          prompt: 'Is the problem where logs live, or how this object is written?'
+          options:
+            - 'How the object is written'
+            - 'Where logs live'
+          correct: 0
+      - text: 'Objects cannot hold plain text, only binary data'
+        misconceptionTag: text-not-allowed
+        followUp:
+          prompt: 'Can an object hold any bytes, including text?'
+          options:
+            - 'Yes, any bytes'
+            - 'No, binary only'
+          correct: 0
+    correct: 0
+    microExplanation: 'There is no append: every write replaces the whole object. Write logs in batches as new objects (for example one per minute) instead.'
+    referenceAnchor: how-it-works
+
+  # --- durability ---
+  - id: dur-1
+    subskill: durability
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A store splits each object into 10 data and 4 parity fragments. What is the raw disk overhead, as a multiple of the logical size?'
+    answer: 1.4
+    unit: '×'
+    tolerance: 0
+    misconceptions:
+      - min: 0.3
+        max: 0.5
+        tag: parity-ratio-only
+        followUp:
+          prompt: 'Does the store keep only the parity, or data plus parity?'
+          options:
+            - 'Data plus parity'
+            - 'Only the parity'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Total fragments over data fragments: (10 + 4) / 10. What is it?'
+      options:
+        - '1.4'
+        - '0.4'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If erasure coding is so cheap, why does anyone keep full copies?'
+      options:
+        - 'Copies repair and read faster, with less CPU'
+        - 'Erasure coding cannot survive any lost disk'
+      correct: 0
+      explanation: 'Rebuilding a lost fragment means reading k others and recomputing. Small, hot data often stays replicated; large cold data is erasure coded.'
+    microExplanation: '14 fragments are stored for 10 fragments of data: 14 / 10 = 1.4×, and any 4 can be lost.'
+    referenceAnchor: how-it-works
+
+  - id: dur-2
+    subskill: durability
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'With 10 + 4 erasure coding, 5 fragments of one object are lost before repair. What happens?'
+    options:
+      - text: 'The object is fine; any 4 fragments rebuild it'
+        misconceptionTag: k-confused
+        followUp:
+          prompt: 'How many fragments are needed to rebuild: the 4 parity, or the 10 data count?'
+          options:
+            - 'Any 10'
+            - 'Any 4'
+          correct: 0
+      - text: 'It cannot be rebuilt; only 9 fragments remain'
+      - text: 'It is rebuilt from the copy kept in another zone'
+        misconceptionTag: extra-copy
+        followUp:
+          prompt: 'In this scheme, are there full copies besides the 14 fragments?'
+          options:
+            - 'No, only the fragments'
+            - 'Yes, one full copy'
+          correct: 0
+    correct: 1
+    microExplanation: 'Any 10 of 14 rebuild the object. Losing 5 leaves 9, so it is lost. That is why fragments are spread across disks, racks and zones, and repaired quickly.'
+    referenceAnchor: how-it-works
+
+  # --- direct-uploads ---
+  - id: up-1
+    subskill: direct-uploads
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our API signs an upload URL for whatever key the client sends, valid for 7 days."'
+    options:
+      - text: 'Pre-signed URLs should only be used for downloads'
+        misconceptionTag: download-only
+        followUp:
+          prompt: 'Can a URL be signed for a PUT as well as a GET?'
+          options:
+            - 'Yes, for a PUT too'
+            - 'No, GET only'
+          correct: 0
+      - text: 'A client can overwrite any key for a whole week'
+      - text: 'Signed URLs must be valid for at least 30 days'
+        misconceptionTag: longer-expiry
+        followUp:
+          prompt: 'Is a long-lived URL more or less dangerous if it leaks?'
+          options:
+            - 'More dangerous'
+            - 'Less dangerous'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: "Why not just give the mobile app the bucket's access keys?"
+      options:
+        - 'Anyone who unpacks the app gets full access'
+        - 'It is fine if the app code is obfuscated'
+      correct: 0
+      explanation: 'Credentials shipped to clients can be extracted. A signed URL grants one operation, on one key, for minutes.'
+    microExplanation: "Choose the key on the server and keep expiries to minutes. Otherwise anyone holding the URL can overwrite other users' files for days."
+    referenceAnchor: how-it-works
+
+  - id: up-2
+    subskill: direct-uploads
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'A 4 GB video (4,000 MB) is uploaded in 100 MB parts. The connection drops during part 31. How many MB must be resent?'
+    answer: 100
+    unit: 'MB'
+    tolerance: 0
+    misconceptions:
+      - min: 3999
+        max: 4001
+        tag: whole-file-retry
+        followUp:
+          prompt: 'In multipart upload, do the finished parts survive a dropped connection?'
+          options:
+            - 'Yes, only the failed part is redone'
+            - 'No, the whole file restarts'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Only the part that failed is retried. How big is one part?'
+      options:
+        - '100 MB'
+        - '3,100 MB'
+      correct: 0
+    microExplanation: 'Each part is uploaded independently, so only the failed 100 MB part is resent.'
+    referenceAnchor: how-it-works
+
+  # --- classes-lifecycle ---
+  - id: life-1
+    subskill: classes-lifecycle
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: "How should the read pattern decide an object's storage class?"
+    options:
+      - text: 'Larger objects always belong in the coldest class'
+        misconceptionTag: size-decides
+        followUp:
+          prompt: 'If a large file is read every hour, is it cheap in an archive class?'
+          options:
+            - 'No, retrieval fees add up'
+            - 'Yes, size is all that matters'
+          correct: 0
+      - text: 'Rarely read data goes cold; often read data stays hot'
+      - text: 'Every object should stay in the hot class forever'
+        misconceptionTag: never-tier
+        followUp:
+          prompt: 'Do seven-year-old backups need millisecond reads?'
+          options:
+            - 'No, they are rarely read'
+            - 'Yes, always'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Why not move objects to archive on day one to save the most?'
+      options:
+        - 'New data is read most; restores cost time and money'
+        - 'Archive classes refuse objects younger than a year'
+      correct: 0
+      explanation: 'Most reads happen soon after upload. Archiving too early turns cheap storage into expensive, slow retrievals.'
+    microExplanation: 'Cold classes are cheap to keep and costly to read. Match the class to how often, and how quickly, the data is read.'
+    referenceAnchor: how-it-works
+
+  - id: life-2
+    subskill: classes-lifecycle
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A team turns on versioning and a nightly job overwrites a 1 TB dataset. What happens to the bill over a month?'
+    options:
+      - text: 'It stays flat; versions share unchanged bytes'
+        misconceptionTag: versions-dedupe
+        followUp:
+          prompt: 'Is each overwrite stored as a whole new object version?'
+          options:
+            - 'Yes, a whole version'
+            - 'No, only the diff'
+          correct: 0
+      - text: 'It grows by about 1 TB a night until old versions expire'
+      - text: 'It drops, because versioning compresses old data'
+        misconceptionTag: versions-compress
+        followUp:
+          prompt: 'Does keeping more versions ever take less space?'
+          options:
+            - 'No, it takes more'
+            - 'Yes, less'
+          correct: 0
+    correct: 1
+    microExplanation: 'Every overwrite keeps the old version as a whole object. Pair versioning with a rule that expires non-current versions.'
+    referenceAnchor: how-it-works
+
+  # --- sizing ---
+  - id: size-1
+    subskill: sizing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'An app stores 5 million uploads a day at 4 MB each. How many TB of new data per day (1 TB = 1,000,000 MB)?'
+    answer: 20
+    unit: 'TB'
+    tolerance: 0
+    misconceptions:
+      - min: 19000
+        max: 21000
+        tag: unit-slip
+        followUp:
+          prompt: 'Is 20,000,000 MB about 20,000 TB or about 20 TB?'
+          options:
+            - 'About 20 TB'
+            - 'About 20,000 TB'
+          correct: 0
+    defaultFollowUp:
+      prompt: '5,000,000 × 4 MB = 20,000,000 MB. Divide by 1,000,000. What is it?'
+      options:
+        - '20 TB'
+        - '2 TB'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Is 20 TB a day the raw disk you must buy?'
+      options:
+        - 'No, multiply by the copy or coding overhead'
+        - 'Yes, the store adds no overhead'
+      correct: 0
+      explanation: 'Raw disk is the logical size times the overhead: 60 TB with three copies, 28 TB with 10 + 4 coding.'
+    microExplanation: '5,000,000 × 4 MB = 20,000,000 MB = 20 TB of logical data per day.'
+    referenceAnchor: worked-example
+
+  - id: size-2
+    subskill: sizing
+    angle: predict
+    difficulty: hard
+    type: numeric
+    prompt: 'A bucket serves 8,000 reads/s of images. A CDN in front reaches a 90% hit ratio. How many reads/s still reach the bucket?'
+    answer: 800
+    unit: 'reads/s'
+    tolerance: 0
+    misconceptions:
+      - min: 7100
+        max: 7300
+        tag: hit-as-miss
+        followUp:
+          prompt: 'Do the hits or the misses go on to the bucket?'
+          options:
+            - 'The misses'
+            - 'The hits'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Only the 10% of misses reach the bucket: 8,000 × 0.1. What is it?'
+      options:
+        - '800'
+        - '7,200'
+      correct: 0
+    microExplanation: 'Misses are 10% of 8,000 = 800 reads/s; the CDN serves the other 7,200 from its edges.'
+    referenceAnchor: worked-example
+
+teachIt:
+  storage-model:
+    prompt: 'Explain how object storage differs from block and file storage, and why databases keep keys rather than bytes.'
+    rubric:
+      - 'Whole objects under keys in a flat bucket, with metadata'
+      - 'No in-place edits, appends or real folders'
+      - 'Database holds the key and metadata; bucket holds the bytes'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Objects can be patched in place, so a bucket works like a shared disk."'
+        - '"Objects are written whole, so data that changes in small pieces goes elsewhere."'
+      correct: 0
+      explanation: 'Every write replaces the whole object; there is no in-place edit.'
+  durability:
+    prompt: 'Explain how object stores keep data safe when disks fail, and why erasure coding is popular.'
+    rubric:
+      - 'Data is spread across disks and zones'
+      - 'k data plus m parity fragments; any k rebuild it'
+      - 'Much lower overhead than full copies, at a CPU and repair cost'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"With 10 + 4 coding, any 4 fragments are enough to rebuild the object."'
+        - '"With 10 + 4 coding, any 10 fragments rebuild it, so 4 can be lost."'
+      correct: 0
+      explanation: 'You need k = 10 fragments; m = 4 is how many can be lost.'
+  direct-uploads:
+    prompt: 'Explain how clients upload large files without going through your servers, and how to keep it safe.'
+    rubric:
+      - 'API authenticates and signs a short-lived URL for one key'
+      - 'Server chooses the key and limits size and type'
+      - 'Multipart upload sends parts in parallel and retries only failed parts'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Sign a URL for a server-chosen key that expires in a few minutes."'
+        - '"Ship the bucket keys in the app so clients can upload on their own."'
+      correct: 1
+      explanation: 'Keys in a client can be extracted and give full access to the bucket.'
+  classes-lifecycle:
+    prompt: 'Explain how storage classes and lifecycle rules cut cost, and where they backfire.'
+    rubric:
+      - 'Colder classes: cheaper to keep, costly or slow to read'
+      - 'Lifecycle rules move or delete objects by age'
+      - 'Versioning keeps old versions, which need their own expiry'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Archive everything on upload, since archive is cheaper for every operation."'
+        - '"Keep recent data hot and archive what is rarely read."'
+      correct: 0
+      explanation: 'Archive classes charge for retrieval and may need a restore, so frequently read data costs more there.'
+  sizing:
+    prompt: 'Explain how to size an object store for an upload-heavy app.'
+    rubric:
+      - 'Uploads per day × average size gives logical data'
+      - 'Multiply by copy or coding overhead for raw disk'
+      - 'Reads per second from daily views, reduced by CDN hit ratio'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"With a 95% CDN hit ratio, 95% of reads still reach the bucket."'
+        - '"With a 95% CDN hit ratio, only the 5% of misses reach the bucket."'
+      correct: 0
+      explanation: 'Hits are served at the edge; only misses go to the origin.'
+
+capstone:
+  title: 'Store uploads for a video-sharing app'
+  scenario: 'Users upload short videos averaging 50 MB, 400,000 a day. Today they go through your API servers onto local disks, which fill up and fail on every deploy.'
+  subskills:
+    [storage-model, direct-uploads, durability, sizing, classes-lifecycle]
+  stages:
+    - type: choice
+      prompt: 'Where should the videos and their metadata live?'
+      options:
+        - 'Bytes in a bucket, key and metadata in the database'
+        - 'Bytes and metadata in BLOB columns in the database'
+        - 'Bytes on app server disks, copied nightly to others'
+      correct: 0
+      explanation: 'The bucket gives durable, shared storage; the database stays small and queryable.'
+    - type: numeric
+      prompt: 'How many TB of new video arrive per day (1 TB = 1,000,000 MB)?'
+      answer: 20
+      unit: 'TB'
+      tolerance: 0
+      explanation: '400,000 × 50 MB = 20,000,000 MB = 20 TB per day.'
+    - type: choice
+      prompt: 'How should clients send the videos?'
+      options:
+        - 'Pre-signed multipart upload straight to the bucket'
+        - 'One large POST to the API, which forwards it'
+        - 'With bucket keys embedded in the mobile app'
+      correct: 0
+      explanation: 'Direct uploads spare your servers; parts make large uploads resumable.'
+    - type: choice
+      prompt: 'Views drop sharply after the first month. What saves the most without hurting viewers?'
+      options:
+        - 'A lifecycle rule moving month-old videos to infrequent access'
+        - 'Archiving every video the moment it is uploaded'
+        - 'Deleting every video after thirty days'
+      correct: 0
+      explanation: 'Infrequent access still serves reads quickly, at a lower storage price for rarely watched videos.'

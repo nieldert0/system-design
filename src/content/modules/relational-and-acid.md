@@ -1,6 +1,7 @@
 ---
 slug: relational-and-acid
 title: Relational databases, ACID and isolation levels
+socratic: true
 section: databases
 readFirst:
   - consistency-patterns
@@ -82,6 +83,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RollbackFlow from '#lib/diagrams/RollbackFlow.svelte';
 	import LostUpdateFlow from '#lib/diagrams/LostUpdateFlow.svelte';
 </script>
@@ -137,6 +141,56 @@ Most databases implement the middle levels with **<Term id="mvcc">MVCC</Term>** 
 
 The standard names are loose. PostgreSQL's repeatable read is really *snapshot isolation*, which prevents phantoms but allows **write skew**: two doctors each check that "at least one other doctor is on call", both see yes, and both go off call. Each transaction changed a different row, so no write conflicted, yet the rule is broken. Only serializable catches it.
 
+<SocraticStep
+label="Fix the concurrent stock decrement"
+prompt="PostgreSQL at read committed. Two checkouts for an item with stock 10 both run `SELECT stock` (10), subtract 1 in app code, and write `UPDATE items SET stock = 9`. Both commit, leaving 9 after two sales. Which change reliably prevents this lost update?"
+options={[
+'Do the check and decrement in one statement, `SET stock = stock - 1 WHERE id = 42 AND stock >= 1`, or lock the row with `FOR UPDATE`',
+'Wrap the `SELECT` and the `UPDATE` in one explicit `BEGIN ... COMMIT`, so the read and the write commit together as a unit',
+'Raise the isolation level to read committed with a statement timeout, so the slower transaction gives up before it writes'
+]}
+correct={0}
+nudge="At read committed, both transactions can still read 10 before either writes, transaction or not. How do you make check-and-decrement indivisible?"
+devilsAdvocate={{
+		prompt: 'When is optimistic locking (`... WHERE id = 42 AND version = 7`) a better choice than `SELECT ... FOR UPDATE`?',
+		options: [
+			'When contention is low or the transaction waits on slow steps, so holding a lock would block others for nothing',
+			'When hundreds of requests a second hit the same row, since optimistic locking never needs to retry on a conflict'
+		],
+		correct: 0,
+		note: 'Optimistic locking shines at low contention; on a hot row it turns into a retry storm, where `FOR UPDATE` or an atomic update queues cleanly.'
+	}}
+>
+
+Three tools fix lost updates without raising the isolation level everywhere: an atomic conditional `UPDATE` (best when the logic fits in SQL), `SELECT ... FOR UPDATE` when code must inspect the row first, and optimistic locking with a version column, retrying when no row was updated. <Src id="wiki-iso" />
+
+</SocraticStep>
+
+<SocraticStep
+label="Spot the snapshot isolation blind spot"
+prompt="Rule: at least one doctor stays on call. Alice and Bob are both on call. Under snapshot isolation (PostgreSQL repeatable read), each runs `SELECT COUNT(*) ... WHERE on_call` and sees 2, then each sets only their own row off call. Both commit, leaving nobody on call. Why was this allowed?"
+options={[
+'Snapshot isolation only aborts when two transactions write the same row, and here each wrote a different row',
+'Repeatable read takes its snapshot per statement, so the second count already saw the other doctor’s change',
+'Snapshot isolation lets each transaction read the other’s uncommitted write, so both counts were already wrong'
+]}
+correct={0}
+nudge="Which rows did each transaction modify? Did they ever touch the same one?"
+devilsAdvocate={{
+		prompt: 'Serializable isolation catches this automatically. Why not run every transaction at serializable?',
+		options: [
+			'Conflicting transactions abort with `40001`, so every write path needs a retry loop, and tracking costs CPU under contention',
+			'Serializable runs transactions one at a time, so throughput falls to that of a single connection on the database'
+		],
+		correct: 0,
+		note: 'Use serializable for the transactions that guard an invariant, with a retry wrapper, or lock one shared row they all must touch.'
+	}}
+>
+
+This is write skew: two transactions read overlapping rows, check an invariant across them, then write different rows. Snapshot isolation only notices conflicts on the same row, so both commit. Fix it by locking a single shared row with `FOR UPDATE`, or by running that transaction at serializable and retrying on failure. <Src id="wiki-iso" />
+
+</SocraticStep>
+
 ### Scaling the relational model
 
 One relational database on one machine goes a long way, often to tens of thousands of transactions a second. Past that, the usual techniques are [replication](/modules/replication) for more reads and failover, [federation and sharding](/modules/federation-sharding-denormalization) for more writes, denormalization to avoid expensive joins, and [indexes and SQL tuning](/modules/indexes-and-sql-tuning) to make each query cheaper. <Src id="primer" /> Each of them gives up something ACID gave you for free, typically transactions that span shards.
@@ -163,6 +217,15 @@ COMMIT;
 - **Atomic conditional update**: `UPDATE items SET stock = stock - 1 WHERE id = 42 AND stock > 0` and check the affected row count. B's statement waits for A's lock, re-evaluates `stock > 0` against the committed value 0, and updates **0 rows**, so the app tells B it is sold out. One round trip, no extra locking. This is the best fix here.
 - **Pessimistic lock**: `SELECT stock FROM items WHERE id = 42 FOR UPDATE`. B's select now waits until A commits and then reads 0. It costs a held lock for the length of the transaction.
 - **Serializable isolation**: PostgreSQL detects that the two transactions conflict and aborts B with a serialization failure (SQLSTATE `40001`). The app must catch that and retry. It is the most general fix, but every transaction must be retry-safe.
+
+<Checkpoint
+	prompt="Each commit needs a 1 ms fsync. Without batching, one flush makes one commit durable. With group commit, about 20 commits wait in each 1 ms window and share one flush. Roughly how many commits a second can the log disk now make durable?"
+	answer={20000}
+	unit="commits/s"
+	tolerance={0.05}
+	nudge="Count the flushes the disk can do per second, then how many commits ride on each."
+	explanation="1,000 flushes a second × 20 commits each ≈ 20,000 commits a second, with the same 1 ms disk."
+/>
 
 **Step 4, what durability costs.** Say each order transaction does 3 writes and the disk takes **1 ms** per `fsync`. Without batching, one connection can commit at most 1,000 transactions a second, because each commit waits its own 1 ms flush. During the drop, 200 connections are committing at once. With group commit, one flush picks up every commit record waiting in that millisecond. Not all 200 arrive at once — spread evenly, at 20,000 commits/s about 20 land inside each 1 ms flush window — so the log disk still does 1,000 flushes/s but each now makes 20 commits durable: 1,000 × 20 ≈ **20,000 commits a second** with the same 1 ms flushes. If you turned durability off (PostgreSQL's `synchronous_commit = off`), commits return before the flush and a crash could lose the last few hundred milliseconds of orders. For a sneaker shop that is a refund problem; for a bank it is unacceptable.
 
@@ -201,23 +264,43 @@ COMMIT;
 
 ### How does the database survive a crash halfway through a transaction?
 
+<FollowUpProbe>
+
 Through the write-ahead log. Every change is logged before it touches data pages, and a commit is acknowledged only once its commit record is on disk. On restart, the database replays the log: it redoes committed transactions whose pages had not been written yet and undoes changes from transactions that never committed. So the half-done transfer is rolled back and committed ones are kept.
+
+</FollowUpProbe>
 
 ### What is the difference between optimistic and pessimistic locking?
 
+<FollowUpProbe>
+
 Pessimistic locking takes a lock before reading (`SELECT ... FOR UPDATE`), so others wait. It suits high contention, where conflicts are likely. Optimistic locking reads without locks, stores a `version` column, and updates with `WHERE id = 42 AND version = 7`. If 0 rows change, someone else won, and you re-read and retry. It suits low contention, such as users editing their own profile, because nobody waits.
+
+</FollowUpProbe>
 
 ### Why not always use serializable?
 
+<FollowUpProbe>
+
 Because it costs throughput. Under contention, transactions wait on locks or get aborted and retried, and every code path must handle a retry. Most workloads only have a few places that need it, such as stock or seat counts, and those can be fixed with conditional updates or row locks while the rest runs at read committed.
+
+</FollowUpProbe>
 
 ### How do you get ACID across two databases or two services?
 
+<FollowUpProbe>
+
 You mostly avoid needing it. <Term id="two-phase-commit">Two-phase commit</Term> exists, but a coordinator failure can leave participants blocked holding locks, as [distributed transactions](/modules/distributed-transactions) explains. The common alternative is a **<Term id="saga">saga</Term>**: a sequence of local transactions, each with a compensating action (refund the payment if shipping fails), usually driven by a [message queue](/modules/queues-and-back-pressure). You get eventual consistency instead of atomicity.
+
+</FollowUpProbe>
 
 ### What is a deadlock and how is it resolved?
 
+<FollowUpProbe>
+
 Two transactions each hold a lock the other needs, so neither can proceed. Databases detect the cycle and abort one victim, which gets an error and should retry. You make deadlocks rarer by always locking rows in the same order, for example by ascending id, and by keeping transactions short.
+
+</FollowUpProbe>
 
 ## Go deeper
 

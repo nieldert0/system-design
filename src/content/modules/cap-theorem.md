@@ -1,6 +1,7 @@
 ---
 slug: cap-theorem
 title: CAP theorem
+socratic: true
 section: availability
 readFirst:
   - how-the-internet-works
@@ -84,6 +85,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CapPartitionFlow from '#lib/diagrams/CapPartitionFlow.svelte';
 </script>
 
@@ -137,6 +140,15 @@ A ticketing company runs a replicated database with **5 replicas**: 3 in data ce
 
 **Step 2, the link is cut for 90 seconds.** East has 3 replicas, a majority; West has 2, a minority.
 
+<Checkpoint
+	prompt="West is the minority side and receives 500 writes a second. Under CP, each one times out and fails. Over the 90-second split, roughly how many writes fail?"
+	answer={45000}
+	unit="writes"
+	tolerance={0.05}
+	nudge="Every write that lands in West fails for as long as the split lasts. Rate times duration."
+	explanation="500 × 90 = 45,000 failed writes, while East carries on normally. No seat is sold twice; that is the CP trade."
+/>
+
 - East keeps working normally. Its 500 writes/s and 10,000 reads/s still succeed.
 - West cannot reach a majority. Every write sent there waits for its timeout (say 2 s) and fails. Over 90 seconds that is 500 × 90 = **45,000 failed writes**. Its reads fail too if they also require a quorum. If West reads are allowed to answer locally, they succeed but may be up to 90 seconds stale.
 
@@ -185,23 +197,43 @@ Nobody gets a wrong answer and no seat is sold twice, but half the users see err
 
 ### If partitions are rare, why does CAP matter so much?
 
+<FollowUpProbe>
+
 Because the rare event decides your worst day. A partition of a few minutes once a quarter is enough to oversell inventory or lose writes if you have not planned for it. And thanks to PACELC, the same choice shows up every day as latency: a consistent read across regions costs a round trip on every request.
+
+</FollowUpProbe>
 
 ### How does a quorum guarantee you read the latest write?
 
+<FollowUpProbe>
+
 With N replicas, if a write waits for W acknowledgements and a read asks R replicas, and W + R is greater than N, then every read set overlaps every write set in at least one replica, so at least one replica in the read holds the newest value. With N = 3, W = 2, R = 2 the sets must share a node. With W = 1, R = 1, they may not, and the read can be stale.
+
+</FollowUpProbe>
 
 ### Can a system be both CP and highly available?
 
+<FollowUpProbe>
+
 Yes, in practice. CAP availability is a strict, every-node definition. A CP system with replicas spread over three zones, where the majority survives any single zone failure, can have 99.99% uptime. It only fails requests for clients stuck on the minority side, and with good routing those clients can be sent to the majority.
+
+</FollowUpProbe>
 
 ### What happens to an AP system when the partition heals?
 
+<FollowUpProbe>
+
 The replicas exchange what they missed, using mechanisms such as hinted handoff (a node stores writes meant for an unreachable peer and replays them later) and anti-entropy repair (replicas compare data and copy the differences), the repair side of [replication](/modules/replication). Conflicting versions of the same item are resolved by last-write-wins, version vectors that detect the conflict, or application merge logic.
+
+</FollowUpProbe>
 
 ### Where does a leader-based database such as PostgreSQL with replicas fit?
 
+<FollowUpProbe>
+
 Writes go to one primary, so writes are CP-like: if the primary is cut off, writes stop until a failover. Reads from asynchronous replicas are AP-like: they keep working and may lag. That is why the same database can appear on both sides of the CAP diagram depending on which operation you ask about.
+
+</FollowUpProbe>
 
 ## Go deeper
 

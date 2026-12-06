@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayOrder } from '#lib/shuffle.js';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
 	import { tick } from 'svelte';
@@ -47,7 +48,8 @@
 			<li role="group" aria-labelledby="q{qi}">
 				<p id="q{qi}" class="text-base text-ink-12">{qi + 1}. {q.prompt}</p>
 				<div class="mt-3 flex flex-col gap-2">
-					{#each q.options as option, oi (oi)}
+					{#each displayOrder(q.options.length, q.prompt) as oi (oi)}
+{@const option = q.options[oi]}
 						{@const isRight = picked !== null && oi === q.correct}
 						{@const isWrong = picked === oi && oi !== q.correct}
 						<button

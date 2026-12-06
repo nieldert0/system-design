@@ -1,6 +1,7 @@
 ---
 slug: replication
 title: Replication
+socratic: true
 section: databases
 readFirst:
   - relational-and-acid
@@ -77,6 +78,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PromoteReplicaFlow from '#lib/diagrams/PromoteReplicaFlow.svelte';
 	import AsyncReplicaFlow from '#lib/diagrams/AsyncReplicaFlow.svelte';
 </script>
@@ -143,6 +146,15 @@ The most dangerous failover bug is **<Term id="split-brain">split brain</Term>**
 
 A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database node handles about **6,000 queries/s** in total. Replicas run asynchronously.
 
+<Checkpoint
+	prompt="Each replica also replays all 2,000 writes a second against its 6,000 budget. How many replicas does it take to serve the 18,000 reads a second, before adding a spare?"
+	answer={5}
+	unit="replicas"
+	tolerance={0.1}
+	nudge="Find what each replica has left for reads after replaying writes, then divide. Round up: you cannot run half a replica."
+	explanation="6,000 − 2,000 = 4,000 reads each; 18,000 ÷ 4,000 = 4.5, so 5 replicas, and a sixth as a spare."
+/>
+
 **Step 1, size the replica pool.** The primary takes all 2,000 writes. Every replica must also *replay* those 2,000 writes — counting one replayed write against the same 6,000/s budget as one query — so each replica has about 6,000 − 2,000 = 4,000 queries/s left for reads. 18,000 ÷ 4,000 = 4.5, so you need **5 replicas**, and a sixth so that losing one does not overload the rest.
 
 **Step 2, writes grow.** A year later writes reach **6,000/s**. Each replica now spends its whole budget replaying writes and has no room for reads, and the primary is saturated too. Adding replicas does nothing, because each new replica also replays every write. Replication has hit its ceiling; the next step is sharding writes across several primaries. This is the arithmetic behind the warning that heavy writes bog down replicas. <Src id="primer" />
@@ -189,19 +201,35 @@ A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database no
 
 ### How do you decide which replica to promote?
 
+<FollowUpProbe>
+
 The one with the most of the log applied, so the fewest writes are lost. Tools compare each replica's log position (PostgreSQL's LSN, its log sequence number; MySQL's GTID set, its globally unique transaction ids) and pick the highest, then repoint the others to follow it. With semi-sync, the synchronous replica is the natural choice because it is guaranteed to have every acknowledged write.
+
+</FollowUpProbe>
 
 ### How does replication work across regions?
 
+<FollowUpProbe>
+
 Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data. [Multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) covers the full picture, including failover drills and recovery objectives.
+
+</FollowUpProbe>
 
 ### Can a replica fall so far behind that it never catches up?
 
+<FollowUpProbe>
+
 Yes, if it applies writes more slowly than the primary produces them, for example because replay is single-threaded or the replica has a slower disk. Lag then grows without bound. The fixes are parallel apply, matching hardware, moving heavy queries off that replica, or rebuilding it from a fresh snapshot.
+
+</FollowUpProbe>
 
 ### Replication or backups?
 
+<FollowUpProbe>
+
 Both, because they protect against different things. Replication protects against a machine dying and keeps you running. Backups with point-in-time recovery protect against mistakes and corruption, which replication copies faithfully. A dropped table is gone from every replica in milliseconds but is still in last night's backup plus the archived log.
+
+</FollowUpProbe>
 
 ## Go deeper
 

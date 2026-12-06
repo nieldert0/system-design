@@ -1,0 +1,382 @@
+module: tcp-and-udp
+
+subskills:
+  - id: tcp-handshake-and-reliability
+    title: TCP handshake, ordering & retransmission
+    sectionAnchor: how-it-works
+    intro: 'TCP opens a tracked connection with a 3-way handshake (SYN, SYN-ACK, ACK — 1 RTT) and guarantees an intact, ordered byte stream via sequence numbers, checksums, ACKs, and retransmission.'
+  - id: flow-congestion-and-bdp
+    title: Flow control, congestion control, Slow Start & BDP
+    sectionAnchor: worked-example
+    intro: 'Flow control (`rwnd`) protects the receiver; congestion control (`cwnd`, Slow Start, CUBIC/BBR) protects the network. On high-BDP links, cold TCP connections waste several RTTs ramping `cwnd` from IW10.'
+  - id: udp-and-hol-blocking
+    title: UDP, head-of-line blocking & QUIC (HTTP/3)
+    sectionAnchor: how-it-works
+    intro: 'UDP skips handshakes, ordering, and retransmissions (8-byte header), fitting real-time media, games, DNS, and DHCP. QUIC builds independent multiplexed streams + TLS 1.3 over UDP to eliminate TCP head-of-line blocking.'
+  - id: connection-pooling-and-state
+    title: Socket memory, TIME_WAIT & connection pooling
+    sectionAnchor: how-it-works
+    intro: 'Every TCP socket consumes a file descriptor and kernel buffers, while rapidly opening and closing short-lived connections exhausts ephemeral ports in `TIME_WAIT`. Bounded connection pools fix both.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [tcp-handshake-and-reliability]
+    prompt: 'Which sequence correctly opens a TCP connection before application data is exchanged?'
+    options:
+      - 'GET -> 200 OK'
+      - 'SYN -> SYN-ACK -> ACK (1 full RTT)'
+      - 'UDP broadcast -> ACK'
+      - 'FIN -> ACK'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [udp-and-hol-blocking]
+    prompt: 'Why does live voice/video conferencing (WebRTC) run over UDP instead of TCP on lossy mobile networks?'
+    options:
+      - 'UDP packets travel faster than light in fiber'
+      - 'TCP pauses newer audio behind any dropped packet (head-of-line blocking) and waits to retransmit stale audio; UDP lets the app skip the glitch and play fresh audio immediately'
+      - 'TCP cannot carry binary audio payloads'
+      - 'UDP guarantees zero packet loss'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [flow-congestion-and-bdp, connection-pooling-and-state]
+    prompt: 'A service opens a brand-new TCP connection to transfer 2 MB across a 100 Mbps, 80 ms RTT link (BDP = 1 MB) and also opens 10,000 short-lived connections/s to an internal database. What two problems hit it simultaneously?'
+    options:
+      - 'Cold TCP Slow Start (starting at ~15 KB IW10) wastes ~6–7 RTTs ramping up to the 1 MB BDP, AND short-lived DB connections exhaust ephemeral ports in `TIME_WAIT` while burning handshake overhead'
+      - 'TCP checksums fail on files over 1 MB, and UDP ports run out'
+      - 'IP routers refuse to forward more than 100 KB per connection'
+      - 'The 8-byte TCP header overflows at 100 Mbps'
+    correct: 0
+
+probes:
+  # --- tcp-handshake-and-reliability ---
+  - id: tr-1
+    subskill: tcp-handshake-and-reliability
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: "On an active TCP connection, segment `seq 2` is dropped by a congested router while `seq 3` and `seq 4` arrive intact at the server. What does the server's TCP stack do?"
+    options:
+      - text: 'Buffers `seq 3` and `seq 4` in kernel memory without delivering them to the application, sends duplicate ACKs asking for `seq 2`, and delivers `seq 2, 3, 4` in order once `seq 2` is retransmitted'
+      - text: 'Delivers `seq 3` and `seq 4` to the app immediately and skips `seq 2`'
+        misconceptionTag: tcp-skips-lost
+        followUp:
+          prompt: 'TCP promises an exact, gap-free ordered byte stream. Can the receiver hand `seq 3` to the application while `seq 2` is still missing?'
+          options:
+            - 'No — it buffers `seq 3` and `seq 4` until `seq 2` is retransmitted and arrives'
+            - 'Yes — it delivers out of order'
+          correct: 0
+      - text: 'Immediately resets and closes the connection on the first dropped packet'
+        misconceptionTag: tcp-closes-on-first-drop
+        followUp:
+          prompt: 'Packet loss is normal on the internet. Does TCP abort on one lost segment, or does it retransmit first?'
+          options:
+            - 'It retransmits (via fast retransmit or RTO) and only drops the connection after repeated timeouts'
+            - 'It closes immediately'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why does TCP use **3 duplicate ACKs (fast retransmit)** instead of always waiting for the Retransmission Timeout (RTO) timer to expire?'
+      options:
+        - 'RTO timers are conservative (often 200 ms–1 s+) to avoid spurious resends; receiving 3 duplicate ACKs proves later packets got through and one specific segment was lost, triggering retransmission in ~1 RTT instead of waiting for a timeout'
+        - 'Because TCP does not have a timeout timer'
+      correct: 0
+      explanation: 'Fast retransmit recovers single-packet loss far sooner than waiting for a full RTO timeout.'
+    microExplanation: 'TCP guarantees ordered, gap-free delivery by buffering out-of-order segments and retransmitting missing ones via fast retransmit or RTO.'
+    referenceAnchor: how-it-works
+
+  - id: tr-2
+    subskill: tcp-handshake-and-reliability
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does TCP require a **three-way** handshake (`SYN`, `SYN-ACK`, `ACK`) instead of a two-way handshake (`SYN`, `SYN-ACK`)?'
+    options:
+      - text: "Both sides must synchronize their initial sequence numbers AND confirm two-way reachability — the final `ACK` proves the client actually received the server's `SYN-ACK` before the server commits to full data transfer"
+      - text: 'Because IP packets can only travel in groups of three'
+        misconceptionTag: ip-groups-of-three
+        followUp:
+          prompt: "After the server sends `SYN-ACK`, how does the server know its own sequence number actually reached the client (and wasn't a spoofed or stale `SYN`)?"
+          options:
+            - "Only when the client's third message (`ACK`) arrives back at the server"
+            - 'It guesses'
+          correct: 0
+      - text: 'To negotiate DNS records'
+        misconceptionTag: tcp-negotiates-dns
+        followUp:
+          prompt: 'DNS resolution already finished before TCP started. What state do both endpoints synchronize during `SYN`, `SYN-ACK`, `ACK`?'
+          options:
+            - 'Initial sequence numbers and two-way reachability (plus options like window scaling and MSS)'
+            - 'Domain names'
+          correct: 0
+    correct: 0
+    microExplanation: "The 3-way handshake synchronizes both sides' initial sequence numbers and verifies bidirectional reachability before data flows."
+    referenceAnchor: how-it-works
+
+  # --- flow-congestion-and-bdp ---
+  - id: fc-1
+    subskill: flow-congestion-and-bdp
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A dedicated link between two data centers has 200 Mbps bandwidth (25 MB/s) and 40 ms round-trip time (0.04 s). What is the Bandwidth-Delay Product (BDP) in megabytes (MB)?'
+    answer: 1
+    unit: 'MB'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Multiply bandwidth in MB/s (`25 MB/s`) by RTT in seconds (`0.04 s`) to find how many megabytes must be in flight to fill the pipe.'
+      options:
+        - '1 MB (`25 × 0.04 = 1.0`)'
+        - '10 MB'
+        - '0.1 MB'
+      correct: 0
+    microExplanation: 'BDP = bandwidth × RTT (`25 MB/s × 0.04 s = 1 MB`). Keeping `rwnd` and `cwnd` at or above BDP is required to saturate high-latency links.'
+    referenceAnchor: worked-example
+
+  - id: fc-2
+    subskill: flow-congestion-and-bdp
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'What is the exact difference between TCP **flow control** (`rwnd`) and TCP **congestion control** (`cwnd`)?'
+    options:
+      - text: "Flow control (`rwnd`) protects a slow *receiver* from buffer overflow using the receiver's advertised window; congestion control (`cwnd`) protects shared *network routers/links* from overload using sender-side pacing (Slow Start, CUBIC, BBR)"
+      - text: 'Flow control is for UDP and congestion control is for TCP'
+        misconceptionTag: flow-control-udp
+        followUp:
+          prompt: "UDP has neither! Inside TCP, one window protects the destination server's RAM buffer, and the other protects routers in the middle of the network. Which is which?"
+          options:
+            - 'Flow control (`rwnd`) protects the receiver; congestion control (`cwnd`) protects the network'
+            - "Both protect only the sender's disk"
+          correct: 0
+      - text: 'They are two names for the exact same variable'
+        misconceptionTag: rwnd-equals-cwnd
+        followUp:
+          prompt: 'TCP limits in-flight bytes to `min(rwnd, cwnd)`. Why does it need BOTH variables?'
+          options:
+            - "Because either the receiver's app buffer (`rwnd`) OR a congested router in the network (`cwnd`) can be the bottleneck"
+            - "It doesn't; one is unused"
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why does a cold TCP connection take ~640 ms to transfer 2 MB over a 100 Mbps, 80 ms RTT link even though 2 MB at 100 Mbps is only 160 ms of wire time?'
+      options:
+        - 'Because the 3-way handshake costs 1 RTT and TCP Slow Start begins at `IW10` (~15 KB), doubling `cwnd` once per 80 ms RTT — spending ~6–7 RTTs just ramping up to the 1 MB BDP'
+        - 'Because TCP limits every connection to 10 Mbps permanently'
+      correct: 0
+      explanation: 'Cold connections pay handshake + Slow Start ramp; reusing warm pooled connections lets transfers start at full window immediately.'
+    microExplanation: 'In-flight TCP bytes are capped at `min(rwnd, cwnd)`: `rwnd` protects the receiver, `cwnd` protects the network.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- udp-and-hol-blocking ---
+  - id: uh-1
+    subskill: udp-and-hol-blocking
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We upgraded our mobile API from HTTP/1.1 to HTTP/2 over TCP, so a dropped packet on one API request can no longer stall other parallel requests sharing that connection.'"
+    options:
+      - text: 'HTTP/2 removes *application-layer* HoL blocking, but all streams still share one ordered **TCP** byte stream — so one dropped IP packet stalls EVERY multiplexed HTTP/2 stream in the kernel until retransmitted; HTTP/3 (QUIC over UDP) fixes this'
+      - text: 'HTTP/2 runs over UDP, not TCP'
+        misconceptionTag: h2-over-udp
+        followUp:
+          prompt: 'HTTP/2 runs over TCP (HTTP/3 is the one over QUIC/UDP). When one TCP segment drops, can the OS kernel deliver later TCP segments belonging to OTHER HTTP/2 streams?'
+          options:
+            - 'No — TCP sees one single ordered byte stream and holds back all later streams until the missing segment is resent'
+            - 'Yes — TCP knows about HTTP/2 streams'
+          correct: 0
+      - text: 'HTTP/2 only allows 1 request per connection'
+        misconceptionTag: h2-single-request
+        followUp:
+          prompt: "HTTP/2 DOES multiplex many streams over one TCP connection — that's actually why a single TCP packet drop hurts all of them at once! What protocol solves transport-layer HoL blocking?"
+          options:
+            - 'QUIC (HTTP/3) over UDP, which tracks ordering independently per stream'
+            - 'HTTP/1.0'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Besides eliminating cross-stream head-of-line blocking, what makes QUIC especially great for mobile users walking out of their house (Wi-Fi -> 5G)?'
+      options:
+        - 'QUIC identifies sessions with a **Connection ID** rather than the `(src IP, src port, dst IP, dst port)` 4-tuple, so active connections migrate seamlessly from Wi-Fi to 5G without a new TCP/TLS handshake'
+        - 'QUIC disables IP addresses completely'
+      correct: 0
+      explanation: 'Connection migration via Connection IDs keeps mobile downloads and streams alive across network handoffs.'
+    microExplanation: 'HTTP/2 over TCP still suffers transport-layer HoL blocking; QUIC (HTTP/3) over UDP isolates packet loss to individual streams.'
+    referenceAnchor: in-the-real-world
+
+  - id: uh-2
+    subskill: udp-and-hol-blocking
+    angle: connect
+    difficulty: easy
+    type: choice
+    prompt: 'Why do both **DHCP** (assigning an IP to a new laptop on Wi-Fi) and standard **DNS** lookups default to UDP instead of TCP?'
+    options:
+      - text: 'DHCP needs subnet broadcast before the client even has an IP address, and DNS queries fit in one packet so UDP finishes in 1 RTT with zero handshake or connection state (falling back to TCP only for oversized replies or zone transfers)'
+      - text: 'Because TCP does not work on Wi-Fi networks'
+        misconceptionTag: tcp-no-wifi
+        followUp:
+          prompt: "TCP works fine on Wi-Fi once you have an IP address. Why can't DHCP use TCP when the laptop has NO IP yet, and why does DNS prefer 1-packet UDP?"
+          options:
+            - 'DHCP requires broadcast (no IP yet), and DNS avoids handshake overhead for tiny 1-packet queries'
+            - 'Because TCP only works on port 80'
+          correct: 0
+      - text: 'Because DHCP and DNS do not use port numbers'
+        misconceptionTag: udp-no-ports
+        followUp:
+          prompt: 'UDP DOES have 16-bit source and destination ports (DNS is port 53, DHCP is 67/68). What UDP traits make it ideal for DHCP and DNS?'
+          options:
+            - 'Connectionless 0-RTT single-datagram queries (DNS) and subnet broadcast before an IP exists (DHCP)'
+            - 'Guaranteed in-order delivery'
+          correct: 0
+    correct: 0
+    microExplanation: "UDP's connectionless design enables 0-RTT single-packet lookups (DNS) and subnet broadcast before a client has an IP (DHCP)."
+    referenceAnchor: in-the-real-world
+
+  # --- connection-pooling-and-state ---
+  - id: cp-1
+    subskill: connection-pooling-and-state
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our checkout microservice opens a fresh TCP connection to Postgres for every HTTP request and closes it immediately so we never waste memory on idle connections.'"
+    options:
+      - text: 'At high RPS, opening and closing a TCP connection per query burns handshake + TLS CPU/RTT, resets Slow Start, and rapidly exhausts ephemeral ports in `TIME_WAIT` — use a bounded persistent connection pool (like PgBouncer)'
+      - text: 'Postgres cannot close TCP connections'
+        misconceptionTag: postgres-no-close
+        followUp:
+          prompt: 'Postgres closes connections fine, but what happens on the client OS when you close 2,000 TCP connections per second to the same DB IP:port and each lingers in `TIME_WAIT` for 60 seconds?'
+          options:
+            - 'All ~28k–60k ephemeral ports fill up with `TIME_WAIT` sockets (`EADDRNOTAVAIL`), plus every query pays handshake overhead'
+            - 'Nothing — ports are infinite'
+          correct: 0
+      - text: 'Opening a new TCP connection per query is always faster than pooling'
+        misconceptionTag: new-tcp-faster
+        followUp:
+          prompt: 'Compare reusing an already-open socket (0 handshake RTTs) vs. opening a fresh TCP + TLS connection (2+ RTTs + Slow Start). Which is faster?'
+          options:
+            - 'Reusing a warm pooled connection is much faster and avoids `TIME_WAIT` exhaustion'
+            - 'Opening a fresh connection'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If 200 microservice pods each keep a pool of 250 connections to one Postgres primary (50,000 connections total), what goes wrong?'
+      options:
+        - '50,000 backend Postgres connections consume gigabytes of RAM, exhaust file descriptors, and thrash CPU locks — place a connection pooler (like PgBouncer) in front to multiplex them onto a small pool of warm DB connections'
+        - 'Postgres runs 50,000× faster'
+      correct: 0
+      explanation: 'Pooling requires right-sizing: too few pools (per-request) causes handshake/`TIME_WAIT` storms; unbounded pools crush stateful backends.'
+    microExplanation: 'Bounded connection pools avoid both per-request handshake/`TIME_WAIT` storms and unbounded socket memory/FD exhaustion.'
+    referenceAnchor: worked-example
+
+  - id: cp-2
+    subskill: connection-pooling-and-state
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You are designing a real-time **text chat** app (like Slack) and a live **voice call** feature inside the same product. Which transport protocol fits each feature?'
+    options:
+      - text: 'TCP (via WebSocket/HTTPS) for text chat because every message must arrive intact and in order; UDP (via WebRTC) for live voice calls because late audio is worse than a brief dropped frame'
+      - text: 'UDP for text chat and TCP for live voice calls'
+        misconceptionTag: swapped-tcp-udp
+        followUp:
+          prompt: 'In text chat, is it acceptable to silently lose a message forever? In live voice, is it acceptable to freeze the call for 400 ms to replay a lost syllable?'
+          options:
+            - 'Text chat needs reliability (TCP); live voice needs low latency over completeness (UDP)'
+            - 'Text chat should drop messages'
+          correct: 0
+      - text: 'UDP for both because UDP is always better'
+        misconceptionTag: udp-always-better
+        followUp:
+          prompt: "If you used plain UDP for text chat, you'd have to re-implement ordering, acknowledgements, and retransmissions yourself — which protocol already gives you that?"
+          options:
+            - 'TCP for text chat; UDP for live voice'
+            - 'IP only'
+          correct: 0
+    correct: 0
+    microExplanation: 'Default to TCP for reliable, ordered app data (chat, APIs, DBs); choose UDP when freshness beats completeness (live voice/video, fast-paced games).'
+    referenceAnchor: interview-tips
+
+teachIt:
+  tcp-handshake-and-reliability:
+    prompt: 'Explain how TCP establishes a connection and guarantees intact, in-order delivery on top of unreliable IP.'
+    rubric:
+      - 'Walks through the 3-way handshake (`SYN`, `SYN-ACK`, `ACK` = 1 RTT) to synchronize sequence numbers'
+      - 'Explains sequence numbers, checksums, ACKs, and retransmission (fast retransmit on 3 dup ACKs + RTO)'
+      - 'Notes receiver buffering holds out-of-order segments until gaps are filled'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'TCP uses a 3-way handshake, sequence numbers, checksums, ACKs, and retransmissions to deliver a reliable, ordered byte stream over best-effort IP.'
+        - 'TCP skips handshakes and delivers segments out of order as soon as they arrive.'
+        - 'TCP drops the connection immediately the first time a single packet is lost.'
+      correct: 0
+      explanation: 'TCP buffers out-of-order segments and retransmits lost ones, only closing after repeated timeouts.'
+  flow-congestion-and-bdp:
+    prompt: 'Contrast TCP flow control (`rwnd`) with congestion control (`cwnd`), and explain why Bandwidth-Delay Product (BDP) and Slow Start hurt cold connections.'
+    rubric:
+      - 'Distinguishes flow control (`rwnd`, protects receiver buffer) from congestion control (`cwnd`, protects shared network)'
+      - 'Defines BDP = bandwidth × RTT as the in-flight bytes needed to saturate a link'
+      - 'Explains Slow Start begins at `IW10` (~15 KB) and doubles per RTT, wasting multiple RTTs on cold connections'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'TCP caps in-flight data at `min(rwnd, cwnd)`; on high-BDP links, cold connections waste several RTTs ramping up from IW10 during Slow Start.'
+        - 'Flow control and congestion control are identical and both exist inside UDP.'
+        - 'A cold TCP connection immediately transmits at 100% of link bandwidth on the very first packet.'
+      correct: 0
+      explanation: 'Slow Start ramps cautiously from IW10; warm pooled connections avoid repeating the ramp.'
+  udp-and-hol-blocking:
+    prompt: 'Explain when to choose UDP over TCP, what TCP head-of-line blocking is, and how QUIC (HTTP/3) fixes it.'
+    rubric:
+      - "Explains UDP's 8-byte header, 0-RTT start, broadcast support (DHCP), and fit for real-time media/games/DNS"
+      - 'Explains TCP HoL blocking (one lost packet stalls all multiplexed HTTP/2 streams sharing that TCP socket)'
+      - 'Explains QUIC builds independent streams + TLS 1.3 + Connection IDs over UDP'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'UDP fits latency-critical workloads where late data is worse than lost data, and serves as the substrate for QUIC (HTTP/3) to isolate packet loss per stream and eliminate TCP HoL blocking.'
+        - 'HTTP/2 over TCP completely eliminates transport-layer head-of-line blocking.'
+        - 'UDP is faster because its packets travel faster through optical fiber than TCP packets.'
+      correct: 0
+      explanation: 'UDP avoids handshake/ordering delays and enables user-space multiplexed transports like QUIC.'
+  connection-pooling-and-state:
+    prompt: 'Explain why opening a new TCP connection per backend query fails at scale (`TIME_WAIT`, handshakes, Slow Start) and why connection pools must still be bounded.'
+    rubric:
+      - 'Explains short-lived connection churn exhausts ephemeral ports in `TIME_WAIT` (~60 s) and burns handshake/Slow Start latency'
+      - 'Notes each open TCP socket consumes a file descriptor and kernel send/receive buffers'
+      - 'Explains bounded connection pools (e.g. PgBouncer) reuse warm connections while protecting stateful backends from memory/lock exhaustion'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Bounded connection pools reuse warm TCP sockets to avoid handshake/Slow Start overhead and `TIME_WAIT` port exhaustion without overwhelming database memory and file descriptors.'
+        - 'Opening a brand-new TCP connection per SQL query is best practice at 20,000 RPS.'
+        - 'Giving every microservice pod an unbounded pool of 10,000 DB connections has zero memory cost.'
+      correct: 0
+      explanation: 'Right-sized pools balance connection reuse against stateful backend concurrency limits.'
+
+capstone:
+  title: 'Fixing transport bottlenecks in a global collaboration platform'
+  scenario: 'You are scaling a collaboration app that combines (1) a reliable document-sync API backed by Postgres, (2) a 2 MB file-sync transfer across a 100 Mbps, 80 ms RTT inter-region link, and (3) live multi-user voice rooms for mobile users on lossy 4G. Currently, the app opens a fresh TCP connection per DB query, runs voice over TCP, and sees 4× slower file syncs than line rate.'
+  subskills:
+    [
+      flow-congestion-and-bdp,
+      udp-and-hol-blocking,
+      connection-pooling-and-state,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'First, compute the Bandwidth-Delay Product (BDP) in megabytes (MB) for the 100 Mbps (12.5 MB/s), 80 ms (0.08 s) inter-region file-sync link.'
+      answer: 1
+      unit: 'MB'
+      tolerance: 0.05
+      explanation: '`12.5 MB/s × 0.08 s = 1.0 MB` must stay in flight to saturate the pipe; reusing a warm TCP connection avoids spending ~6–7 RTTs in Slow Start.'
+    - type: choice
+      prompt: 'Which transport redesign fixes ALL three bottlenecks (DB `TIME_WAIT` storms, cold file-sync Slow Start, and stuttery mobile voice rooms)?'
+      options:
+        - 'Put a bounded connection pool (PgBouncer) in front of Postgres, reuse warm persistent TCP connections with window scaling (`>= 1 MB`) for inter-region file sync, and move live voice rooms to UDP (WebRTC) while enabling HTTP/3 (QUIC) for mobile API clients'
+        - 'Switch Postgres queries, file sync, and voice rooms all to raw unencrypted UDP with no retries'
+        - 'Keep voice on TCP, open a fresh TCP connection per DB query, and lower `rwnd` to 16 KB'
+      correct: 0
+      explanation: "Match each workload's transport to its guarantee: bounded TCP pools for DBs, warm scaled TCP for bulk sync, UDP/WebRTC for live voice, and QUIC/HTTP/3 for lossy mobile APIs."

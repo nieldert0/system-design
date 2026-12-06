@@ -1,0 +1,570 @@
+module: key-value-store
+
+subskills:
+  - id: placement
+    title: Partitioning on a ring
+    sectionAnchor: deep-dives
+    intro: "Keys hash onto a ring and each node owns many small ranges (virtual nodes). A key's N replicas are the next N distinct nodes clockwise, in different zones. Adding a node moves only a small share of keys."
+  - id: quorums
+    title: N, W and R
+    sectionAnchor: how-it-works
+    intro: 'The coordinator sends to N replicas and waits for W acks on writes or R replies on reads. R + W > N makes read and write sets overlap; lower values trade freshness for speed and availability.'
+  - id: conflicts
+    title: Versions, conflicts and deletes
+    sectionAnchor: deep-dives
+    intro: 'Concurrent writes create conflicting versions. Last write wins is simple but drops one; vector clocks keep both for the client to merge. Deletes write tombstones so repair cannot resurrect keys.'
+  - id: failures
+    title: Hinted handoff and anti-entropy
+    sectionAnchor: deep-dives
+    intro: 'If a replica is down, a stand-in stores its writes with a hint and hands them back later. Merkle trees let replicas find differing ranges quickly for background repair. Gossip spreads membership and liveness.'
+  - id: leaderless-vs-consensus
+    title: Leaderless vs consensus
+    sectionAnchor: deep-dives
+    intro: 'Leaderless quorums stay writable during failures but can return stale or conflicting data. Raft per partition gives one order and linearisable reads, but the minority side of a partition cannot write.'
+  - id: kv-capacity
+    title: Capacity and storage engine
+    sectionAnchor: capacity-estimates
+    intro: 'Disk needed is logical data × N; nodes = disk ÷ usable space per node. LSM trees make writes sequential; compaction needs free disk, so keep nodes below about 75% full.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [placement]
+    prompt: 'A cluster places keys with `hash(key) mod 10`. An eleventh node joins. About how many keys move?'
+    options:
+      - 'Almost all of them'
+      - 'About one eleventh'
+      - 'None of them'
+      - 'Exactly half'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [quorums]
+    prompt: 'N = 3. Which setting lets a read miss the latest acknowledged write?'
+    options:
+      - 'W = 2, R = 2'
+      - 'W = 3, R = 1'
+      - 'W = 1, R = 1'
+      - 'W = 1, R = 3'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [conflicts]
+    prompt: 'A key is deleted by removing its row on two of three replicas. What can happen later?'
+    options:
+      - 'Repair copies it back from the third'
+      - 'The key is gone everywhere for good'
+      - 'All three replicas crash on read'
+      - 'Reads of that key become slower'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [leaderless-vs-consensus]
+    prompt: 'Which data most needs a Raft-per-partition store rather than leaderless quorums?'
+    options:
+      - 'Shopping carts'
+      - 'Session data'
+      - 'Distributed locks'
+      - 'Page-view counters'
+    correct: 2
+
+probes:
+  # --- placement ---
+  - id: place-1
+    subskill: placement
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why give each physical node many virtual-node positions on the ring?'
+    options:
+      - text: 'Load and rebalancing spread evenly over all nodes'
+      - text: 'Each virtual node stores a full copy of the data'
+        misconceptionTag: vnode-copy
+        followUp:
+          prompt: 'Does a virtual node hold all data, or a small range?'
+          options:
+            - 'A small range'
+            - 'All the data'
+          correct: 0
+      - text: 'It lets the cluster skip replication entirely'
+        misconceptionTag: no-replication
+        followUp:
+          prompt: 'Are virtual nodes about placement or about copies?'
+          options:
+            - 'Placement'
+            - 'Copies'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not just place one position per node and keep it simple?'
+      options:
+        - "One neighbour then takes all of a failed node's load"
+        - 'One position per node always balances perfectly'
+      correct: 0
+      explanation: 'With few positions, ranges are uneven and a failure dumps its range on a single neighbour. Many positions spread both.'
+    microExplanation: 'Many small ranges per node average out to even load, and a joining or failing node shares its ranges with every other node.'
+    referenceAnchor: deep-dives
+
+  - id: place-2
+    subskill: placement
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "A key''s 3 replicas are the next 3 virtual nodes clockwise."'
+    options:
+      - text: 'Replicas should be chosen at random each write'
+        misconceptionTag: random-replicas
+        followUp:
+          prompt: 'Could a reader find a key whose replicas move every write?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'Two virtual nodes may sit on the same machine'
+      - text: 'Replicas must always be counter-clockwise'
+        misconceptionTag: direction
+        followUp:
+          prompt: 'Does the direction matter, or whether the machines differ?'
+          options:
+            - 'Whether the machines differ'
+            - 'The direction'
+          correct: 0
+    correct: 1
+    microExplanation: 'Skip virtual nodes that belong to a machine (or zone) already chosen, so the N copies are on N distinct machines.'
+    referenceAnchor: high-level-design
+
+  # --- quorums ---
+  - id: q-1
+    subskill: quorums
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'N = 3, W = 3, R = 1. One replica goes down. What happens to writes?'
+    options:
+      - text: 'They fail, since three acknowledgements are needed'
+      - text: 'They succeed, since one replica is enough'
+        misconceptionTag: w-confused
+        followUp:
+          prompt: 'How many acknowledgements does W = 3 require?'
+          options:
+            - 'Three'
+            - 'One'
+          correct: 0
+      - text: 'They succeed but are stored on no replica'
+        misconceptionTag: phantom
+        followUp:
+          prompt: 'Can a write succeed without being stored anywhere?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Could a sloppy quorum rescue those writes?'
+      options:
+        - 'Yes; a stand-in acks with a hint, but freshness weakens'
+        - 'No; stand-ins are never allowed to accept writes'
+      correct: 0
+      explanation: 'A stand-in lets W be met during the outage, but reads may not overlap the write until the hint is handed back.'
+    microExplanation: 'W = N needs every replica. One failure blocks all writes for keys on that replica set.'
+    referenceAnchor: how-it-works
+
+  - id: q-2
+    subskill: quorums
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'N = 5 and W = 3. What is the smallest R that guarantees reads overlap writes?'
+    answer: 3
+    unit: 'replicas'
+    tolerance: 0
+    misconceptions:
+      - min: 2
+        max: 2
+        tag: equals-not-greater
+        followUp:
+          prompt: 'Is R + W = N enough, or must it be greater than N?'
+          options:
+            - 'Greater than N'
+            - 'Equal is enough'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'R + 3 must be more than 5. What is the smallest R?'
+      options:
+        - '3'
+        - '2'
+      correct: 0
+    microExplanation: 'R + W > N: R + 3 > 5, so R ≥ 3.'
+    referenceAnchor: how-it-works
+
+  # --- conflicts ---
+  - id: c-1
+    subskill: conflicts
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Two phones add different items to the same cart at the same moment. With last write wins, what happens?'
+    options:
+      - text: 'One item is silently lost'
+      - text: 'Both items are merged automatically'
+        misconceptionTag: lww-merges
+        followUp:
+          prompt: 'Does LWW merge values or keep only one?'
+          options:
+            - 'Keeps only one'
+            - 'Merges them'
+          correct: 0
+      - text: 'Both writes are rejected as conflicts'
+        misconceptionTag: lww-rejects
+        followUp:
+          prompt: 'Does LWW ever reject a write?'
+          options:
+            - 'No, it picks a winner'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is LWW then always wrong?'
+      options:
+        - 'No; it fits data where only the latest value matters'
+        - 'Yes; no real production system should ever use LWW'
+      correct: 0
+      explanation: "For a user's last-seen time or a sensor reading, the newest value is the right one, and LWW's simplicity wins."
+    microExplanation: 'LWW keeps the higher timestamp and drops the other. Vector clocks would keep both for the client to merge.'
+    referenceAnchor: deep-dives
+
+  - id: c-2
+    subskill: conflicts
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why does a delete write a tombstone instead of removing the record?'
+    options:
+      - text: 'Repair would otherwise copy the old value back'
+      - text: 'Tombstones make the delete use less disk'
+        misconceptionTag: tombstone-space
+        followUp:
+          prompt: 'Does a tombstone take space until it is purged?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'Disks cannot remove data once it is written'
+        misconceptionTag: disk-immutable
+        followUp:
+          prompt: 'Is this about disks, or about replicas that missed the delete?'
+          options:
+            - 'Replicas that missed it'
+            - 'Disks'
+          correct: 0
+    correct: 0
+    microExplanation: 'A replica that missed the delete still has the value. The tombstone is a newer version that wins during repair, and is purged after the grace period.'
+    referenceAnchor: data-model
+
+  # --- failures ---
+  - id: f-1
+    subskill: failures
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How do hinted handoff and Merkle-tree repair divide the work?'
+    options:
+      - text: 'Hints fix short outages; Merkle repair catches what hints miss'
+      - text: 'Merkle trees deliver hints to the recovered node'
+        misconceptionTag: merkle-delivers
+        followUp:
+          prompt: 'Do Merkle trees carry data, or compare hashes to find differences?'
+          options:
+            - 'Compare hashes'
+            - 'Carry data'
+          correct: 0
+      - text: 'They are two names for the same mechanism'
+        misconceptionTag: same-thing
+        followUp:
+          prompt: 'Does hinted handoff compare whole replicas?'
+          options:
+            - 'No, it replays held writes'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If anti-entropy repairs everything, why bother with hints?'
+      options:
+        - 'Hints restore a replica in seconds, not hours'
+        - 'Anti-entropy cannot repair any missing keys'
+      correct: 0
+      explanation: 'Full repair cycles run slowly in the background; hints close the gap right after a short outage.'
+    microExplanation: 'Hinted handoff replays writes held for a briefly-down node. Anti-entropy compares Merkle trees to fix anything still out of sync.'
+    referenceAnchor: deep-dives
+
+  - id: f-2
+    subskill: failures
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'A Merkle tree is binary with 1,024 leaf ranges. Exactly one key differs. How many levels of hash comparisons, from root down to one leaf, does it take (root counts as level 1)?'
+    answer: 11
+    unit: 'levels'
+    tolerance: 0
+    misconceptions:
+      - min: 1024
+        max: 1024
+        tag: linear-scan
+        followUp:
+          prompt: 'Do replicas compare every leaf, or descend only where hashes differ?'
+          options:
+            - 'Descend where they differ'
+            - 'Compare every leaf'
+          correct: 0
+    defaultFollowUp:
+      prompt: '1,024 = 2¹⁰, so 10 levels below the root, plus the root. What is it?'
+      options:
+        - '11'
+        - '10'
+      correct: 0
+    microExplanation: 'log₂(1,024) = 10 levels below the root, so 11 levels: a few dozen hash exchanges instead of comparing millions of keys.'
+    referenceAnchor: deep-dives
+
+  # --- leaderless-vs-consensus ---
+  - id: lc-1
+    subskill: leaderless-vs-consensus
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We use N = 3, W = 2, R = 2, so our leader-election lock can never be held by two nodes."'
+    options:
+      - text: 'Sloppy quorums and concurrent writes can still let both win'
+      - text: 'W = 2 is too small for any lock at all'
+        misconceptionTag: bigger-w
+        followUp:
+          prompt: 'Would W = 3 stop two concurrent writers both succeeding?'
+          options:
+            - 'Not without one agreed order'
+            - 'Yes, always'
+          correct: 0
+      - text: 'Locks cannot be stored in a key-value store'
+        misconceptionTag: no-locks
+        followUp:
+          prompt: 'Does etcd store locks as keys?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'So should every key-value store use Raft?'
+      options:
+        - 'No; carts and sessions prefer staying writable'
+        - 'Yes; consensus has no availability cost'
+      correct: 0
+      explanation: 'Consensus refuses writes on the minority side of a partition. For data where availability matters more, leaderless wins.'
+    microExplanation: 'Quorum overlap does not order concurrent writes. Locks need consensus: one leader orders writes per partition.'
+    referenceAnchor: deep-dives
+
+  - id: lc-2
+    subskill: leaderless-vs-consensus
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How does the CAP theorem show up in the two designs?'
+    options:
+      - text: 'Leaderless picks availability; Raft picks consistency'
+      - text: 'Both designs avoid the CAP trade-off entirely'
+        misconceptionTag: cap-avoided
+        followUp:
+          prompt: 'During a partition, can a store be both writable everywhere and linearisable?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'Leaderless picks consistency; Raft picks availability'
+        misconceptionTag: cap-swapped
+        followUp:
+          prompt: 'Which design refuses writes on the minority side?'
+          options:
+            - 'Raft'
+            - 'Leaderless'
+          correct: 0
+    correct: 0
+    microExplanation: 'Under partition, leaderless stays writable (AP) and reconciles later; Raft keeps one order and stops the minority (CP).'
+    referenceAnchor: deep-dives
+
+  # --- kv-capacity ---
+  - id: cap-1
+    subskill: kv-capacity
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '6 TB of logical data, N = 3, nodes with 2 TB usable each. How many nodes at minimum?'
+    answer: 9
+    unit: 'nodes'
+    tolerance: 0
+    misconceptions:
+      - min: 3
+        max: 3
+        tag: forgot-replicas
+        followUp:
+          prompt: 'Does each key take disk on one node or on three?'
+          options:
+            - 'Three'
+            - 'One'
+          correct: 0
+    defaultFollowUp:
+      prompt: '6 TB × 3 = 18 TB. Divide by 2 TB per node?'
+      options:
+        - '9'
+        - '6'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Is 9 nodes enough to run?'
+      options:
+        - 'No; add headroom so a lost node fits'
+        - 'Yes; run every node completely full'
+      correct: 0
+      explanation: "A failed node's data must re-replicate somewhere, and compaction needs free space."
+    microExplanation: '6 × 3 = 18 TB on disk; 18 ÷ 2 = 9 nodes, before headroom.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: kv-capacity
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why are LSM-tree writes fast?'
+    options:
+      - text: 'They append to a log and memtable, then flush sorted files'
+      - text: 'They skip writing to disk until the node shuts down'
+        misconceptionTag: no-durability
+        followUp:
+          prompt: 'Is the commit log written before the write is acknowledged?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'They update each value in place on the disk'
+        misconceptionTag: in-place
+        followUp:
+          prompt: 'Are SSTables changed after they are written?'
+          options:
+            - 'No, they are immutable'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Sequential appends are cheap; random in-place updates are not. The cost moves to reads and background compaction.'
+    referenceAnchor: data-model
+
+teachIt:
+  placement:
+    prompt: 'Explain how keys are placed and replicated across nodes.'
+    rubric:
+      - 'Hash onto a ring with virtual nodes'
+      - 'Next N distinct machines clockwise, across zones'
+      - 'Adding a node moves only a small share'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"hash mod N is fine, since adding a node moves few keys."'
+        - '"A ring moves only a neighbour''s share when a node joins."'
+      correct: 0
+      explanation: 'Changing N in hash mod N remaps almost every key.'
+  quorums:
+    prompt: 'Explain N, W and R and how to choose them.'
+    rubric:
+      - 'N copies; W acks to write; R replies to read'
+      - 'R + W > N makes read and write sets overlap'
+      - 'Lower values: faster and more available, staler'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"W = N is always best, since it is the most consistent."'
+        - '"W = N blocks writes whenever any one replica is down."'
+      correct: 0
+      explanation: 'Requiring every replica makes writes fragile.'
+  conflicts:
+    prompt: 'Explain how concurrent writes and deletes are handled.'
+    rubric:
+      - 'Versions detect concurrent writes'
+      - 'LWW drops one; vector clocks keep siblings to merge'
+      - 'Deletes write tombstones'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Last write wins merges both writes into one value."'
+        - '"Last write wins keeps one write and drops the other."'
+      correct: 0
+      explanation: 'LWW picks a winner by timestamp; nothing is merged.'
+  failures:
+    prompt: 'Explain how the store handles a node that goes down for a few minutes, and data that drifts.'
+    rubric:
+      - 'Sloppy quorum with a stand-in holding hints'
+      - 'Hinted handoff when the node returns'
+      - 'Merkle-tree anti-entropy for anything missed'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"While a replica is down, all writes to its keys fail."'
+        - '"While a replica is down, a stand-in holds its writes."'
+      correct: 0
+      explanation: 'Sloppy quorums keep writes flowing through stand-ins.'
+  leaderless-vs-consensus:
+    prompt: 'Compare a leaderless quorum store with Raft per partition.'
+    rubric:
+      - 'Leaderless: writable under failure, stale or conflicting reads possible'
+      - 'Raft: one order, linearisable, minority cannot write'
+      - 'Choose per data: carts vs locks'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Quorums with R + W > N are as safe for locks as Raft."'
+        - '"Locks need consensus to order concurrent writers."'
+      correct: 0
+      explanation: 'Quorum overlap does not give one agreed order of writes.'
+  kv-capacity:
+    prompt: 'Explain how to size the cluster and why the storage engine matters.'
+    rubric:
+      - 'Disk = logical data × N'
+      - 'Nodes = disk ÷ usable space, plus headroom'
+      - 'LSM trees: fast writes, compaction needs free space'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Fill each disk to 100%, since compaction needs no space."'
+        - '"Keep disks below about 75% so compaction can run."'
+      correct: 0
+      explanation: 'Compaction writes merged files before deleting old ones.'
+
+capstone:
+  title: 'Build the session store for a global app'
+  scenario: 'You need a store for 500 million user sessions (2 KB each) across three zones. Sessions must stay writable during a zone outage; a briefly stale session is acceptable.'
+  subskills: [kv-capacity, placement, quorums, leaderless-vs-consensus]
+  stages:
+    - type: numeric
+      prompt: 'With N = 3, how many TB of disk do the sessions use (1 TB = 1,000,000,000 KB)?'
+      answer: 3
+      unit: 'TB'
+      tolerance: 0
+      explanation: '500,000,000 × 2 KB = 1 TB logical; × 3 replicas = 3 TB.'
+    - type: choice
+      prompt: 'Which design fits?'
+      options:
+        - 'Leaderless quorums on a ring'
+        - 'One Raft group for all keys'
+        - 'A single primary database'
+      correct: 0
+      explanation: 'Availability during outages matters more than linearisability for sessions.'
+    - type: choice
+      prompt: "Where should a session's three replicas live?"
+      options:
+        - 'One in each zone'
+        - 'All three in one zone'
+        - 'Wherever the ring puts them'
+      correct: 0
+      explanation: 'One per zone keeps a quorum of real replicas through a zone loss.'
+    - type: choice
+      prompt: 'Which W and R keep reads fresh and survive one zone down?'
+      options:
+        - 'W = 2, R = 2'
+        - 'W = 3, R = 1'
+        - 'W = 1, R = 1'
+      correct: 0
+      explanation: 'R + W > 3, and two of three zones still form both quorums.'

@@ -1,0 +1,503 @@
+module: cache-strategies-and-eviction
+
+subskills:
+  - id: update-strategies
+    title: Update strategies
+    sectionAnchor: how-it-works
+    intro: 'Cache-aside loads keys lazily on read misses and deletes keys on DB writes. Write-through updates cache and DB synchronously (fresh reads, slower writes). Write-behind acknowledges in RAM and flushes later (fastest writes, risks data loss on crash).'
+  - id: eviction-and-ttl
+    title: Eviction & TTL
+    sectionAnchor: how-it-works
+    intro: 'A TTL bounds how stale a cached entry can get; an eviction policy (LRU for recency, LFU for frequency) decides what to drop when RAM fills up. Redis defaults to `noeviction`, rejecting writes when full unless you configure an eviction policy.'
+  - id: miss-ratio-math
+    title: Miss-ratio math
+    sectionAnchor: worked-example
+    intro: 'The database never sees cache hits — it sees the miss ratio (`1 - hit_ratio`). A small drop in hit ratio (like 95% to 80%, or 99% to 98%) multiplies database load dramatically (4x and 2x respectively).'
+  - id: invalidation-races
+    title: Invalidation races
+    sectionAnchor: interview-tips
+    intro: 'Updating a cache with SET on every DB write can race: two concurrent writers can commit to the DB in one order and SET Redis in the reverse order, pinning stale data until TTL. Deleting the key after DB commit (plus a TTL or CDC) fails safe.'
+  - id: stampede-and-cold-cache
+    title: Stampedes & cold cache
+    sectionAnchor: worked-example
+    intro: 'When a hot key expires, every request arriving during the DB reload window misses together (a thundering herd). Request coalescing (or leases) and TTL jitter prevent stampedes, while consistent hashing bounds cold misses when a cache node dies.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [update-strategies]
+    prompt: 'In cache-aside (lazy loading), what happens on a cache miss?'
+    options:
+      - 'The cache automatically queries the database and returns the row'
+      - 'The application reads the database, writes the entry into the cache with a TTL, and returns it'
+      - 'The database pushes the row into the cache on a background timer'
+      - 'The request fails until the cache warms up'
+    correct: 1
+  - id: diag-2
+    difficulty: easy
+    subskills: [eviction-and-ttl]
+    prompt: 'You deploy Redis with default settings as an application cache and memory fills up. What happens next?'
+    options:
+      - 'Redis evicts the least recently used keys automatically'
+      - 'Redis evicts keys with the shortest TTL'
+      - 'Redis rejects new writes with an OOM error because the default policy is noeviction'
+      - 'Redis spills cold keys to disk'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [miss-ratio-math]
+    prompt: 'A service handles 10,000 reads/s. If the cache hit ratio drops from 95% to 80%, what happens to database read load?'
+    options:
+      - 'It rises by 15%'
+      - 'It doubles'
+      - 'It quadruples (from 500/s to 2,000/s)'
+      - 'It stays roughly flat because 80% still hits the cache'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [invalidation-races, stampede-and-cold-cache]
+    prompt: 'Why do most teams delete a cache key on DB update rather than overwriting it with the new value?'
+    options:
+      - 'Redis does not support overwriting existing keys atomically'
+      - 'Two concurrent writers can update the DB in one order and SET the cache in the opposite order, pinning stale data until TTL'
+      - 'Deleting uses less network bandwidth than setting'
+      - 'Deleting prevents thundering herds on hot keys'
+    correct: 1
+
+probes:
+  # --- update-strategies ---
+  - id: upd-1
+    subskill: update-strategies
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You are building a payment ledger where an acknowledged write must never be lost if a cache node crashes. Which strategy is unsafe without a durable log behind the cache?'
+    options:
+      - text: 'Cache-aside'
+        misconceptionTag: cache-aside-durability
+        followUp:
+          prompt: 'In cache-aside, where does a write go first?'
+          options:
+            - 'Straight to the database, then the cache key is deleted'
+            - 'Only to the cache, flushed later'
+          correct: 0
+      - text: 'Write-through'
+        misconceptionTag: write-through-durability
+        followUp:
+          prompt: 'In write-through, when does the client receive an acknowledgement?'
+          options:
+            - 'Only after both the cache and the database have persisted the write synchronously'
+            - 'Immediately after the cache stores it in RAM'
+          correct: 0
+      - text: 'Write-behind (write-back)'
+      - text: 'Read-through'
+        misconceptionTag: read-through-writes
+        followUp:
+          prompt: 'Does read-through change how writes are durably persisted?'
+          options:
+            - 'No — read-through only moves miss-loading logic into the cache layer'
+            - 'Yes — read-through buffers writes in RAM'
+          correct: 0
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Are you sure write-behind is always wrong? When would a team deliberately pick write-behind despite crash risk?'
+      options:
+        - 'High-volume, loss-tolerant counters (view counts, likes, telemetry) where batching writes protects the DB'
+        - 'Whenever read latency needs to be under 5 ms'
+        - 'Any time the cache is larger than the database'
+      correct: 0
+      explanation: 'Write-behind shines when write throughput dominates and losing a few seconds of buffered updates on crash is acceptable.'
+    microExplanation: 'Write-behind acknowledges writes while they live only in cache RAM and flushes asynchronously. A node crash before flush permanently drops acknowledged writes, making it unsafe for money or inventory without a durable write-ahead log.'
+    referenceAnchor: how-it-works
+
+  - id: upd-2
+    subskill: update-strategies
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'We should switch our product catalog from cache-aside to write-through so that a freshly restarted cache node never sends misses to the database.'"
+    options:
+      - text: 'Write-through cannot be used with relational databases'
+        misconceptionTag: write-through-sql
+        followUp:
+          prompt: 'Does write-through depend on SQL vs NoSQL, or on whether existing rows get written again?'
+          options:
+            - "It depends on whether keys are written again — old rows aren't populated on restart"
+            - 'Write-through only works with NoSQL'
+          correct: 0
+      - text: 'A freshly restarted write-through node is still empty for existing keys until each key is written again, and it also wastes RAM caching rows nobody reads'
+      - text: 'Write-through has slower reads than cache-aside'
+        misconceptionTag: write-through-reads
+        followUp:
+          prompt: 'After a key has been written via write-through, how fast is a read of that key?'
+          options:
+            - 'Fast (cache hit), because the write already populated the cache'
+            - 'Always a miss'
+          correct: 0
+    correct: 1
+    microExplanation: 'Write-through only populates keys as they are written. A brand-new or restarted node still starts empty for existing read-only data and also caches cold writes nobody ever reads unless paired with a TTL.'
+    referenceAnchor: how-it-works
+
+  # --- eviction-and-ttl ---
+  - id: evict-1
+    subskill: eviction-and-ttl
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A news feed has breaking stories that spike for 2 hours and then never get read again. You compare plain LFU (without decay) against LRU. What happens with plain LFU?'
+    options:
+      - text: "Yesterday's viral stories keep huge hit counts and linger in memory, evicting today's fresh breaking stories"
+      - text: "Plain LFU immediately evicts yesterday's viral stories as soon as traffic slows"
+        misconceptionTag: lfu-adaptation
+        followUp:
+          prompt: 'In plain LFU, what metric decides which key gets evicted?'
+          options:
+            - 'Lowest cumulative access count — so old high-count keys outrank brand-new keys'
+            - 'Longest time since last access'
+          correct: 0
+      - text: 'LRU and plain LFU behave identically on shifting popularity'
+        misconceptionTag: lru-lfu-same
+        followUp:
+          prompt: 'If key A got 10,000 hits yesterday (0 today) and key B got 5 hits in the last minute, which one does LRU keep vs plain LFU?'
+          options:
+            - 'LRU keeps B (recent); plain LFU keeps A (higher total count)'
+            - 'Both keep A'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Are you sure LRU always beats LFU? What happens to plain LRU if a background analytics job scans 100,000 cold rows once?'
+      options:
+        - 'A one-off scan flushes the entire LRU cache with cold entries; frequency-aware policies like W-TinyLFU or decaying LFU resist scan pollution'
+        - 'LRU ignores background jobs automatically'
+        - 'Plain LRU never evicts hot items during a scan'
+      correct: 0
+      explanation: "One-off sequential scans pollute plain LRU. Modern caches (Caffeine's W-TinyLFU, Redis decaying LFU, Memcached segmented LRU) blend recency and frequency."
+    microExplanation: "Plain LFU remembers historical popularity too long: yesterday's viral key keeps a huge count and blocks new keys. Modern LFU implementations decay counts over time, while LRU naturally tracks shifting recency."
+    referenceAnchor: how-it-works
+
+  - id: evict-2
+    subskill: eviction-and-ttl
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We delete cache keys on every DB write, so we don't need TTLs on our cached entries.'"
+    options:
+      - text: 'TTLs are only needed for write-behind caches'
+        misconceptionTag: ttl-only-write-behind
+        followUp:
+          prompt: 'What happens if a web server crashes after committing to the DB but before executing the Redis DEL?'
+          options:
+            - 'Without a TTL, the stale entry stays in cache indefinitely until evicted'
+            - 'Redis detects the DB commit and deletes the key'
+          correct: 0
+      - text: 'A crashed app server, network blip, or missed code path can skip a delete — without a TTL, stale data lives in the cache forever'
+      - text: 'Without a TTL, LRU eviction stops working'
+        misconceptionTag: ttl-lru-confusion
+        followUp:
+          prompt: 'In Redis, does `allkeys-lru` require keys to have a TTL?'
+          options:
+            - 'No — `allkeys-lru` evicts any key, whereas `volatile-lru` only evicts keys with a TTL'
+            - 'Yes — LRU only works on TTL keys'
+          correct: 0
+    correct: 1
+    microExplanation: 'Explicit invalidation can fail on crashes, timeouts, or a forgotten write path. A TTL acts as an upper bound on staleness so a missed delete eventually heals itself.'
+    referenceAnchor: interview-tips
+
+  # --- miss-ratio-math ---
+  - id: math-1
+    subskill: miss-ratio-math
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A product service receives 10,000 reads/s. The cache hit ratio drops from 95% to 80%. By what multiplier does database read load increase?'
+    answer: 4
+    unit: 'x'
+    tolerance: 0.05
+    misconceptions:
+      - min: 1.1
+        max: 1.25
+        tag: hit-vs-miss-confusion
+        followUp:
+          prompt: 'You looked at the 15-point hit-ratio drop (95% -> 80%). What fraction of reads actually reached the DB at 95% hit ratio, and what fraction reach it at 80%?'
+          options:
+            - '5% -> 20%, which is 4x as many DB reads'
+            - '95% -> 80%, which is 15% more DB reads'
+            - '5% -> 15%, which is 3x as many DB reads'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Convert each hit ratio to a miss ratio (`1 - hit_ratio`): 95% hit = 5% miss; 80% hit = 20% miss. What is 20% / 5%?'
+      options:
+        - '4x (500/s -> 2,000/s)'
+        - '2x (500/s -> 1,000/s)'
+        - '15x'
+      correct: 0
+    devilsAdvocate:
+      prompt: "A teammate says: 'Our hit ratio only dipped from 99% to 98% — that's just 1%, nothing to page anyone over.' How do you push back?"
+      options:
+        - 'The miss ratio went from 1% to 2%, which doubles database read load'
+        - '1% of total traffic is always harmless for a database'
+        - 'Database load actually drops when hit ratio is above 95%'
+      correct: 0
+      explanation: 'Always translate hit ratio into miss ratio: 99% -> 98% is a 2x jump in origin/DB traffic.'
+    microExplanation: 'The database only sees cache misses (`1 - hit_ratio`). Falling from 95% to 80% raises the miss ratio from 5% to 20% — quadrupling database load from 500/s to 2,000/s.'
+    referenceAnchor: worked-example
+
+  - id: math-2
+    subskill: miss-ratio-math
+    angle: predict
+    difficulty: hard
+    type: numeric
+    prompt: 'A hot key gets 2,000 req/s and its database query takes 50 ms. Its TTL expires with no lock or coalescing. Roughly how many identical queries hit the database before the first reload finishes?'
+    answer: 100
+    unit: 'queries'
+    tolerance: 0.2
+    misconceptions:
+      - min: 1
+        max: 5
+        tag: ignored-concurrency-window
+        followUp:
+          prompt: 'While the first missed request spends 50 ms (0.05 s) querying the DB, the key is still absent from cache. How many new requests arrive in 0.05 s at 2,000 req/s?'
+          options:
+            - '2,000 * 0.05 = 100 requests'
+            - 'Only 1 request; the rest automatically wait'
+            - '2,000 requests'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply arrival rate (2,000/s) by reload time in seconds (50 ms = 0.05 s). What do you get?'
+      options:
+        - '100 simultaneous DB queries'
+        - '1,000 simultaneous DB queries'
+        - '10 simultaneous DB queries'
+      correct: 0
+    microExplanation: 'During the 50 ms reload window, every arriving request also misses: 2,000 req/s × 0.05 s = 100 identical queries slamming the DB simultaneously.'
+    referenceAnchor: worked-example
+
+  # --- invalidation-races ---
+  - id: inv-1
+    subskill: invalidation-races
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: "Two concurrent requests update the same user profile: Writer A sets name='Alice', then Writer B sets name='Bob' in the DB. Both use set-on-write to update the cache. How can the cache end up permanently stale until TTL?"
+    options:
+      - text: "Writer A's DB commit runs first, Writer B's DB commit runs second, but Writer A's cache SET arrives after Writer B's cache SET, leaving 'Alice' in cache while DB holds 'Bob'"
+      - text: 'Both writers deadlock inside Redis'
+        misconceptionTag: redis-deadlock
+        followUp:
+          prompt: 'Redis executes individual SET commands single-threaded without multi-key locks. What actually goes wrong between two network requests?'
+          options:
+            - "Network/scheduling reorder lets the older writer's SET overwrite the newer writer's SET"
+            - 'Redis rejects the second SET'
+          correct: 0
+      - text: 'Set-on-write only fails when TTL is under 60 seconds'
+        misconceptionTag: ttl-causes-race
+        followUp:
+          prompt: 'Does a longer TTL prevent two writers from racing, or make a stale value stick around longer?'
+          options:
+            - 'A longer TTL makes the stale overwritten value stick around even longer'
+            - 'A longer TTL eliminates the race'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Are you sure delete-on-write is completely race-free? Can a concurrent reader + writer still leave a stale value in cache?'
+      options:
+        - 'Yes — a reader can miss, read the old DB row, pause, and SET the old value after the writer commits and deletes the key; TTL bounds this, or leases/CDC prevent it'
+        - 'No — delete-on-write guarantees strict linearizability in all cases'
+        - 'Only if the cache uses LFU instead of LRU'
+      correct: 0
+      explanation: 'Delete-on-write is much safer than set-on-write, though a slow reader can still race a writer. Bounding with a TTL, memcache leases, or CDC invalidation closes the gap.'
+    microExplanation: 'With set-on-write, network jitter can reorder cache writes relative to DB commits, leaving an older value pinned until TTL. Deleting the key after the DB commit fails safe at the cost of one extra miss.'
+    referenceAnchor: interview-tips
+
+  - id: inv-2
+    subskill: invalidation-races
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Multiple microservices update the `products` table, and one team keeps forgetting to invalidate Redis keys. What architecture pattern guarantees invalidations are never skipped by a forgotten code path?'
+    options:
+      - text: 'Publish database changes via Change Data Capture (CDC) from the DB transaction log to a consumer that invalidates cache keys'
+      - text: 'Remove TTLs so keys stay consistent'
+        misconceptionTag: remove-ttl-consistency
+        followUp:
+          prompt: 'If a service forgets to invalidate and there is no TTL, how long does stale data remain?'
+          options:
+            - 'Forever (until evicted)'
+            - 'It refreshes automatically'
+          correct: 0
+      - text: 'Switch eviction from LRU to Random'
+        misconceptionTag: eviction-not-invalidation
+        followUp:
+          prompt: 'Does an eviction policy know when a database row changed?'
+          options:
+            - 'No — eviction only frees RAM when full; it never tracks DB mutations'
+            - 'Yes — Random eviction checks DB timestamps'
+          correct: 0
+    correct: 0
+    microExplanation: "CDC tails the database's own commit log and drives a cache invalidation consumer, decoupling freshness from every individual application write path."
+    referenceAnchor: common-follow-up-questions
+
+  # --- stampede-and-cold-cache ---
+  - id: stam-1
+    subskill: stampede-and-cold-cache
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Every hour at :00, a batch job caches 50,000 homepage items with an exact 1-hour TTL. At the top of every hour, DB CPU spikes to 100%. Which combination directly prevents this?'
+    options:
+      - text: 'Add random TTL jitter (e.g. 60 min +/- 5 min) so keys do not expire together, plus request coalescing on hot keys'
+      - text: 'Increase cache RAM by 10x'
+        misconceptionTag: ram-fixes-ttl-stampede
+        followUp:
+          prompt: 'Why are the keys disappearing at :00 — memory eviction or synchronized TTL expiry?'
+          options:
+            - 'Synchronized TTL expiry — extra RAM does not stop keys expiring at the same second'
+            - 'Memory eviction'
+          correct: 0
+      - text: 'Switch from 302 to 301 redirects'
+        misconceptionTag: unrelated-redirect
+        followUp:
+          prompt: 'Is the spike caused by HTTP redirects or by 50,000 cache keys expiring simultaneously?'
+          options:
+            - '50,000 cache keys expiring simultaneously'
+            - 'HTTP redirects'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'With request coalescing (`SET lock:key NX PX 100`), what happens if the single worker holding the lock hangs for 2 seconds?'
+      options:
+        - 'Other readers wait briefly or fall back/retry once the short lock TTL expires — so the lock must always have a short bounded TTL'
+        - 'Nothing — locks never expire in Redis'
+        - 'All waiting readers immediately crash the database anyway'
+      correct: 0
+      explanation: "Coalescing locks always carry a short expiry (or use leases like Facebook's memcache) so a dead loader never deadlocks readers."
+    microExplanation: 'Synchronized TTLs create periodic stampedes. Adding random jitter spreads expiries over time, and request coalescing (or leases) collapses concurrent misses on a hot key into a single DB query.'
+    referenceAnchor: worked-example
+
+  - id: stam-2
+    subskill: stampede-and-cold-cache
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'One of your 10 Redis cache nodes dies in production. How does consistent hashing limit the blast radius on the database?'
+    options:
+      - text: 'Only ~1/10 (10%) of keys remap to surviving nodes and suffer cold misses, instead of reshuffling nearly all keys'
+      - text: 'Consistent hashing replicates every key to all 10 nodes so 0% of reads miss'
+        misconceptionTag: ch-is-not-replication
+        followUp:
+          prompt: 'Does consistent hashing copy data across nodes, or control which node owns which key?'
+          options:
+            - 'It controls key partitioning so losing 1 of N nodes only affects ~1/N of keys'
+            - 'It replicates every key everywhere'
+          correct: 0
+      - text: 'Consistent hashing forces Redis to load keys from disk automatically'
+        misconceptionTag: ch-disk-load
+        followUp:
+          prompt: "When a key remaps to a different cache node that hasn't seen it yet, what does the app see on the first read?"
+          options:
+            - 'A cache miss (cold key) that reloads from the DB'
+            - 'An automatic disk restore'
+          correct: 0
+    correct: 0
+    microExplanation: 'Consistent hashing bounds key remapping to roughly 1/N when a node fails, keeping the cold-miss spike small enough for the database (backed by a circuit breaker) to survive.'
+    referenceAnchor: worked-example
+
+teachIt:
+  update-strategies:
+    prompt: 'Explain to a teammate when to default to cache-aside vs. write-through vs. write-behind, and the main failure risk of each.'
+    rubric:
+      - 'States that cache-aside is the read-heavy default (lazy loads only requested keys, 3 trips on miss, cold node risk)'
+      - 'Explains write-through pays double write latency for fresh reads and wastes RAM on unread writes'
+      - "Calls out write-behind's crash window risk of losing acknowledged writes in RAM"
+    flawCheck:
+      prompt: 'Which teaching explanation is accurate?'
+      options:
+        - 'Default to cache-aside with a TTL; use write-through when immediate read-after-write freshness outweighs write latency; use write-behind only for high-write, loss-tolerant workloads unless backed by a durable log.'
+        - 'Always use write-behind because it is fastest and guarantees zero data loss on node crash.'
+        - 'Write-through eliminates cold-start misses when you spin up a new cache node.'
+      correct: 0
+      explanation: 'Write-behind risks losing buffered writes on crash, and write-through does not warm existing untouched keys on a new node.'
+  eviction-and-ttl:
+    prompt: 'Explain how eviction policies (LRU vs LFU) interact with TTLs, and why Redis needs explicit eviction configuration.'
+    rubric:
+      - 'Distinguishes TTL expiry (freshness bound) from replacement policy (freeing RAM when full)'
+      - 'Contrasts LRU (recency, vulnerable to scans) with LFU (frequency, needs decay to adapt)'
+      - 'Mentions Redis defaults to noeviction and rejects writes when full unless configured'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Combine a TTL to bound staleness with an eviction policy like allkeys-lru or decaying LFU; remember Redis defaults to noeviction.'
+        - 'If every key has a TTL, Redis automatically switches to allkeys-lru when RAM fills up.'
+        - 'Plain LFU adapts faster than LRU when a breaking news topic suddenly spikes.'
+      correct: 0
+      explanation: 'Redis stays on noeviction until explicitly configured, and plain LFU lags behind sudden spikes.'
+  miss-ratio-math:
+    prompt: 'Explain why engineers reason about the miss ratio rather than the hit ratio when sizing a cache.'
+    rubric:
+      - 'Shows that database load is proportional to (1 - hit_ratio), not hit_ratio'
+      - 'Gives a concrete multiplier example (e.g. 95% -> 80% is 4x DB load, or 99% -> 98% is 2x)'
+      - 'Connects working-set fit to preventing sudden miss-ratio cliffs'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'The database sees the miss ratio (1 - hit ratio), so a 1-point drop from 99% to 98% doubles DB load.'
+        - 'A drop from 95% to 80% hit ratio raises DB load by roughly 15%.'
+        - 'Average read latency is unaffected as long as hit ratio stays above 50%.'
+      correct: 0
+      explanation: 'Going from 1% misses to 2% misses doubles origin load.'
+  invalidation-races:
+    prompt: 'Explain why delete-on-write is preferred over set-on-write in cache-aside, and how teams bound residual staleness.'
+    rubric:
+      - 'Explains how two concurrent writers using SET can finish out of order and pin an old value'
+      - 'Explains that deleting after DB commit forces the next read to reload fresh data'
+      - 'Mentions TTL as a safety net (or leases/CDC for tighter consistency)'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Delete the cache key after committing to the DB so concurrent writers cannot overwrite newer values with older ones, and keep a TTL (or CDC/leases) as a safety net.'
+        - 'Always SET the cache before writing the DB so readers never see a miss.'
+        - 'Delete-on-write makes the cache strictly linearizable with zero possibility of stale reads.'
+      correct: 0
+      explanation: 'Delete-on-write fails safe against writer-writer races while TTL/leases/CDC bound residual reader-writer races.'
+  stampede-and-cold-cache:
+    prompt: 'Explain what causes a cache stampede (thundering herd) and how to protect the database during hot-key expiry or cache node loss.'
+    rubric:
+      - "Explains that concurrent misses during a hot key's DB reload multiply load by (req/s * query_time)"
+      - 'Names request coalescing/leases and TTL jitter as stampede mitigations'
+      - 'Explains consistent hashing + circuit breakers/warm-up for node failure'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - "Coalesce concurrent misses on a hot key (or refresh early), add TTL jitter so keys don't expire together, and shard with consistent hashing so losing one node only chills ~1/N of keys."
+        - 'Prevent stampedes by giving all homepage keys the exact same 10-minute TTL.'
+        - 'Consistent hashing replicates every key to every node so node loss causes zero misses.'
+      correct: 0
+      explanation: 'Identical TTLs cause synchronized stampedes, and consistent hashing partitions rather than replicates.'
+
+capstone:
+  title: 'Flash sale on a hot product page'
+  scenario: 'Your product service serves 10,000 reads/s across a 10-node Redis cluster (cache-aside, 10-minute TTL, LRU). The DB caps out at 2,000 reads/s. A single flash-sale product takes 2,000 reads/s and its DB query takes 50 ms.'
+  subskills: [miss-ratio-math, stampede-and-cold-cache, invalidation-races]
+  stages:
+    - type: numeric
+      prompt: "If the flash-sale key's TTL expires with no coalescing, roughly how many simultaneous DB queries hit in that 50 ms window?"
+      answer: 100
+      unit: 'queries'
+      tolerance: 0.2
+      explanation: '2,000 req/s × 0.05 s = 100 simultaneous misses before the first reload repopulates Redis.'
+    - type: choice
+      prompt: 'You add request coalescing, and then 1 of the 10 Redis nodes crashes. Assuming consistent hashing and a 95% steady hit ratio, what happens to DB load during the cold-start window?'
+      options:
+        - 'About 10% of keys (~1,000 reads/s) miss temporarily on top of the 500/s baseline (~1,500/s total), staying under the 2,000/s DB ceiling'
+        - 'All 10,000 reads/s hit the database immediately'
+        - 'Zero extra reads hit the database because consistent hashing prevents misses'
+      correct: 0
+      explanation: 'Consistent hashing limits the remapped slice to ~1/10 of traffic (~1,000/s), plus ~500/s normal misses = ~1,500/s.'
+    - type: choice
+      prompt: 'Meanwhile, the pricing team updates the flash-sale price twice in 20 ms. How should the service invalidate the cache?'
+      options:
+        - 'Commit the DB update first, then DELETE the cache key (never blind SET), keeping a short TTL as a safety net'
+        - 'SET the new price in Redis before committing to the DB'
+        - 'Skip invalidation and wait 10 minutes for the TTL'
+      correct: 0
+      explanation: 'DB-first then DELETE avoids out-of-order SET races pinning an old price while TTL bounds residual staleness.'

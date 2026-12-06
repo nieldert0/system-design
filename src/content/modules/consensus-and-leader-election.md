@@ -1,6 +1,7 @@
 ---
 slug: consensus-and-leader-election
 title: Consensus and leader election
+socratic: true
 section: availability
 readFirst:
   - availability-patterns
@@ -94,6 +95,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RaftElectionFlow from '#lib/diagrams/RaftElectionFlow.svelte';
 </script>
 
@@ -157,9 +161,43 @@ Application teams rarely implement consensus. They borrow it from a coordination
 
 A lease does not stop an old leader that does not know it lost the lease. A process can pause for longer than its lease, during a long garbage-collection pause, a VM migration, or a swap storm, and then wake up believing it is still leader. The defence is a <Term id="fencing">fencing</Term> token: every time the lock is granted, the coordination service returns a number that only ever increases. The leader includes it in every write, and the storage remembers the highest token it has seen and rejects anything older. <Src id="kleppmann-fencing" />
 
+<SocraticStep
+label="Spot the GC-pause bug"
+prompt="Worker A takes a 10-second lock from etcd, then freezes in a 15-second garbage-collection pause. At 10 s the lock expires and worker B takes it and writes. At 15 s A wakes, still believing it holds the lock, and sends its write. How do you stop A overwriting B?"
+options={[
+'Have the lock service hand out an increasing fencing token, and have storage reject any write whose token is older than one it has seen',
+'Have A check that its lease is still valid immediately before each write, and abort the write if the lease has expired',
+'Make the lease longer than the worst pause you have measured, say 30 seconds, so it cannot expire while A is paused'
+]}
+correct={0}
+nudge="A can pause between checking its lease and its packet reaching storage. Which party sees the write last, and can still refuse it?"
+devilsAdvocate={{
+		prompt: 'Why is a single Redis `SET NX PX` lock fine for avoiding duplicate work but unsafe for correctness, such as never charging twice?',
+		options: [
+			'An async Redis failover can lose the key so two clients hold it, and without fencing a paused holder still writes after expiry',
+			'Redis evicts keys under memory pressure regardless of their TTL, so the lock can vanish while its holder is still running'
+		],
+		correct: 0,
+		note: 'Efficiency locks can be best-effort; correctness locks need consensus plus a fencing token that storage checks.'
+	}}
+>
+
+A time-based lease alone cannot guarantee mutual exclusion, because a process can pause, or a packet can stall, right after the check. The fix is a token that only increases, such as etcd’s revision, sent with every write and checked by the storage itself. <Src id="kleppmann-fencing" />
+
+</SocraticStep>
+
 ## Worked example
 
 A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeats go every **50 ms**, election timeouts are random in **150 to 300 ms**, and a disk write takes about **2 ms**. A is leader in **term 1**.
+
+<Checkpoint
+	prompt="In this 5-node cluster, how many nodes can fail at once while the survivors can still elect a leader and commit writes?"
+	answer={2}
+	unit="nodes"
+	tolerance={0.01}
+	nudge="Commits and elections both need a strict majority of all 5 nodes, alive or not."
+	explanation="A majority of 5 is 3, so the cluster survives 2 failures. A sixth node would not help: 6 needs 4, which still tolerates only 2."
+/>
 
 **Step 1, a normal write.** A client writes `feature_x = on`. A appends it as entry 41 (term 1) and sends it to B, C, D and E. Within a millisecond on the local network, B and C write it to disk (2 ms) and reply. A now has 3 of 5 copies, itself included, a majority. Entry 41 is committed after about 3 ms; A applies it and answers the client. D and E reply a moment later, which no longer matters for this entry.
 
@@ -211,23 +249,43 @@ A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeat
 
 ### What happens if the leader is alive but slow?
 
+<FollowUpProbe>
+
 Followers only start an election if heartbeats stop, so a slow but alive leader keeps its role and drags latency down. Systems add health checks that make a struggling leader step down, and some, like etcd, have a leader transfer command so an operator can move leadership off a bad machine.
+
+</FollowUpProbe>
 
 ### Can you read from followers?
 
+<FollowUpProbe>
+
 A follower may be behind, so reading from it can return stale data. For a linearizable read, the leader must confirm it is still leader (by hearing from a majority, called a ReadIndex check in Raft) before answering. Many systems offer both: fast, possibly stale follower reads and slower, linearizable leader reads. See [consistency patterns](/modules/consistency-patterns).
+
+</FollowUpProbe>
 
 ### How do you add or remove nodes?
 
+<FollowUpProbe>
+
 Carefully, one at a time, because changing the membership changes what a majority means. Raft handles it with special configuration entries in the log, committed like any other write. Replacing a node is "add the new one, let it catch up, remove the old one", never the reverse, so the cluster is never one failure from losing its majority.
+
+</FollowUpProbe>
 
 ### What is the difference between consensus and a quorum in Dynamo-style stores?
 
+<FollowUpProbe>
+
 Dynamo-style stores (Cassandra, Riak) use read and write quorums (R + W > N) per request, with no leader and no agreed order, so concurrent writes can conflict and must be resolved later. Consensus agrees on a single order of operations through a leader, so there are no conflicts to resolve, at the cost of the leader being a bottleneck and the minority side stopping in a partition.
+
+</FollowUpProbe>
 
 ### Is Byzantine fault tolerance needed?
 
+<FollowUpProbe>
+
 Raft and Paxos assume nodes crash or are slow, never lie. Tolerating nodes that send wrong or malicious messages needs Byzantine fault-tolerant algorithms such as PBFT, which need 3f + 1 nodes for f faults and many more messages. Inside one company's data centre that cost is rarely worth it; blockchains are the main users.
+
+</FollowUpProbe>
 
 ## Go deeper
 

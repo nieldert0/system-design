@@ -1,6 +1,7 @@
 ---
 slug: tcp-and-udp
 title: TCP and UDP
+socratic: true
 section: networking
 readFirst:
   - how-the-internet-works
@@ -92,6 +93,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TcpFlow from '#lib/diagrams/TcpFlow.svelte';
 	import UdpFlow from '#lib/diagrams/UdpFlow.svelte';
 </script>
@@ -131,6 +135,31 @@ Two different brakes limit how much unacknowledged data the sender may have in f
 
 The amount in flight is capped by the smaller of the two windows, so throughput is at most window ÷ RTT. A 64 KB window over a 100 ms path can never exceed 640 KB/s, however fat the link. <Src id="wiki-tcp" />
 
+<SocraticStep
+label="Predict TCP vs. UDP under packet loss"
+prompt="You are building a live voice-and-video call app (like Zoom or Discord) for mobile users on spotty 4G networks with 2% packet loss and 80 ms RTT. Why does running raw live audio frames over TCP make calls feel laggy and stuttery compared to UDP?"
+options={[
+'One lost packet stalls every newer audio packet behind it until the retransmit arrives a round trip later; UDP lets the app skip the gap and play on',
+'TCP adds a 40-byte header to every packet, so each 20 ms audio frame needs about twice the bandwidth on the 4G link',
+'TCP must redo its three-way handshake after each lost packet, adding a full 80 ms round trip before audio resumes'
+]}
+correct={0}
+nudge="In a live conversation, is a 20 ms audio slice from 300 ms ago still useful by the time TCP retransmits it — and what happens to the _new_ audio packets waiting behind it in the kernel buffer?"
+devilsAdvocate={{
+		prompt: 'If UDP avoids head-of-line blocking, why did the web adopt **QUIC (HTTP/3)** over UDP instead of just using plain UDP for web pages?',
+		options: [
+			'Pages still need reliability, encryption and congestion control; QUIC builds them per stream on UDP, so a loss stalls only its own stream',
+			'Middleboxes drop plain UDP on port 443, so QUIC wraps each datagram in a TCP-like header that firewalls let through'
+		],
+		correct: 0,
+		note: 'UDP is not just for "fire and forget" media — it is also the substrate for modern custom transports like QUIC that fix TCP’s ossified kernel limitations.'
+	}}
+>
+
+In real-time media and fast-paced games, **freshness beats completeness**: a late packet is worse than a lost packet. Over UDP, the application controls its own jitter buffer, forward error correction, or selective retransmission without being held hostage by TCP's kernel-level ordering. <Src id="primer" />
+
+</SocraticStep>
+
 ### UDP
 
 UDP sends each datagram on its own. There is no setup, no state on the server per client, and no waiting. The application decides what to do about loss: a voice call just plays on, a game sends the latest position and ignores the old one, and a protocol like DNS simply asks again after a timeout. UDP can also broadcast to every machine on a local network, which DHCP (the protocol that hands a new device its IP address) relies on: a new laptop has no IP address yet, so it cannot open a TCP connection, but it can shout "is there a DHCP server?" to the whole subnet. <Src id="primer" />
@@ -145,11 +174,45 @@ UDP sends each datagram on its own. There is no setup, no state on the server pe
 
 Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as Memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
 
+<SocraticStep
+label="Diagnose a short-lived connection storm"
+prompt="A fleet of API servers makes 15,000 requests/second to an internal Postgres/Redis proxy, opening a brand-new TCP connection for every single request and closing it right after. Within seconds, latency spikes and new connections fail with `EADDRNOTAVAIL`. What caused the outage and what fixes it?"
+options={[
+'A connection per request burns handshakes and leaves each closed socket in `TIME_WAIT`, exhausting ephemeral ports; a persistent connection pool fixes both',
+'SYNs arrive faster than the proxy calls `accept()`, so its listen backlog overflows; raising `somaxconn` on the proxy fixes it',
+'The Nagle algorithm batches the tiny requests and delays each by up to 200 ms; setting `TCP_NODELAY` on every socket fixes it'
+]}
+correct={0}
+nudge="If a client opens 5,000 connections/s to the same backend IP:port and each closed socket stays in `TIME_WAIT` for 60 seconds, how many ephemeral ports are occupied at steady state (`5,000 × 60`)?"
+devilsAdvocate={{
+		prompt: 'Once you add a connection pool, why should you STILL cap its maximum size (say 50–200 connections per service instance) instead of letting it grow unbounded?',
+		options: [
+			'An unbounded pool lets a spike open thousands of backend connections, exhausting database memory and CPU; a cap applies back pressure',
+			'Each pooled connection reserves a fixed slice of link bandwidth, so too many of them starve the requests actually running'
+		],
+		correct: 0,
+		note: 'Connection pooling solves both extremes: avoiding per-request handshake/TIME_WAIT storms AND capping peak concurrency on stateful backends.'
+	}}
+>
+
+**Connection pooling** (and HTTP keep-alive) amortizes the TCP handshake and slow-start ramp across thousands of requests while capping socket memory and file descriptors on stateful backends like Postgres, MySQL, and memcached. <Src id="primer" />
+
+</SocraticStep>
+
 ## Worked example
 
 An API service handles **5,000 requests a second**. Each request makes one query to a PostgreSQL database in the same data centre, **2 ms** round trip away. The query itself takes 3 ms.
 
 **Step 1, a new connection per request.** Every request pays the TCP handshake (one RTT, 2 ms), then, because the database requires TLS, a TLS 1.3 handshake (another 2 ms plus some CPU for key exchange), then the PostgreSQL login exchange (the client sends credentials and the server replies that the session is ready, roughly one more RTT, 2 ms). The query is 2 ms of RTT plus 3 ms of work. Total: about **11 ms**, of which only 5 is the query. The database sets up and tears down 5,000 connections a second; PostgreSQL starts a whole operating-system process per connection, so it spends a large share of its CPU on connection churn. And every closed connection sits in TIME_WAIT on the client for about 60 seconds. Spread over 20 app servers, each one opens 250 connections a second, so 250 × 60 = **15,000** of its sockets (each open connection is one socket) sit in TIME_WAIT. That is more than half of the roughly 28,000 local ports in Linux's default ephemeral range (`ip_local_port_range` 32768 to 60999), and the limit applies per client IP talking to one database address and port. Uneven traffic, or a single busy host such as a batch worker doing 1,000 connections a second (60,000 in TIME_WAIT), runs out of ports.
+
+<Checkpoint
+	prompt="With a pool, each query holds a connection for about 5 ms. At 5,000 requests a second, how many connections are in use on average across the fleet?"
+	answer={25}
+	unit="connections"
+	tolerance={0.1}
+	nudge="Little's law: items in use = arrival rate × time each is held. Convert 5 ms to seconds first."
+	explanation="5,000/s × 0.005 s = 25 connections on average, so a pool of 10 per server across 20 servers (200) leaves plenty of headroom."
+/>
 
 **Step 2, add a connection pool.** Each of the 20 app servers keeps a pool of 10 open connections, 200 in total. A request borrows one, runs the query, and returns it. Latency drops to **5 ms**. The database holds 200 steady connections instead of creating 5,000 a second. Is 10 per server enough? By <Term id="littles-law">Little's law</Term>, connections in use = arrival rate × time held = 5,000/s × 0.005 s = **25** on average across the fleet, so 200 leaves plenty of headroom for bursts.
 
@@ -193,19 +256,35 @@ TCP suits work where every byte must arrive and a little delay is fine: web page
 
 ### Why does a game use UDP instead of TCP?
 
+<FollowUpProbe>
+
 A game sends the player's position perhaps 30 times a second. If one update is lost, the next one, 33 ms later, replaces it anyway. TCP would hold every later update until the lost one was resent, adding a whole RTT of stutter for data nobody needs. Games send over UDP and add only the reliability they need, such as acknowledging important events like "player picked up item".
+
+</FollowUpProbe>
 
 ### What is head-of-line blocking, and how does HTTP/3 fix it?
 
+<FollowUpProbe>
+
 TCP delivers bytes strictly in order, so a lost packet blocks everything behind it, even data from unrelated HTTP/2 streams on the same connection. QUIC keeps sequence numbers per stream, so a loss only stalls the stream it belongs to. HTTP/3 is HTTP over QUIC.
+
+</FollowUpProbe>
 
 ### How many TCP connections can one server hold?
 
+<FollowUpProbe>
+
 The limit is memory and file descriptors, not ports: a connection is identified by four values, so one server port can accept connections from millions of client address and port pairs. Well-tuned servers hold hundreds of thousands to a few million idle connections. Raise the file-descriptor limit (`ulimit -n`) and keep per-connection buffers small.
+
+</FollowUpProbe>
 
 ### How do you make UDP reliable when you need it?
 
+<FollowUpProbe>
+
 Add sequence numbers, acknowledgements and retransmission for the messages that matter, and a timeout per request. DNS just retries the query. QUIC is the fully general answer: it rebuilds TCP's guarantees on UDP.
+
+</FollowUpProbe>
 
 ## Go deeper
 
