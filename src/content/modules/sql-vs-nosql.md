@@ -1,6 +1,7 @@
 ---
 slug: sql-vs-nosql
 title: SQL vs NoSQL
+socratic: true
 section: databases
 readFirst:
   - relational-and-acid
@@ -78,6 +79,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 </script>
 
 Choosing between SQL and NoSQL is not about which is better but which fits each piece of data. A relational database gives structure, joins and transactions; a NoSQL store gives up some of that to scale out more easily or to fit a looser data shape. Most real systems use both.
@@ -146,6 +149,15 @@ An online shop with 2 million daily users. We go through its data one dataset at
 
 **Shopping carts and sessions.** Read and rewritten on every page view, about **40,000 operations/s** at peak, always by `cart:{user_id}`, expiring after 7 days of inactivity. No joins, no cross-cart transactions. **Decision: Redis** with a 7-day <Term id="ttl">TTL</Term>, or DynamoDB if carts must survive a cache failure. When a user checks out, the cart becomes an order in PostgreSQL in one transaction. The TTL and eviction behaviour here is covered in [cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
+<Checkpoint
+	prompt="Clickstream: 50,000 events a second at 500 bytes each, kept 90 days. Roughly how many terabytes is that?"
+	answer={194}
+	unit="TB"
+	tolerance={0.05}
+	nudge="Bytes a second, times the 86,400 seconds in a day, times 90."
+	explanation="50,000 × 500 B = 25 MB/s ≈ 2.16 TB a day; × 90 ≈ 190 TB. That rules out one PostgreSQL primary."
+/>
+
 **Clickstream.** **50,000 events/s**, about 500 bytes each, so about 2 TB a day; append-only; read as "this user's events in a time range" for recommendations; kept 90 days, about **190 TB** (2.16 TB a day × 90). That is 10 times one primary's write capacity and far beyond one machine's disk, with no joins or updates. **Decision: Cassandra**, partitioned by `(user_id, day)` with a 90-day TTL, or a stream to [object storage](/modules/object-storage) for [batch analytics](/modules/batch-and-stream-processing).
 
 **Result.** Four stores: PostgreSQL, Elasticsearch, Redis and Cassandra. That is polyglot persistence, and each extra store is a real cost: the catalogue now exists in two places, so CDC lag means a price change can take a second or two to appear in search results. We accept that because it buys something, and we did not add a fifth store for the catalogue itself.
@@ -189,19 +201,35 @@ An online shop with 2 million daily users. We go through its data one dataset at
 
 ### Can you start with SQL and move to NoSQL later?
 
+<FollowUpProbe>
+
 Yes, and that is the usual path. Start with a relational database, find the dataset that outgrows it (often events, logs or feeds), and move just that one. The migration is: dual-write or stream changes to the new store, backfill history, compare results, switch reads, then stop the old writes. Moving the other way is harder, because NoSQL data often lacks the structure a relational schema needs.
+
+</FollowUpProbe>
 
 ### Is NoSQL faster than SQL?
 
+<FollowUpProbe>
+
 Not in general. A single-key read from a well-indexed relational table and from a key-value store both take about a millisecond. NoSQL stores are faster at scale for the patterns they are designed for, because they partition across nodes and skip work like joins and constraint checks. For an ad hoc query, a relational database is usually much faster, because a NoSQL store may have to scan everything.
+
+</FollowUpProbe>
 
 ### How do you keep two stores consistent?
 
+<FollowUpProbe>
+
 Have one source of truth and derive the others from it. Write to the primary store, then propagate changes with change data capture from its log (for example Debezium into Kafka) rather than writing to both from the app, which loses updates when one write fails. Accept and monitor the lag, and have a way to rebuild the derived store from the source.
+
+</FollowUpProbe>
 
 ### What about NewSQL or distributed SQL?
 
+<FollowUpProbe>
+
 Databases such as Google Spanner, CockroachDB and YugabyteDB keep SQL and ACID transactions while partitioning and replicating data across nodes automatically, so writes scale horizontally. The costs are higher write latency, because each commit needs a consensus round between replicas, often a few milliseconds and more across regions, and less mature tooling than PostgreSQL or MySQL. They fit when you need both relational guarantees and more write capacity than one primary.
+
+</FollowUpProbe>
 
 ## Go deeper
 

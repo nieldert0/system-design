@@ -1,6 +1,7 @@
 ---
 slug: nosql-types
 title: NoSQL types
+socratic: true
 section: databases
 readFirst:
   - relational-and-acid
@@ -83,6 +84,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import NoSqlShapes from '#lib/diagrams/NoSqlShapes.svelte';
 </script>
 
@@ -122,6 +126,31 @@ The cost is relationships between documents. If many orders reference one custom
 
 Examples: MongoDB, Couchbase, Firestore, Amazon DocumentDB.
 
+<SocraticStep
+label="Embed or reference?"
+prompt="A MongoDB app (16 MB document limit) has two relationships: an order with 3 to 10 line items, and a viral post that can collect 500,000 comments. How should each be modelled?"
+options={[
+'Embed line items in the order; keep comments in their own collection with a `post_id`',
+'Embed both, so each page is one document read and no second query is ever needed',
+'Reference both, so neither document can grow and every relationship works the same way'
+]}
+correct={0}
+nudge="Two questions for each: is the child list bounded, and is it always read with the parent?"
+devilsAdvocate={{
+		prompt: 'The order embeds a copy of the shipping address. The user later moves. Should past orders change?',
+		options: [
+			'No: an order records where it shipped at the time, so the embedded copy is correct',
+			'Yes: past orders should follow the user’s current address, or receipts disagree with the profile'
+		],
+		correct: 0,
+		note: 'Embed bounded, owned data and point-in-time snapshots; reference unbounded or shared data.'
+	}}
+>
+
+Embed when the children are bounded, owned by the parent and read with it, such as line items or a snapshot of an address. Reference when the list is unbounded, written by many people, or shared, such as comments or followers. <Src id="wiki-nosql" />
+
+</SocraticStep>
+
 ### Wide column stores
 
 The model is a nested map: **row key → (column name → value)**. Columns are grouped in *column families*, the closest thing to a table. Each row can have different columns, often thousands, and each value carries a timestamp used for versioning and for resolving conflicting writes. <Src id="primer" />
@@ -133,6 +162,31 @@ Under the hood most wide column stores use an **<Term id="lsm-tree">LSM tree</Te
 The rule of data modelling is **one table per query**. You list your queries first, then design a table whose partition key and sort order answer each one with a single partition read. A second query pattern usually means a second table holding the same data, written by the application at the same time.
 
 Examples: Apache Cassandra, ScyllaDB, HBase, Google Bigtable.
+
+<SocraticStep
+label="Design a partition key for chat history"
+prompt="Cassandra holds billions of chat messages. The main query is the latest 50 in one channel, and busy channels collect millions of messages over years. Which primary key avoids both scatter-gather reads and partitions that grow forever?"
+options={[
+'`((channel_id, month), message_id)`, newest first',
+'`((channel_id), message_id)`, newest first',
+'`((message_id), channel_id)`, newest first'
+]}
+correct={0}
+nudge="Keyed by message, one channel’s messages scatter over every node. Keyed by channel alone, a busy channel’s partition grows without limit. What bounds it while keeping one read per channel?"
+devilsAdvocate={{
+		prompt: 'The current month’s bucket has only 10 messages, but the user wants the latest 50. What happens?',
+		options: [
+			'The app reads the 10, sees it is short, and makes one more read of the previous month’s bucket',
+			'Cassandra merges the earlier buckets itself, since they share the same channel_id in the partition key'
+		],
+		correct: 0,
+		note: 'A composite partition key (entity, time bucket) bounds partition size and keeps each read on one node.'
+	}}
+>
+
+Keying by `(channel_id, month)` puts one channel’s month on one partition, sorted newest first, so the latest 50 is one slice on one node, and no busy channel grows a partition big enough to stall compaction. <Src id="wiki-nosql" />
+
+</SocraticStep>
 
 ### Graph databases
 
@@ -149,6 +203,15 @@ Leaderless stores (no single node is in charge, so a client may write to any rep
 ## Worked example
 
 The chat app: **2 billion messages a day** (about 23,000/s on average, **70,000/s** at peak), each a row of about 500 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones. This is the message history of a [chat system](/modules/chat-system).
+
+<Checkpoint
+	prompt="2 billion messages a day at about 500 bytes each. Roughly how many terabytes a day is that, before replication?"
+	answer={1}
+	unit="TB"
+	tolerance={0.05}
+	nudge="Multiply, then count powers of ten: 10^12 bytes is a terabyte."
+	explanation="2 × 10^9 × 500 = 10^12 bytes, 1 TB a day: about 1.1 PB a year with three replicas."
+/>
 
 **Step 1, volume.** 2 billion × 500 bytes = **1 TB a day**, about 365 TB a year, and 1.1 PB with three replicas before compression. At roughly 2 TB of data per node, that is around 550 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
 
@@ -209,19 +272,35 @@ The `timeuuid` type is a UUID with the timestamp baked into its leading bits, so
 
 ### How do you do a join in a NoSQL database?
 
+<FollowUpProbe>
+
 Mostly, you avoid needing one. Embed related data in the same document or partition when it is read together, duplicate fields that are read often, and keep one table per query. When you must combine data, fetch from both in application code, which is fine for small sets and expensive for big ones. If most of your queries are joins, that is a sign the data belongs in a relational database.
+
+</FollowUpProbe>
 
 ### What is a hot partition and how do you fix it?
 
+<FollowUpProbe>
+
 One partition key that gets far more traffic than the rest, for example one celebrity's feed or today's date as a key. Because all its data lives on the same few replicas, those nodes saturate while others idle, and in DynamoDB the partition gets throttled. Fix it by adding a component to the key, such as a time bucket or a random suffix from 0 to 9, and reading all suffixes when needed, or by caching the hot item.
+
+</FollowUpProbe>
 
 ### Why are writes so fast in Cassandra?
 
+<FollowUpProbe>
+
 Because a write is an append to the commit log plus an insert into an in-memory table, with no read and no in-place update. Sorting and merging happen later in compaction. That makes writes sequential I/O, so a node can take tens of thousands per second. The cost moves to reads, which may consult several files, and to compaction, which uses background disk and CPU.
+
+</FollowUpProbe>
 
 ### Can NoSQL databases do transactions?
 
+<FollowUpProbe>
+
 Some, within limits. MongoDB has multi-document ACID transactions, DynamoDB has `TransactWriteItems` for up to 100 items, and Cassandra has lightweight transactions (`IF NOT EXISTS`, using Paxos, the [consensus protocol](/modules/consensus-and-leader-election) that makes replicas agree) for compare-and-set on one partition, at several times the latency of a normal write. None are designed for every request to be a big transaction; if that is your workload, use SQL.
+
+</FollowUpProbe>
 
 ## Go deeper
 

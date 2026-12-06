@@ -1,6 +1,7 @@
 ---
 slug: federation-sharding-denormalization
 title: Federation, sharding and denormalization
+socratic: true
 section: databases
 readFirst:
   - replication
@@ -77,6 +78,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import FederationSplit from '#lib/diagrams/FederationSplit.svelte';
 	import ShardRoutingFlow from '#lib/diagrams/ShardRoutingFlow.svelte';
 </script>
@@ -134,6 +137,15 @@ It pays off when reads vastly outnumber writes, which is common: reads often out
 A B2B project-management app runs on one PostgreSQL primary. Peak load is **12,000 writes/s**; one database server handles about **5,000 writes/s**. Data is **4 TB** and growing 100 GB a month. Almost every query is scoped to one company.
 
 **Step 1, federation first.** The app has three areas: accounts and billing (5% of writes), projects and tasks (85%), and notifications (10%). Moving accounts and notifications into their own databases takes 15% of writes, 1,800/s, off the main primary. It is now at 10,200 writes/s, still double its limit. Federation helped but cannot fix it, because one area is most of the load.
+
+<Checkpoint
+	prompt="After federation the projects-and-tasks primary takes 10,200 writes a second. Sharded evenly over 4 servers, how many writes a second does each take?"
+	answer={2550}
+	unit="writes/s"
+	tolerance={0.05}
+	nudge="An even spread divides the load by the number of shards."
+	explanation="10,200 ÷ 4 = 2,550 writes a second each, well under the 5,000 limit, as long as no tenant is a whale."
+/>
 
 **Step 2, shard projects and tasks by `company_id`.** Every task query includes `company_id`, so each hits one shard, and joins between a company's projects and tasks stay local. With 4 shards and an even spread, each takes 10,200 ÷ 4 = **2,550 writes/s** and about 1 TB, well under the 5,000 limit. We hash `company_id` onto 64 logical shards placed on 4 physical servers, so later we can move logical shards to new servers without rehashing.
 
@@ -196,23 +208,43 @@ A B2B project-management app runs on one PostgreSQL primary. Peak load is **12,0
 
 ### How do you reshard when a shard gets full?
 
+<FollowUpProbe>
+
 Ideally, you never rehash rows: you start with many logical shards (say 256) on a few servers and move whole logical shards to new servers. The move is copy the shard, stream changes made during the copy, briefly pause writes to it, switch the routing entry, and resume. Vitess and MongoDB automate this; with homegrown sharding it is a planned migration.
+
+</FollowUpProbe>
 
 ### How do you generate unique ids across shards?
 
+<FollowUpProbe>
+
 Not with each shard's auto-increment, which collides. Use UUIDs (simple, but random and 128 bits), or a <Term id="snowflake-id">Snowflake-style id</Term> made of a timestamp, a machine or shard number, and a sequence. Embedding the shard number in the id, as Instagram did, also tells you where a row lives without a lookup. This is the problem [unique ID generation](/modules/unique-id-generation) solves in depth.
+
+</FollowUpProbe>
 
 ### How do you handle a query that needs data from every shard?
 
+<FollowUpProbe>
+
 Avoid it on the hot path. Scatter-gather is fine for rare admin queries. For frequent ones, maintain a separate read model: stream changes into a [search index](/modules/search-and-inverted-indexes), an analytics store, or a denormalized table sharded by the other key. For example, keep orders sharded by `user_id` and a copy sharded by `merchant_id` for the merchant dashboard.
+
+</FollowUpProbe>
 
 ### When would you denormalize instead of adding a cache?
 
+<FollowUpProbe>
+
 When the expensive part is the join itself and the data is read on almost every request, so storing the result as part of the row is simpler than invalidating a [cache](/modules/cache-strategies-and-eviction). A cache keeps the normalized source of truth and adds a layer that can be stale; denormalization changes the source of truth. Many systems do both.
+
+</FollowUpProbe>
 
 ### How do you do a transaction across two shards?
 
+<FollowUpProbe>
+
 Avoid needing one by choosing a shard key that keeps related rows together. When unavoidable, use <Term id="two-phase-commit">two-phase commit</Term> if the database supports it (Citus and Vitess have options), or a saga of local transactions with compensating actions. See [relational databases and ACID](/modules/relational-and-acid), and [distributed transactions](/modules/distributed-transactions) for the protocols themselves.
+
+</FollowUpProbe>
 
 ## Go deeper
 

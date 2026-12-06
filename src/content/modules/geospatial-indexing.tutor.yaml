@@ -474,11 +474,11 @@ capstone:
       correct: 0
       explanation: 'The restaurant sits across a cell edge; neighbours fix that.'
     - type: numeric
-      prompt: 'Nine cells of 1.2 km × 1.2 km downtown at 500 per km². About how many candidates?'
-      answer: 6480
+      prompt: 'Nine precision-6 cells (1.22 km × 0.61 km each) downtown, at 500 restaurants per km². About how many candidates?'
+      answer: 3350
       unit: 'restaurants'
-      tolerance: 0.02
-      explanation: '3.6 km × 3.6 km = 12.96 km² × 500 ≈ 6,480 candidates.'
+      tolerance: 0.05
+      explanation: 'One cell is 1.22 × 0.61 ≈ 0.74 km², so nine cover about 6.7 km², × 500 ≈ 3,350 candidates.'
     - type: choice
       prompt: 'How do you turn candidates into results?'
       options:

@@ -1,6 +1,7 @@
 ---
 slug: consistent-hashing
 title: Consistent hashing
+socratic: true
 section: databases
 readFirst:
   - federation-sharding-denormalization
@@ -77,6 +78,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import HashRingFlow from '#lib/diagrams/HashRingFlow.svelte';
 </script>
 
@@ -113,9 +117,59 @@ With only a few servers placed at random, the arcs between them are uneven. With
 
 How even does it get? A server's share is the sum of its v arcs, and the spread of a sum of v random terms shrinks as the square root of v, so the *relative* imbalance falls roughly like 1/√v. In practice, 100 to 200 virtual nodes per server keep every server within about 10% of the average, at the cost of a lookup table of a few thousand entries, which is trivial.
 
+<SocraticStep
+label="Predict the failure without virtual nodes"
+prompt="A 10-node cache ring has one position per server and no virtual nodes. Every server runs at 65% CPU at peak. Server 4 crashes. What happens next?"
+options={[
+'All of server 4’s keys fall to its one clockwise neighbour, which goes past 100% CPU and may fail in turn',
+'Its keys spread evenly over the 9 survivors, adding about 7% CPU each, and the cluster carries on as normal',
+'The ring is rebuilt for 9 nodes, so about 90% of keys move and the cache misses almost everything for minutes'
+]}
+correct={0}
+nudge="Without virtual nodes, server 4 owns one contiguous arc. Which server is the next clockwise stop for every key in it?"
+devilsAdvocate={{
+		prompt: 'If more virtual nodes balance load better, why not give each server 50,000 on a 500-node cluster?',
+		options: [
+			'That is 25 million ring entries to store, sort and send to every client on each change, while 100 to 200 per server already balance well',
+			'Hash rings use 32-bit positions, so 25 million points collide constantly and keys land on the wrong servers'
+		],
+		correct: 0,
+		note: 'Returns diminish quickly: 100 to 200 virtual nodes per server is the usual balance between even load and small metadata.'
+	}}
+>
+
+Virtual nodes turn a shock to one neighbour into a small ripple across the fleet: with many positions per server, losing one adds about 1/9 of its load to each of 9 survivors, taking 65% CPU to about 72% instead of 130%. <Src id="dynamo" />
+
+</SocraticStep>
+
 ### Replication on the ring
 
 To store each key on R servers for durability, keep walking clockwise past the first owner and also store the key on the next R − 1 *distinct physical* servers. Amazon's Dynamo calls this list the **preference list**. Skipping virtual nodes that belong to a server already on the list guarantees the R copies are on R different machines, and rack-aware placement can go further and put them in different racks or zones. <Src id="dynamo" />
+
+<SocraticStep
+label="Fix two ring bugs at once"
+prompt="Two incidents in one day. (1) One celebrity key gets 50,000 reads a second and melts its node. (2) With 3 replicas per key, a disk failure loses two copies at once, because two consecutive virtual nodes clockwise belonged to the same server. What fixes both?"
+options={[
+'Skip virtual nodes whose server is already chosen when picking replicas; and copy or cache the hot key, since no ring change splits one key',
+'Double the virtual nodes per server, which spreads the hot key over more servers and makes repeated owners in a row less likely',
+'Move from a ring to rendezvous hashing, which gives every key a distinct server per replica and spreads each key’s reads evenly'
+]}
+correct={0}
+nudge="One key hashes to one point however many nodes exist. And when walking clockwise for 3 replicas, what should you check before taking the next one?"
+devilsAdvocate={{
+		prompt: 'If you split a hot key into 10 copies (`user:42#0` to `#9`) on different nodes, what new cost do you take on?',
+		options: [
+			'Each update must reach all 10 copies, or each read must gather from 10 nodes, so do it only for keys you know are hot',
+			'The copies land next to each other on the ring, so they all end up on the same server and nothing is spread out'
+		],
+		correct: 0,
+		note: 'Copy or cache only the keys you have measured as hot; never split every key.'
+	}}
+>
+
+Two rules go with consistent hashing. When collecting replicas clockwise, skip any virtual node whose server, or zone, is already in the list. And the ring balances keys, not traffic per key: a single hot key needs copies, replicas or a local cache. <Src id="dynamo" />
+
+</SocraticStep>
 
 ### Alternatives
 
@@ -126,6 +180,15 @@ To store each key on R servers for durability, keep walking clockwise past the f
 ## Worked example
 
 A cache cluster has **4 nodes** and serves **10,000 reads/s** with a 95% <Term id="hit-ratio">hit ratio</Term>, so the database sees **500 reads/s**. It can take about 2,500 before latency suffers. We add a fifth node.
+
+<Checkpoint
+	prompt="With `hash mod N`, a key stays put only if hash mod 4 equals hash mod 5, true for about 1 key in 5. Right after adding the node, roughly how many reads a second miss and go to the database?"
+	answer={8000}
+	unit="reads/s"
+	tolerance={0.1}
+	nudge="If 1 in 5 keys stays, what fraction moves? Those reads all miss until the cache refills."
+	explanation="About 80% of keys move, so 10,000 × 0.8 = 8,000 reads a second hit the database: more than three times its limit."
+/>
 
 **Step 1, mod-N.** A key stays on the same node only if `hash mod 4 = hash mod 5`, which holds for about 1 in 5 keys. So about **80% of keys move**. Right after the change, about 80% of reads miss: 10,000 × 0.8 = **8,000 reads/s** go to the database, more than three times its limit. Even if it survives, the cache takes minutes to refill.
 
@@ -170,19 +233,35 @@ A cache cluster has **4 nodes** and serves **10,000 reads/s** with a 95% <Term i
 
 ### How many virtual nodes should each server have?
 
+<FollowUpProbe>
+
 Enough for even load, few enough to keep metadata and per-range work small. For a stateless cache, 100 to 200 per server is a common choice and keeps imbalance around 10%. For databases that repair and stream per range, fewer, smarter tokens are better, which is why Cassandra moved to 16 with deliberate token allocation.
+
+</FollowUpProbe>
 
 ### What happens to data when a node joins?
 
+<FollowUpProbe>
+
 The new node takes ownership of its ranges, and the data for those ranges must be copied to it before it serves reads. A database streams the ranges from the current owners and only then switches ownership. A cache usually just starts empty for those keys and lets misses refill it, so you add nodes at quiet times or warm them first.
+
+</FollowUpProbe>
 
 ### How do clients know where the ring's servers are?
 
+<FollowUpProbe>
+
 Either every client holds the ring and gets updates from a config service or a gossip protocol (nodes swap state with random peers until every member agrees on the current membership), or clients talk to any node or a proxy, which forwards to the owner. Cassandra drivers are token-aware and route straight to a replica without a hop. Redis Cluster replies with a `MOVED` redirect when a client asks the wrong node, and the client updates its slot map.
+
+</FollowUpProbe>
 
 ### How is consistent hashing different from range partitioning?
 
+<FollowUpProbe>
+
 Range partitioning gives each node a contiguous range of keys, such as A to F. Range scans are cheap, but new keys that sort together, like timestamps, all land on one node and make it hot. Hash partitioning, which is what consistent hashing does, spreads keys evenly but loses order. Bigtable and HBase use ranges; Cassandra and DynamoDB use hashes.
+
+</FollowUpProbe>
 
 ## Go deeper
 
