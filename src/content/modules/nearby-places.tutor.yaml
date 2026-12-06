@@ -1,0 +1,489 @@
+module: nearby-places
+
+subskills:
+  - id: load-shape
+    title: Requirements and capacity
+    sectionAnchor: capacity-estimates
+    intro: 'Searches outnumber business edits by thousands to one, and the geo index is only a few GB. Those two facts justify replicated, in-memory search and edits that arrive a little late.'
+  - id: service-split
+    title: Search vs business service
+    sectionAnchor: high-level-design
+    intro: 'The search service holds the in-memory index and returns ranked IDs; the business service serves details by ID from a cache and database and takes owner writes. They scale and fail independently.'
+  - id: search-path
+    title: Precision, sparse areas and ranking
+    sectionAnchor: deep-dives
+    intro: 'Pick a cell size near the radius, read the cell and neighbours, filter by exact distance, and widen ring by ring if too few results. Rank by distance and rating, and paginate with a cursor over saved results.'
+  - id: caching
+    title: Caching by cell
+    sectionAnchor: deep-dives
+    intro: 'Exact coordinates almost never repeat, so cache candidate lists by cell, radius bucket and category, and business details by ID. The exact-distance filter runs per request.'
+  - id: freshness
+    title: Keeping the index fresh
+    sectionAnchor: deep-dives
+    intro: 'Edits go to the database; search servers apply a change stream within seconds, load periodic snapshots, or both. Servers rebuild a few at a time so search never goes down.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [load-shape]
+    prompt: 'Which best describes the load on a nearby places service?'
+    options:
+      - 'Mostly reads; edits are rare'
+      - 'Mostly writes; reads are rare'
+      - 'Equal reads and writes'
+      - 'Only batch jobs, no users'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [caching]
+    prompt: 'Search results are cached by exact `lat,lng`. What will the hit ratio be like?'
+    options:
+      - 'High, because users search the same places'
+      - 'Near zero, because coordinates rarely repeat'
+      - 'Exactly 50%, half new and half repeated'
+      - 'High, but only in rural areas'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [search-path]
+    prompt: 'A 1 km search in a village returns 1 place. What should happen?'
+    options:
+      - 'Return the one place and stop'
+      - 'Widen the search until there are enough'
+      - 'Return an error to the user'
+      - 'Rebuild the index for that village'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [freshness, service-split]
+    prompt: 'The business database goes down for 10 minutes. What do users notice?'
+    options:
+      - 'All searches fail until it returns'
+      - 'Searches return stale results forever'
+      - 'Searches work; edits and some details fail'
+      - 'Nothing at all, edits included'
+    correct: 2
+
+probes:
+  # --- load-shape ---
+  - id: load-1
+    subskill: load-shape
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '200 million businesses at 32 bytes each in the geo index. How many GB is that (1 GB = 1,000,000,000 bytes)?'
+    answer: 6.4
+    unit: 'GB'
+    tolerance: 0.02
+    misconceptions:
+      - min: 6300
+        max: 6500
+        tag: unit-slip
+        followUp:
+          prompt: 'Is 6,400,000,000 bytes about 6.4 GB or 6,400 GB?'
+          options:
+            - 'About 6.4 GB'
+            - 'About 6,400 GB'
+          correct: 0
+    defaultFollowUp:
+      prompt: '200,000,000 × 32 = 6,400,000,000 bytes. Divide by a billion?'
+      options:
+        - '6.4'
+        - '64'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'So is a full index on every search server wasteful?'
+      options:
+        - 'No; 6.4 GB is cheap and removes a network hop'
+        - 'Yes; it must always be sharded across servers'
+      correct: 0
+      explanation: 'Small, read-heavy data is cheapest to replicate everywhere; sharding would add fan-out and hot spots.'
+    microExplanation: '200,000,000 × 32 bytes = 6.4 GB, small enough for every search server to hold in memory.'
+    referenceAnchor: capacity-estimates
+
+  - id: load-2
+    subskill: load-shape
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why can business edits take minutes to appear in search?'
+    options:
+      - text: 'Owners rarely need instant updates, and it frees reads'
+      - text: 'Databases cannot accept writes during searches'
+        misconceptionTag: db-locks
+        followUp:
+          prompt: 'Can a database accept writes while serving reads?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'Edits must be approved by every user first'
+        misconceptionTag: user-approval
+        followUp:
+          prompt: 'Do users approve a business''s opening hours?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'The requirement allows minutes of delay, so searches never wait on writes and indexes can be updated in batches.'
+    referenceAnchor: requirements
+
+  # --- service-split ---
+  - id: split-1
+    subskill: service-split
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why keep business details out of the search service''s memory?'
+    options:
+      - text: 'Details are large and rich; search needs only a few fields'
+      - text: 'The search service is not allowed to use any memory'
+        misconceptionTag: no-memory
+        followUp:
+          prompt: 'Does the search service already keep an index in memory?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'Details change every second, so they cannot be held'
+        misconceptionTag: details-volatile
+        followUp:
+          prompt: 'How often do opening hours and addresses change?'
+          options:
+            - 'Rarely'
+            - 'Every second'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Does the split add latency for users?'
+      options:
+        - 'Little; details load only for tapped results'
+        - 'A lot; every result makes its own detail call'
+      correct: 0
+      explanation: 'The search response carries enough to draw the list; full details are fetched only for the one business a user opens.'
+    microExplanation: 'Search keeps ID, coordinates, category and rating. Photos, hours and descriptions belong to the business service.'
+    referenceAnchor: high-level-design
+
+  - id: split-2
+    subskill: service-split
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'The business database primary fails. What happens to searches?'
+    options:
+      - text: 'They keep working from the in-memory index'
+      - text: 'They all fail until the database is back'
+        misconceptionTag: search-needs-db
+        followUp:
+          prompt: 'Does a search read the database, or the index in memory?'
+          options:
+            - 'The index in memory'
+            - 'The database'
+          correct: 0
+      - text: 'They return results from the wrong city'
+        misconceptionTag: wrong-city
+        followUp:
+          prompt: 'Does losing the database change any coordinates in memory?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Search servers hold their own index. Only edits and detail cache misses depend on the database.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  # --- search-path ---
+  - id: path-1
+    subskill: search-path
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Results are ranked purely by distance; closest first."'
+    options:
+      - text: 'A 2-star café 50 m away beats a 5-star one at 200 m'
+      - text: 'Distance cannot be computed for every candidate'
+        misconceptionTag: distance-costly
+        followUp:
+          prompt: 'Is computing distance for a few thousand candidates expensive?'
+          options:
+            - 'No, it is cheap'
+            - 'Yes, very'
+          correct: 0
+      - text: 'Results should be sorted by business name'
+        misconceptionTag: alpha-sort
+        followUp:
+          prompt: 'Does the name tell a user how good or close a place is?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Should rating then always beat distance?'
+      options:
+        - 'No; weigh both, since a great place 20 km away is useless'
+        - 'Yes; the best-rated place should always come first'
+      correct: 0
+      explanation: 'A score mixes rating, distance and context like open-now; weights are tuned with user behaviour.'
+    microExplanation: 'Rank by a score that mixes distance with rating and relevance, computed over the in-memory candidates.'
+    referenceAnchor: deep-dives
+
+  - id: path-2
+    subskill: search-path
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A user scrolls to page 2. How should the service serve it?'
+    options:
+      - text: 'Rerun the geo query with an offset of 20'
+        misconceptionTag: offset-rerun
+        followUp:
+          prompt: 'If a business is added between pages, could a result repeat or vanish?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'Return the next slice of results saved under a cursor'
+      - text: 'Send all results on page 1 so there is no page 2'
+        misconceptionTag: send-all
+        followUp:
+          prompt: 'Is sending thousands of results to a phone a good idea?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 1
+    microExplanation: 'Save the ranked IDs for a few minutes under a cursor; pages are slices of the same list, so nothing repeats or disappears.'
+    referenceAnchor: deep-dives
+
+  # --- caching ---
+  - id: cache-1
+    subskill: caching
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'What makes a good cache key for nearby search?'
+    options:
+      - text: 'Geohash cell, radius bucket and category'
+      - text: 'The user''s exact latitude and longitude'
+        misconceptionTag: exact-coords
+        followUp:
+          prompt: 'How often do two users send identical coordinates?'
+          options:
+            - 'Almost never'
+            - 'Very often'
+          correct: 0
+      - text: 'The user ID, so each user has their own entry'
+        misconceptionTag: per-user
+        followUp:
+          prompt: 'Would that share any entries between users nearby?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A cell entry holds places beyond the user''s radius. Is that a bug?'
+      options:
+        - 'No; the exact filter runs on each request'
+        - 'Yes; cached entries must match one user exactly'
+      correct: 0
+      explanation: 'The cache holds candidates for the shared cell. Each request filters and ranks them for its own position.'
+    microExplanation: 'Rounding to a cell makes many users share one entry; exact distance and ranking run per request.'
+    referenceAnchor: deep-dives
+
+  - id: cache-2
+    subskill: caching
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: '29,000 peak searches/s; a cell cache serves 80% of them. How many searches/s still hit the index?'
+    answer: 5800
+    unit: 'searches/s'
+    tolerance: 0
+    misconceptions:
+      - min: 23100
+        max: 23300
+        tag: hits-not-misses
+        followUp:
+          prompt: 'Do cache hits or misses go to the index?'
+          options:
+            - 'Misses'
+            - 'Hits'
+          correct: 0
+    defaultFollowUp:
+      prompt: '20% of 29,000. What is it?'
+      options:
+        - '5,800'
+        - '23,200'
+      correct: 0
+    microExplanation: 'Misses are 20% of 29,000 = 5,800 searches/s.'
+    referenceAnchor: deep-dives
+
+  # --- freshness ---
+  - id: fresh-1
+    subskill: freshness
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "On deploy, all 15 search servers restart together and rebuild their index from the database."'
+    options:
+      - text: 'Search is down while every server rebuilds'
+      - text: 'Servers should never rebuild their index'
+        misconceptionTag: never-rebuild
+        followUp:
+          prompt: 'How else would a fresh server get its index?'
+          options:
+            - 'It must load or rebuild it'
+            - 'It needs no index'
+          correct: 0
+      - text: 'Fifteen servers is far too many for this load'
+        misconceptionTag: too-many
+        followUp:
+          prompt: 'Is the problem the count, or that they restart at once?'
+          options:
+            - 'They restart at once'
+            - 'The count'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Could rebuilding a few at a time still hurt the database?'
+      options:
+        - 'Yes; load snapshots from storage instead'
+        - 'No; rebuilds never touch the database'
+      correct: 0
+      explanation: 'Full-table reads are heavy. Loading a prebuilt snapshot from object storage spares the database.'
+    microExplanation: 'Rolling restarts keep most servers serving while a few rebuild or load a snapshot.'
+    referenceAnchor: deep-dives
+
+  - id: fresh-2
+    subskill: freshness
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How do snapshots and a change stream work together?'
+    options:
+      - text: 'Snapshots give a baseline; the stream adds recent edits'
+      - text: 'The stream replaces the need for any database'
+        misconceptionTag: stream-as-db
+        followUp:
+          prompt: 'Where is the source of truth for business data?'
+          options:
+            - 'The database'
+            - 'The stream'
+          correct: 0
+      - text: 'Snapshots are used only when the stream is empty'
+        misconceptionTag: snapshot-fallback
+        followUp:
+          prompt: 'What does a new server load first?'
+          options:
+            - 'A snapshot'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    microExplanation: 'A server loads the latest snapshot, then applies changes since it, so it is both fast to start and fresh.'
+    referenceAnchor: deep-dives
+
+teachIt:
+  load-shape:
+    prompt: 'Explain the load shape of a nearby places service and what it implies for the design.'
+    rubric:
+      - 'Reads outnumber writes by thousands to one'
+      - 'The geo index is only a few GB'
+      - 'So replicate it in memory and accept slightly stale edits'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Writes dominate, so the index must be updated synchronously on every edit."'
+        - '"Reads dominate, so the index is replicated and edits arrive a bit late."'
+      correct: 0
+      explanation: 'Edits are a few per second against thousands of searches.'
+  service-split:
+    prompt: 'Explain why search and business details are separate services.'
+    rubric:
+      - 'Search: in-memory index, returns ranked IDs and summaries'
+      - 'Details: by ID, cache in front of a database'
+      - 'They scale and fail independently'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"If the business database fails, searches fail too."'
+        - '"If the business database fails, searches keep working from memory."'
+      correct: 0
+      explanation: 'Search servers do not read the database per request.'
+  search-path:
+    prompt: 'Walk through a nearby search from position to ranked page.'
+    rubric:
+      - 'Cell size from radius; cell plus neighbours'
+      - 'Exact distance filter; widen if too few'
+      - 'Rank by distance and rating; cursor for pages'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"If too few results come back, return them and stop."'
+        - '"If too few results come back, widen ring by ring."'
+      correct: 0
+      explanation: 'Sparse areas need wider searches to fill a page.'
+  caching:
+    prompt: 'Explain how to cache nearby searches effectively.'
+    rubric:
+      - 'Exact coordinates rarely repeat'
+      - 'Key by cell, radius bucket and category'
+      - 'Filter and rank per request; cache details by ID'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Key the cache by exact coordinates so results are precise."'
+        - '"Key the cache by cell so nearby users share entries."'
+      correct: 0
+      explanation: 'Exact keys almost never repeat, so the cache never hits.'
+  freshness:
+    prompt: 'Explain how edits reach the search index without hurting availability.'
+    rubric:
+      - 'Writes go to the database'
+      - 'Stream changes and/or load snapshots'
+      - 'Restart servers a few at a time'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Restart all search servers at once to load the new index."'
+        - '"Roll restarts so most servers keep serving."'
+      correct: 0
+      explanation: 'Restarting all at once takes search down.'
+
+capstone:
+  title: 'Launch "near me" search in a new country'
+  scenario: 'A travel app adds nearby search for 20 million hotels and restaurants, expecting 3,000 searches/s at peak and a few hundred edits an hour.'
+  subskills: [load-shape, service-split, caching, freshness]
+  stages:
+    - type: numeric
+      prompt: 'At 32 bytes per entry, how many MB is the index (1 MB = 1,000,000 bytes)?'
+      answer: 640
+      unit: 'MB'
+      tolerance: 0
+      explanation: '20,000,000 × 32 = 640,000,000 bytes = 640 MB.'
+    - type: choice
+      prompt: 'Where should the geo index live?'
+      options:
+        - 'In memory on every search server'
+        - 'Only in the primary database'
+        - 'In each user''s browser'
+      correct: 0
+      explanation: '640 MB is small; replicating it removes a hop and a single point of failure.'
+    - type: choice
+      prompt: 'How do you key the search cache?'
+      options:
+        - 'Cell, radius bucket and category'
+        - 'Exact latitude and longitude'
+        - 'The user''s account ID'
+      correct: 0
+      explanation: 'Cells are shared between nearby users; exact positions are not.'
+    - type: choice
+      prompt: 'How do owner edits reach search?'
+      options:
+        - 'A change stream on top of periodic snapshots'
+        - 'Rebuilding every server on each edit'
+        - 'Users refreshing until it appears'
+      correct: 0
+      explanation: 'Snapshots give a fast baseline; the stream keeps it fresh within seconds.'

@@ -72,6 +72,7 @@ const medium = [
   'api-rate-limiter',
   'typeahead',
   'notification-system',
+  'nearby-places',
   'chat-system',
   'twitter-timeline',
   'payment-system',
