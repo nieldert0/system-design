@@ -468,3 +468,12 @@ test('invalid YAML is reported with file and line instead of crashing', () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+test('braces inside a quoted component attribute fail', () => {
+  const mod = good();
+  mod.body +=
+    '<SocraticStep\n\tprompt="Call `GET /invoices/{id}` now"\n>\n\nx\n\n</SocraticStep>\n';
+  assert.match(errs(mod).join(), /contains \{ or \}/);
+  mod.body = mod.body.replace('{id}', ':id');
+  assert.deepEqual(errs(mod), []);
+});

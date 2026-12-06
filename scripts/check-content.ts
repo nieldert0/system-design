@@ -156,6 +156,13 @@ export function checkModule(
         `<${name}> has ${opens} opening and ${closes} closing tags; a stray tag renders as text`
       );
   }
+  // Braces inside a quoted component attribute are read as Svelte expressions, and prerender crashes.
+  for (const tag of body.matchAll(new RegExp(`<[A-Z]\\w*\\b${ATTRS}>`, 'g')))
+    for (const [, name, value] of tag[0].matchAll(/(\w+)="([^"]*)"/g))
+      if (/[{}]/.test(value))
+        err(
+          `attribute ${name}="${value.slice(0, 40)}…" contains { or }, which Svelte runs as code; write :id instead of {id}, or use an attribute={'...'} expression`
+        );
   // A blank line inside a component's opening tag ends the HTML block, so Markdown prints the tag as text.
   for (const m of body.matchAll(
     /<([A-Z]\w*)\b(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^>"'{])*?\n[ \t]*\n(?=[ \t]*(?:>|[a-zA-Z]+=))/g
