@@ -1,6 +1,7 @@
 ---
 slug: queues-and-back-pressure
 title: Queues and back pressure
+socratic: true
 section: communication
 readFirst:
   - api-design
@@ -82,6 +83,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import BackPressureFlow from '#lib/diagrams/BackPressureFlow.svelte';
 </script>
 
@@ -126,6 +130,31 @@ So you set a limit. When the queue is full, the producer rejects new work with H
 
 Back pressure also works *inside* a pipeline. A consumer that takes messages only as fast as it can process them (pull-based, or with a small prefetch limit) naturally slows its upstream, instead of buffering everything in its own memory until it crashes. When you cannot slow the producer, the remaining choice is <Term id="load-shedding">load shedding</Term>: deliberately dropping the least important work so the important work still gets done.
 
+<SocraticStep
+label="Predict the unbounded queue"
+prompt="Uploads arrive at 500 a second during a surge; workers transcode 200 a second. The queue has no limit, so no upload is ever rejected. After an hour, what is the state of things?"
+options={[
+'The backlog is past a million jobs, waits run to hours, and clients time out and retry, adding still more',
+'The backlog is about 300 jobs, since the queue drains a full second of surplus every second it runs',
+'The broker slows producers to 200 a second on its own, so the backlog stays near zero throughout'
+]}
+correct={0}
+nudge="500 in, 200 out: the queue grows by 300 every second. How many is that after 3,600 seconds?"
+devilsAdvocate={{
+		prompt: 'If the queue is capped and full uploads get `503` with `Retry-After`, are you not hurting users?',
+		options: [
+			'No: the cap keeps accepted jobs fast, tells callers to back off, and prevents a crash that fails everyone',
+			'Yes: a 503 always loses the upload, while a deep queue always finishes every job in the end'
+		],
+		correct: 0,
+		note: 'Controlled rejection keeps the system responsive for the work it accepted instead of failing for everyone.'
+	}}
+>
+
+<Term id="back-pressure">Back pressure</Term> bounds the queue so accepted work keeps a predictable wait. When it is full, producers get `503` or `429` and retry later with backoff and jitter, or low-priority work is shed. <Src id="primer" />
+
+</SocraticStep>
+
 ### Sizing a queue with Little's law
 
 <Term id="littles-law">Little's law</Term> ties the numbers together: jobs in the system = arrival rate × time each job spends there. If 50 jobs/s arrive and each takes 2 s, you need at least 100 jobs in progress, so 100 worker slots. If you have only 80, the queue grows by 10 jobs a second until something changes. See [Latency vs throughput](/modules/latency-vs-throughput) for more on this.
@@ -137,6 +166,15 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 **Step 1, normal load.** 100 arrive, 200 could be served, so workers are 50% busy and the queue stays near empty. A job waits a few seconds at most.
 
 **Step 2, the spike.** A celebrity shares a link and uploads jump to **300/min for one hour**. Workers still finish 200/min, so the queue grows by 100 jobs a minute. After an hour there are **6,000 jobs waiting**. A video uploaded at the end of the spike waits 6,000 / 200 = **30 minutes** before a worker even starts on it. The upload API never slowed down, which is the whole point of the queue: users got "processing" instantly and nothing timed out.
+
+<Checkpoint
+	prompt="After the spike, 6,000 jobs wait. Arrivals drop back to 100 a minute and the workers still finish 200 a minute. How many minutes until the backlog clears?"
+	answer={60}
+	unit="minutes"
+	tolerance={0.05}
+	nudge="The backlog only shrinks by the spare capacity: what the workers finish minus what keeps arriving."
+	explanation="200 − 100 = 100 a minute of spare capacity, so 6,000 ÷ 100 = 60 minutes, not the 30 that capacity alone suggests."
+/>
 
 **Step 3, draining.** Traffic falls back to 100/min. Workers still do 200/min, so the *spare* capacity is only 100/min, and the backlog takes 6,000 / 100 = **60 minutes** to clear. People underestimate this: the drain rate is capacity minus arrivals, not capacity. <Src id="aws-backlogs" />
 
@@ -185,19 +223,35 @@ A video site gets uploads that each need transcoding. Normal traffic is **100 up
 
 ### How do you keep messages in order?
 
+<FollowUpProbe>
+
 Most queues do not promise order across workers, because several workers process in parallel. If order matters per entity (all events for one order), use a FIFO queue with a message group ID or a partitioned log keyed by that entity, so one worker at a time handles each key. See [Pub/sub and event streaming](/modules/pub-sub-and-event-streaming) for how Kafka partitions do this.
+
+</FollowUpProbe>
 
 ### How do you write to the database and publish a message atomically?
 
+<FollowUpProbe>
+
 You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle. [Distributed transactions](/modules/distributed-transactions) places the outbox alongside sagas and two-phase commit as ways to keep several services consistent.
+
+</FollowUpProbe>
 
 ### Push or pull consumers?
 
+<FollowUpProbe>
+
 Pull (the worker asks for messages, as with SQS) gives natural back pressure, since a busy worker simply stops asking. Push (the broker sends to consumers, as with RabbitMQ) has lower latency but needs a prefetch limit, or a slow consumer is flooded.
+
+</FollowUpProbe>
 
 ### How do you know the queue is unhealthy?
 
+<FollowUpProbe>
+
 Watch the age of the oldest message, not only the count. 10,000 messages that are 2 seconds old is a busy, healthy queue; 50 messages that are 2 hours old means consumers are stuck. Also watch DLQ size and the processing error rate.
+
+</FollowUpProbe>
 
 ## Go deeper
 

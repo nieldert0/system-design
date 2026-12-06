@@ -1,6 +1,7 @@
 ---
 slug: rate-limiting
 title: Rate limiting
+socratic: true
 section: communication
 readFirst:
   - reverse-proxies-api-gateways
@@ -83,6 +84,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TokenBucketFlow from '#lib/diagrams/TokenBucketFlow.svelte';
 </script>
 
@@ -116,11 +120,61 @@ Every limiter has three parts: a **key** (who is being counted), an **algorithm*
 
 **<Term id="sliding-window-counter">Sliding window counter</Term>.** Keep the fixed-window counts for the current and previous windows, and estimate the count over the last full window by weighting the previous one by how much of it still overlaps: estimate = previous × (fraction of the window remaining) + current. It costs two counters per key, removes most of the edge burst, and is what many large systems use.
 
+<SocraticStep
+label="Spot the fixed-window edge burst"
+prompt="A fixed window allows 100 requests a minute, aligned to clock minutes. A client sends 100 at 12:00:58 and 100 more at 12:01:02. How many succeed?"
+options={[
+'All 200: 100 count in the 12:00 window and 100 in the 12:01 window',
+'Only 100: the counter carries the previous minute into the next',
+'About 107: the window counts a weighted share of the last minute'
+]}
+correct={0}
+nudge="What happens to the counter at 12:01:00? Does the new window know about 12:00:58?"
+devilsAdvocate={{
+		prompt: 'Why not fix it with a sliding window log, storing every timestamp, for 1 million users at 10,000 a minute each?',
+		options: [
+			'Up to 10,000 timestamps per user is gigabytes of Redis; a token bucket needs two numbers per key',
+			'A sorted set cannot hold more than a few thousand members, so busy users overflow their log'
+		],
+		correct: 0,
+		note: 'Keep the sliding log for low-volume strict limits such as failed logins; use a token bucket or sliding counter at high volume.'
+	}}
+>
+
+A fixed window is simple (`INCR` plus `EXPIRE`), but it resets on the clock, so up to twice the rate gets through around a boundary. A token bucket or sliding window counter bounds bursts with constant memory per key. <Src id="wiki-rl" />
+
+</SocraticStep>
+
 ### Where to enforce
 
 Usually at the edge: an API gateway or [reverse proxy](/modules/reverse-proxies-api-gateways), so rejected requests never reach application servers. With many gateway or app instances, each one sees only part of the traffic, so the counters must be shared, typically in Redis, using atomic operations so two servers incrementing at once do not lose a count. The alternative is local counters on each instance with the limit divided by the instance count, which needs no network hop but is approximate and breaks when instances are added or traffic is uneven. <Src id="wiki-rl" />
 
 Limits can also sit at several layers: a coarse per-IP limit at the CDN or load balancer to absorb floods, a per-API-key limit at the gateway, and a per-endpoint limit for expensive operations.
+
+<SocraticStep
+label="Fix the distributed race"
+prompt="A key has 1 token left in Redis. Two requests arrive at once on gateways A and B. Each runs `GET`, checks `tokens >= 1`, then `SET tokens - 1`. What goes wrong, and what fixes it?"
+options={[
+'Both read 1 and both pass, so two requests use one token; do the check and decrement in one Lua script',
+'Redis queues the second `GET` behind the first `SET`, so it is safe; the risk is only replica lag on reads',
+'Both writes land, leaving tokens at -1; wrap the `SET` in `WATCH` and retry on every conflict instead'
+]}
+correct={0}
+nudge="Redis runs each command atomically, but not a sequence spread over several round trips. How do you make read, check and write one step?"
+devilsAdvocate={{
+		prompt: 'Redis becomes unreachable. Should gateways fail open, letting requests through, or fail closed?',
+		options: [
+			'It depends: fail open with local limits for ordinary APIs; fail closed for login, OTP and costly endpoints',
+			'Always fail closed, because any request let through during the outage might be abuse'
+		],
+		correct: 0,
+		note: 'Decide per endpoint, weighing the cost of an outage against the risk of abuse; never one global switch.'
+	}}
+>
+
+Redis runs a Lua script to completion before any other command, so reading the tokens, refilling, checking and decrementing cannot interleave with another client. It is also one round trip, about 0.5 ms inside a data centre. <Src id="wiki-rl" />
+
+</SocraticStep>
 
 ### What to key on
 
@@ -142,6 +196,15 @@ An API allows **100 requests per minute per API key**. It runs on 20 servers beh
 **Step 2, the sliding window counter.** Same client, same limit. At 12:01:15 the previous window (12:00) has 100 requests and the current window (12:01) has 30. We are 15 s into the current minute, so 45 s, or 75%, of the previous window still overlaps the last 60 seconds. Estimate = 100 × 0.75 + 30 = **105**, which is over 100, so the request is rejected. The edge burst is gone, for the cost of one more counter.
 
 **Step 3, the token bucket.** You switch to a token bucket with refill **r = 100/60 ≈ 1.67 tokens/s** and capacity **b = 20**. A quiet client has 20 tokens and can burst 20 requests at once (a page load that fires 20 calls works fine). After that it gets a token every 0.6 s. Over a long period it averages 100 per minute, but it can never land 200 in a second, because the most it can ever spend at once is 20. Bucket size is the burst you choose to allow; refill rate is the average.
+
+<Checkpoint
+	prompt="Each of 20 servers keeps its own in-memory limit of 100 a minute per key, and the load balancer spreads a client’s requests evenly. How many requests a minute can that client actually get through?"
+	answer={2000}
+	unit="requests/min"
+	tolerance={0.05}
+	nudge="Each server sees only its share of the client’s traffic, and each allows a full 100."
+	explanation="20 × 100 = 2,000 a minute, twenty times the limit. Moving the counters to Redis makes the limit global."
+/>
 
 **Step 4, the counters live in the wrong place.** Each of the 20 servers keeps its own in-memory bucket. The load balancer spreads the client's requests round-robin, so each server sees 1/20 of them and thinks the client is well under its limit. The client effectively gets **20 × 100 = 2,000 requests per minute**. Moving the counters to Redis makes the limit global. Each check is one Redis round trip, about 0.5 ms inside a data centre, so the limiter adds well under a millisecond to each request.
 
@@ -187,19 +250,35 @@ An API allows **100 requests per minute per API key**. It runs on 20 servers beh
 
 ### How do you rate limit across several regions?
 
+<FollowUpProbe>
+
 A single global Redis would add cross-region latency to every request. Usually each region keeps its own counters and gets a share of the limit (for example half each for two regions), or regions count locally and sync counts asynchronously every second or so, accepting that a client can briefly exceed the limit by the sync lag. Exact global limits across regions are rarely worth the latency.
+
+</FollowUpProbe>
 
 ### What about limiting concurrent requests rather than rate?
 
+<FollowUpProbe>
+
 A rate limit caps requests per second, but ten requests that each take 30 seconds can still tie up a server. A concurrency limiter caps how many requests a key has in flight at once: increment a counter when a request starts, decrement it when it ends, and reject when it is over the cap. Stripe runs both.
+
+</FollowUpProbe>
 
 ### How do you protect the system if every client stays under its limit?
 
+<FollowUpProbe>
+
 Per-client limits do not add up to a safe total. Add a global limit or <Term id="load-shedding">load shedding</Term> that, when the service is near capacity, rejects lower-priority traffic first (analytics, batch jobs) so critical requests keep working. A [circuit breaker](/modules/availability-patterns) on outgoing calls protects downstream dependencies the same way.
+
+</FollowUpProbe>
 
 ### Should the client also limit itself?
 
+<FollowUpProbe>
+
 Yes. Well-behaved clients read the rate-limit headers, slow down before hitting the limit, and retry 429s with exponential backoff and jitter. Without jitter, every throttled client retries at the same moment the window resets, and the burst repeats.
+
+</FollowUpProbe>
 
 ## Go deeper
 
