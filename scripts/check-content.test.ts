@@ -385,6 +385,19 @@ const validBank = (): TutorBank => ({
 
 test('a valid tutor bank passes', () =>
   assert.deepEqual(checkTutorBank('a', validBank()), []));
+test('sectionAnchor matching a heading passes', () => {
+  const b = validBank();
+  b.subskills[0].sectionAnchor = 'how-it-works';
+  assert.deepEqual(checkTutorBank('a', b, '## How it works\n\ntext'), []);
+});
+test('sectionAnchor matching no heading fails', () => {
+  const b = validBank();
+  b.subskills[0].sectionAnchor = 'gone-section';
+  assert.match(
+    checkTutorBank('a', b, '## How it works\n').join(),
+    /sectionAnchor "gone-section" matches no heading/
+  );
+});
 test('missing tutor bank fails', () =>
   assert.match(checkTutorBank('a', undefined).join(), /missing/));
 test('wrong option without narrowing followUp fails', () => {

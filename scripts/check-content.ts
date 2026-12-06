@@ -263,9 +263,19 @@ export function readVisualKinds(
   return kinds;
 }
 
+// Same id the module page gives a heading (src/routes/modules/[slug]/+page.svelte).
+export function headingIds(body: string): Set<string> {
+  return new Set(
+    [...body.matchAll(/^#{2,3} (.+?)\s*$/gm)].map(([, h]) =>
+      h.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    )
+  );
+}
+
 export function checkTutorBank(
   slug: string,
-  bank: TutorBank | undefined
+  bank: TutorBank | undefined,
+  body?: string
 ): string[] {
   const errors: string[] = [];
   const err = (msg: string) => errors.push(`${slug}.tutor.yaml: ${msg}`);
@@ -284,6 +294,14 @@ export function checkTutorBank(
     if (!s?.id || !s?.title) err('every subskill needs an id and title');
     else if (subskillIds.has(s.id)) err(`duplicate subskill id "${s.id}"`);
     else subskillIds.add(s.id);
+  }
+  if (body !== undefined) {
+    const ids = headingIds(body);
+    for (const s of subskills)
+      if (s?.sectionAnchor && !ids.has(s.sectionAnchor))
+        err(
+          `subskill "${s.id}" sectionAnchor "${s.sectionAnchor}" matches no heading in ${slug}.md`
+        );
   }
 
   const diagnostic = Array.isArray(bank.diagnostic) ? bank.diagnostic : [];
@@ -539,7 +557,7 @@ if (import.meta.main) {
     ...mods.flatMap((mod) => [
       ...checkModule(mod, siteOutline, ids, visualKinds),
       ...(mod.metadata.socratic === true
-        ? checkTutorBank(mod.slug, banks[mod.slug])
+        ? checkTutorBank(mod.slug, banks[mod.slug], mod.body)
         : []),
     ]),
   ];
@@ -567,8 +585,11 @@ if (import.meta.main) {
   for (const [slug, bank] of Object.entries(banks)) {
     if (!mods.some((m) => m.slug === slug))
       errors.push(`${slug}.tutor.yaml: no matching module ${slug}.md`);
-    else if (!mods.find((m) => m.slug === slug)?.metadata.socratic)
-      errors.push(...checkTutorBank(slug, bank));
+    else {
+      const mod = mods.find((m) => m.slug === slug)!;
+      if (!mod.metadata.socratic)
+        errors.push(...checkTutorBank(slug, bank, mod.body));
+    }
   }
   if (errors.length) {
     console.error(`Content check failed:\n  ${errors.join('\n  ')}`);
