@@ -112,7 +112,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'typeahead',
   'unique-id-generation',
   'url-shortener',
-  'web-crawler',
   'where-to-cache',
 ]);
 
