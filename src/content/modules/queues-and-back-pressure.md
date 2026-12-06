@@ -2,8 +2,6 @@
 slug: queues-and-back-pressure
 title: Queues and back pressure
 section: communication
-upgraded: true
-socratic: true
 readFirst:
   - api-design
 sources:
@@ -11,7 +9,17 @@ sources:
     title: The System Design Primer, Asynchronism
     url: https://github.com/donnemartin/system-design-primer#asynchronism
     license: CC BY 4.0
-    use: copied
+    use: reworded
+  - id: aws-backlogs
+    title: Amazon Builders' Library, Avoiding insurmountable queue backlogs
+    url: https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/
+    license: All rights reserved
+    use: reworded
+  - id: aws-sqs-quotas
+    title: "Amazon SQS message quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: Why put a slow operation on a message queue?
     options:
@@ -20,32 +28,24 @@ quiz:
       - To encrypt it
       - To avoid storing it
     correct: 1
-    explanation: The app publishes the job, tells the user its status, and a worker does the work.
-  - prompt: What is the difference between a message queue and a task queue?
-    options:
-      - None
-      - A task queue receives tasks with their data, runs them and delivers results, often with scheduling
-      - Message queues run code
-      - Task queues cannot be scheduled
-    correct: 1
-    explanation: Celery is an example of a task queue.
+    explanation: The app publishes the job, tells the user it is accepted, and a worker does the work later.
   - prompt: What is back pressure?
     options:
       - Increasing queue size without limit
-      - Limiting the queue size so jobs already queued keep good throughput and response times
+      - A full or slow consumer pushing back on producers, for example by bounding the queue and rejecting new work with 503
       - Pushing messages faster
       - Compressing messages
     correct: 1
-    explanation: Once full, new requests get a server busy / HTTP 503 to retry later.
+    explanation: Bounding the queue keeps latency for accepted work predictable and tells producers to slow down.
   - prompt: How should clients retry after a 503 from a full queue?
     options:
       - Immediately in a tight loop
-      - Later, with exponential backoff (and some jitter)
+      - Later, with exponential backoff and jitter
       - Never
       - By opening more connections
     correct: 1
-    explanation: Backoff spreads retries out instead of hammering the server.
-  - prompt: Amazon SQS may deliver a message twice. What must the worker be?
+    explanation: Backoff spreads retries out; jitter stops every client retrying at the same instant.
+  - prompt: Amazon SQS standard queues may deliver a message twice. What must the worker be?
     options:
       - Fast
       - Idempotent, so processing a message twice has the same effect as once
@@ -53,171 +53,155 @@ quiz:
       - Written in Python
     correct: 1
     explanation: At-least-once delivery means duplicates happen.
-  - prompt: When is a queue a poor fit?
+  - prompt: In the worked example, uploads arrive at 300/min for an hour and 10 workers each finish 20 jobs/min. How big is the backlog at the end of the hour?
     options:
-      - Sending email
-      - Inexpensive calculations and real-time workflows that need an immediate answer
-      - Video transcoding
-      - Generating reports
+      - 0
+      - 1,200 jobs
+      - 6,000 jobs
+      - 18,000 jobs
+    correct: 2
+    explanation: Capacity is 200/min, so the queue grows by 100/min; 100 × 60 = 6,000 jobs waiting.
+  - prompt: In the same example, after the spike traffic falls to 100/min. How long does the 6,000-job backlog take to drain with 10 workers?
+    options:
+      - 6 minutes
+      - 30 minutes
+      - 60 minutes
+      - It never drains
+    correct: 2
+    explanation: Spare capacity is 200 − 100 = 100 jobs/min, so 6,000 / 100 = 60 minutes. Drain time depends on spare capacity, not total capacity.
+  - prompt: A job takes 45 seconds, but the SQS visibility timeout is 30 seconds. What happens?
+    options:
+      - The job runs once, a bit late
+      - The message reappears while the first worker is still busy, so a second worker processes it too
+      - SQS deletes the message
+      - The job is moved to the dead-letter queue immediately
     correct: 1
-    explanation: Queues add delay and complexity.
+    explanation: Set the visibility timeout above the worst-case processing time, or extend it while working.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import BackPressureFlow from '#lib/diagrams/BackPressureFlow.svelte';
 </script>
 
-A queue decouples **accepting** work from **doing** it — smoothing traffic bursts, isolating slow dependencies, and keeping user-facing APIs fast. **Back pressure** ensures that when consumers fall behind, the queue fails gracefully instead of growing until memory and latency collapse.
+A queue lets a service accept work now and do it later, at the pace its workers can manage. Back pressure is what stops that queue from growing until it drags everything down with it.
 
 ## What it is
 
-Asynchronous workflows reduce user-facing request times for expensive or failure-prone operations (video transcoding, sending emails, generating PDFs, fan-out notifications) that would otherwise block HTTP threads. They also let you pre-compute expensive aggregations in the background. <Src id="primer" />
+Here is the problem. A user uploads a video and your API transcodes it before responding. Transcoding takes 40 seconds, so the request holds a connection and a thread for 40 seconds, the browser times out at 30, and when a hundred users upload at once the API servers run out of threads and stop serving even cheap requests. The slow work and the fast work are tied together, so the slow work sets the pace for everything.
 
-- **<Term id="message-queue">Message queues</Term>** (Amazon SQS, RabbitMQ) receive, durably buffer, and deliver messages from producers to competing worker consumers.
-- **Task queues** (Celery, Sidekiq, BullMQ) layer job execution, retries, delayed scheduling, and result storage on top of a broker. <Src id="primer" />
+A **<Term id="message-queue">message queue</Term>** cuts that tie. The API writes a small message ("transcode video 881") to the queue, answers the user straight away with "processing", and a separate pool of **workers** pulls messages off the queue and does the work in the background. The producer and the consumer no longer need to run at the same speed, or even be up at the same time. <Src id="primer" />
+
+People distinguish two kinds. A *message queue* (SQS, RabbitMQ) only stores and delivers messages; what they mean is up to your code. A *task queue* (Celery, Sidekiq) sits on top of one and adds the "run this function with these arguments" layer: it schedules jobs, retries them, and records their results. <Src id="primer" />
+
+The queue buys you smoothing, not free capacity. If work arrives faster than workers finish it for long enough, the queue grows without bound, every job waits longer, and eventually memory or disk runs out. **<Term id="back-pressure">Back pressure</Term>** is the fix: the system signals upstream that it is full, by bounding the queue and rejecting new work, so producers slow down instead of piling on. <Src id="primer" />
 
 ## How it works
 
-### Competing consumers, visibility timeouts, and dead-letter queues
+### The basic flow
 
-If an operation is too slow to perform inline, the app publishes a job to the queue and immediately returns `202 Accepted` (with a job ID so the client can poll or receive a push notification). Background workers pull jobs from the queue, process them, and acknowledge (`ACK`) completion. <Src id="primer" />
+1. The producer (often an API handler) validates the request, stores any large payload in [object storage](/modules/object-storage), and publishes a small message with an ID pointing at it.
+2. It returns at once, typically `202 Accepted` with a job ID the client can poll.
+3. A worker receives the message. The broker hides it from other workers while that worker is busy.
+4. When the work succeeds, the worker **acknowledges** (deletes) the message. If the worker crashes or the work fails, the message becomes visible again and another worker retries it.
 
-To prevent losing jobs if a worker crashes mid-task, brokers like Amazon SQS use a **visibility timeout**:
+The client can make the wait feel shorter. When you post a tweet, it appears on your own timeline immediately even though delivering it to every follower happens later through a queue. <Src id="primer" />
 
-1. Worker A pulls Message #99; the broker hides Message #99 from other workers for a visibility timeout (say 30 seconds) without deleting it yet.
-2. If Worker A finishes and calls `ACK` (delete), the message is permanently removed.
-3. If Worker A crashes — or simply takes 35 seconds (longer than the 30-second timeout!) — the broker makes Message #99 visible again and hands it to Worker B.
+### Delivery guarantees
 
-That gives **at-least-once delivery**, which means **every queue worker MUST be idempotent** (deduplicating via a unique `job_id` or database constraint), because a slow worker can finish right after the visibility timeout expires and cause two workers to process the same job!
+Because a message is only deleted after the worker acknowledges it, a worker that finishes the work and then crashes before acknowledging causes the same message to be processed twice. This is <Term id="at-least-once-delivery">at-least-once delivery</Term>, and it is what almost every queue gives you. The alternative, at-most-once (delete before processing), never duplicates but loses messages on a crash. "Exactly once" in practice means at-least-once delivery plus an **idempotent** worker: one where processing a message twice has the same effect as once, for example by recording processed message IDs or by using an upsert instead of an insert. See [idempotency keys](/modules/api-design) for the same idea at the API layer.
 
-If a malformed "poison pill" message crashes every worker that touches it, retrying it forever would waste all worker capacity and clog the queue. Brokers track a `receive_count` and move any message failing `N` times (e.g. 3–5 attempts) to a **Dead-Letter Queue (DLQ)** where engineers can inspect, fix, and replay it without blocking healthy traffic.
+### Retries and the dead-letter queue
 
-### Broker comparison
+A message that fails should be retried, but not forever. A message whose payload is malformed will fail on every attempt (a *poison message*) and keep a worker busy indefinitely. After a fixed number of attempts, the broker moves it to a <Term id="dead-letter-queue">dead-letter queue</Term> (DLQ), a separate queue that holds failed messages for a human or a repair job to inspect. Alarm on the DLQ's size: a growing DLQ means something is broken.
 
-- **Amazon SQS:** Fully managed, durable across AZs, scales effortlessly. Standard queues give high throughput with **at-least-once** delivery and best-effort ordering; FIFO queues preserve strict order per message group and 5-minute deduplication at lower per-group throughput. <Src id="primer" />
-- **RabbitMQ:** Feature-rich AMQP broker with flexible routing exchanges (direct, topic, fan-out), priority queues, and low latency, at the cost of operating and clustering your own nodes. <Src id="primer" />
-- **Redis (Lists / Streams):** Very fast and simple for lightweight jobs, though pure in-memory setups can lose queued jobs on sudden crash unless AOF persistence is tuned carefully. <Src id="primer" />
-- **Apache Kafka:** Durable partitioned commit log (covered in [Pub/sub and event streaming](/modules/pub-sub-and-event-streaming)) — choose Kafka when multiple independent consumer groups must read and replay the same event stream, and SQS/RabbitMQ when competing workers simply consume and delete tasks.
+### Back pressure
 
-### Back pressure: bounded queues over infinite buffers
+A bounded queue protects the system in two ways. First, if the queue outgrows memory, the broker spills to disk and everything slows down further, so an unbounded queue gets slower exactly when it is under the most load. Second, every job in the queue has to wait behind all the jobs ahead of it: at 10,000 queued jobs and 100 jobs/s of capacity, a new job waits 100 seconds before anyone looks at it. If that job is "send a login code", it is useless by then. <Src id="primer" />
 
-<SocraticStep
-label="Predict what happens with an unbounded queue"
-prompt="Your video-upload API receives 500 uploads/s during a viral surge, while your transcoding workers can only process 200 uploads/s. You set the queue limit to 'unlimited' so no upload is ever rejected. After 1 hour, what happens?"
-options={[
-'Queue backlog grows by 300/s to over 1,000,000 jobs — exhausting RAM/disk, stretching wait latency to hours, and making clients time out and retry (adding even more backlog)',
-'The queue automatically speeds up transcoding workers to 500/s',
-'Nothing bad happens because queues can grow infinitely with zero latency cost'
-]}
-correct={0}
-nudge="If 500 items enter per second and only 200 leave per second, the queue grows by +300 items every single second. How many items are waiting after 3,600 seconds (1 hour)?"
-devilsAdvocate={{
-		prompt: 'If you bound the queue and return `503 Service Unavailable` (with `Retry-After`) when full, aren\'t you hurting user experience?',
-		options: [
-			'No — bounded back pressure protects the jobs already accepted so they finish quickly, signals callers to back off or shed low-priority load, and prevents a total OOM crash that breaks 100% of users',
-			'Yes — crashing the whole broker with OOM is better than returning 503'
-		],
-		correct: 0,
-		note: 'Controlled load shedding (503 + backoff) keeps the system healthy and responsive for accepted work instead of failing catastrophically for everyone.'
-	}}
->
-
-**<Term id="back-pressure">Back pressure</Term>** limits queue depth so accepted jobs maintain predictable <Term id="throughput">throughput</Term> and latency. When a bounded queue fills up, producers receive `503 Service Unavailable` or `429 Too Many Requests` (or slow down consumption/shed low-priority traffic) and retry later with exponential backoff and jitter. <Src id="primer" />
-
-</SocraticStep>
+So you set a limit. When the queue is full, the producer rejects new work with HTTP 503 Service Unavailable (or 429 if it is one client's fault), ideally with a `Retry-After` header, and the client retries later with <Term id="exponential-backoff">exponential backoff</Term>: wait 1 s, then 2 s, then 4 s, each with random jitter so thousands of clients do not all retry in the same instant. See [Timeouts, retries and idempotency](/modules/handling-failure) for how to bound those retries so they do not amplify the outage. <Src id="primer" />
 
 <BackPressureFlow />
 
+Back pressure also works *inside* a pipeline. A consumer that takes messages only as fast as it can process them (pull-based, or with a small prefetch limit) naturally slows its upstream, instead of buffering everything in its own memory until it crashes. When you cannot slow the producer, the remaining choice is <Term id="load-shedding">load shedding</Term>: deliberately dropping the least important work so the important work still gets done.
+
+### Sizing a queue with Little's law
+
+<Term id="littles-law">Little's law</Term> ties the numbers together: jobs in the system = arrival rate × time each job spends there. If 50 jobs/s arrive and each takes 2 s, you need at least 100 jobs in progress, so 100 worker slots. If you have only 80, the queue grows by 10 jobs a second until something changes. See [Latency vs throughput](/modules/latency-vs-throughput) for more on this.
+
 ## Worked example
 
-An invoicing platform generates PDF receipts and emails them after checkout. Normal traffic is **100 checkouts/s**; during a flash sale it spikes to **600 checkouts/s** for 5 minutes (300 seconds). Each PDF worker takes **50 ms** per invoice (20 jobs/s per worker).
+A video site gets uploads that each need transcoding. Normal traffic is **100 uploads/min**. Each worker transcodes one video at a time and finishes **20 per minute** (3 s each), and you run **10 workers**, so capacity is **200 jobs/min**.
 
-**Step 1, size workers for steady state + burst absorption.** At normal load (100/s), 10 workers handle `10 × 20 = 200 jobs/s` (50% busy, clean headroom). During the 5-minute flash sale (600/s), incoming jobs exceed worker capacity by `600 - 200 = 400 jobs/s`.
+**Step 1, normal load.** 100 arrive, 200 could be served, so workers are 50% busy and the queue stays near empty. A job waits a few seconds at most.
 
-<Checkpoint
-	prompt="During that 5-minute (300 s) spike, 600 jobs/s arrive while 10 workers drain 200 jobs/s (+400 jobs/s net buildup). How many jobs accumulate in the queue by the end of the 5 minutes?"
-	answer={120000}
-	unit="jobs"
-	tolerance={0.05}
-	nudge="Multiply net buildup rate (400 jobs/s) by duration (300 seconds)."
-	explanation="400 × 300 = 120,000 queued jobs! Once traffic returns to 100/s (leaving 100/s spare drain capacity), 10 workers need 120,000 / 100 = 20 minutes to drain the backlog — or autoscaling to 30 workers drains it in minutes."
-/>
+**Step 2, the spike.** A celebrity shares a link and uploads jump to **300/min for one hour**. Workers still finish 200/min, so the queue grows by 100 jobs a minute. After an hour there are **6,000 jobs waiting**. A video uploaded at the end of the spike waits 6,000 / 200 = **30 minutes** before a worker even starts on it. The upload API never slowed down, which is the whole point of the queue: users got "processing" instantly and nothing timed out.
 
-**Step 2, protect against sustained overload.** A queue absorbs _short_ spikes, never _permanent_ deficits. The team configures:
+**Step 3, draining.** Traffic falls back to 100/min. Workers still do 200/min, so the *spare* capacity is only 100/min, and the backlog takes 6,000 / 100 = **60 minutes** to clear. People underestimate this: the drain rate is capacity minus arrivals, not capacity. <Src id="aws-backlogs" />
 
-1. **Queue-depth autoscaling:** Scale workers from 10 up to 40 whenever queue depth exceeds 5,000 messages (or oldest message age > 30 s).
-2. **Idempotent email/PDF delivery:** Each job carries `invoice_id`; workers check an `emails_sent(invoice_id PRIMARY KEY)` table so SQS redelivery never emails a customer twice.
-3. **Poison-pill DLQ:** After 4 failed attempts, bad jobs route to `invoices-dlq` with an on-call alert.
-4. **Priority separation:** Checkout receipts live in `high-priority-queue`; nightly marketing digests live in `low-priority-queue` so a 1-million-email marketing blast can never delay a single checkout receipt.
-5. **Graceful shutdown and prefetch tuning:** Workers set a low prefetch count (e.g. pulling 1–5 jobs at a time rather than 500) so one slow worker never hoards messages while idle peers sit empty, and on deploy `SIGTERM` they stop pulling new messages and finish in-flight jobs cleanly before exiting.
-6. **Observability metrics:** Alert on **queue depth**, **age of oldest message**, **DLQ message count > 0**, and **worker error rate** so engineers catch consumer stalls minutes before users notice missing receipts.
+**Step 4, scale the workers.** If you autoscale on queue depth, say "add a worker for every 500 jobs waiting", the pool grows to about 20 workers during the spike (400/min capacity). Now the queue grows only while autoscaling catches up, and peaks at a few hundred jobs instead of 6,000. This is why queue depth, or better the age of the oldest message, is the standard autoscaling signal for workers.
+
+**Step 5, add back pressure.** Suppose you cannot autoscale (a GPU quota, a fixed licence count). Videos older than 15 minutes in the queue break your promise to users, so the maximum useful queue is 15 min × 200/min = **3,000 jobs**. Cap the queue there. Upload number 3,001 gets `503` with `Retry-After: 120`; the client shows "busy, retrying in 2 minutes" and backs off. Accepted jobs keep a bounded 15-minute wait instead of an ever-growing one.
+
+**Step 6, the poison message.** One upload is a corrupt file that crashes the transcoder every time. With no limit, it would be retried forever, tying up a worker. With a maximum of 5 receives, it lands in the DLQ after 5 attempts and an alarm fires.
 
 ## In the real world
 
-- **Amazon SQS + Lambda / ECS autoscaling.** AWS teams routinely scale worker fleets on **ApproximateAgeOfOldestMessage** rather than CPU alone, because CPU can look low while a queue backlog is growing due to slow downstream SMTP or third-party API calls. Scaling directly on backlog age keeps end-to-end delivery latency predictable during traffic spikes.
-- **Stripe and Shopify priority queues.** Separating interactive/transactional jobs (receipts, webhooks) from bulk batch jobs (CSV exports, re-indexing) into distinct queues prevents noisy-neighbor starvation during bulk runs.
-- **Celery and Sidekiq.** Dominant task queues in Python and Ruby ecosystems, supporting scheduled retries, exponential backoff, per-queue concurrency limits, and dead-letter sets out of the box.
-- **TCP flow control as classic back pressure.** Back pressure is not unique to brokers — TCP's receive window (`rwnd`) literally tells the sender how many bytes of buffer space remain so a fast sender cannot overrun a slow receiver's memory.
+- **Amazon SQS.** A received message is hidden for the **visibility timeout** (default 30 seconds, maximum 12 hours); if it is not deleted in that time, it reappears for another worker. Messages are kept for 4 days by default (`MessageRetentionPeriod`, up to 14 days). A **redrive policy** with `maxReceiveCount` moves a message to a DLQ after that many receives. Standard queues are at-least-once with best-effort ordering; FIFO queues give ordering per message group and deduplicate within a 5-minute window. <Src id="aws-sqs-quotas" />
+- **RabbitMQ.** Uses AMQP, a standard message-broker protocol: producers publish to an *exchange*, which routes to queues. Consumers set a **prefetch** limit (`basic.qos`) so the broker sends only that many unacknowledged messages at once, which is back pressure on the consumer side. Queues can be bounded with `x-max-length` and an `x-overflow` setting of `reject-publish` (push back on producers) or `drop-head` (discard the oldest). Quorum queues replicate messages across nodes.
+- **Celery and Sidekiq.** Task queues for Python and Ruby on top of a broker (RabbitMQ or Redis). They add retries with backoff (`autoretry_for` and `retry_backoff` in Celery), scheduled jobs, and result storage. Using Redis as the broker is simple, but it can lose messages on a crash unless persistence is configured. <Src id="primer" />
+- **TCP.** The lowest-level back pressure you use every day: the receiver advertises a window of how many bytes it can buffer, and the sender cannot send more until it is acknowledged. See [TCP and UDP](/modules/tcp-and-udp).
 
 ## Trade-offs
 
-- **Async decoupling vs. immediate feedback.** Queues protect latency and smooth bursts for slow/non-blocking tasks, but are a poor fit for cheap calculations or synchronous workflows where the user needs the exact computed result immediately (like checking password validity at login). <Src id="primer" />
-- **At-least-once vs. exactly-once illusion.** Brokers easily guarantee at-least-once delivery; true end-to-end "exactly-once" is achieved by combining **at-least-once delivery + idempotent consumers** (deduplication key in the destination DB).
-- **Throughput vs. strict ordering.** Standard unordered queues scale horizontally to millions of messages/s; strict FIFO ordering serializes consumers per partition/group and caps parallelism.
+| Choice | Gain | Cost |
+|---|---|---|
+| Queue instead of a synchronous call | Fast responses, absorbs spikes, survives worker outages | Extra moving part; results arrive later; harder to trace |
+| Bounded queue (back pressure) | Predictable wait for accepted work | Some requests are rejected and must retry |
+| Unbounded queue | Never rejects | Wait times grow without limit, memory or disk runs out |
+| At-least-once | No lost work | Duplicates, so workers must be idempotent |
+| At-most-once | No duplicates | Lost work on crashes |
+
+- Cheap calculations and real-time flows that need an answer now are better done synchronously; a queue only adds delay and complexity. <Src id="primer" />
+- A queue hides overload rather than removing it. If producers outrun consumers for long, you must add workers, shed load, or push back.
 
 ## Interview tips
 
-- Put anything slow, spiky, or dependent on flaky third parties (email, SMS, webhooks, video transcoding, feed fan-out) behind a durable queue.
-- Always pair a queue with **four production essentials**: (1) **idempotent workers** (for at-least-once duplicates), (2) **visibility timeout > max job time**, (3) a **Dead-Letter Queue (DLQ)** for poison pills, and (4) **back pressure** (bounded queue + 503/load shedding + worker autoscaling).
-- Separate **high-priority** transactional queues from **low-priority** bulk queues so batch jobs never starve user-facing work.
+- Put anything slow, bursty, or failure-prone behind a queue: emails, video processing, notification fan-out, report generation.
+- Say what happens when the queue is full: bounded size, 503 with Retry-After, clients retrying with exponential backoff and jitter.
+- Say "at-least-once, so the worker is idempotent", and explain how (dedupe table, upsert, idempotency key).
+- Mention the dead-letter queue and alarm on it.
+- Autoscale workers on queue depth or the age of the oldest message, not on CPU.
 
 **Common mistakes:**
 
-- **Assuming a queue fixes sustained overload.** If arrival rate stays above drain rate indefinitely, the queue just delays the crash; you need autoscaling or back pressure.
-- **Forgetting idempotency on queue consumers**, causing duplicate emails or double charges when a slow worker exceeds the visibility timeout.
-- **Using one shared queue for both checkout receipts and bulk marketing jobs.**
+- Leaving the queue unbounded and calling the system "resilient", when it is really building a backlog that takes hours to drain.
+- Setting the visibility timeout below the worst-case job time, so slow jobs get processed twice in parallel.
+- Retrying failed calls immediately and in lockstep, which turns a brief outage into a self-inflicted overload (a retry storm).
+- Putting large payloads in the message itself instead of a pointer to object storage, which hits size limits (1 MiB on SQS) and slows the broker. <Src id="aws-sqs-quotas" />
 
 ## Common follow-up questions
 
-### What happens if a job legitimately takes longer than the queue's visibility timeout?
+### How do you keep messages in order?
 
-<FollowUpProbe>
+Most queues do not promise order across workers, because several workers process in parallel. If order matters per entity (all events for one order), use a FIFO queue with a message group ID or a partitioned log keyed by that entity, so one worker at a time handles each key. See [Pub/sub and event streaming](/modules/pub-sub-and-event-streaming) for how Kafka partitions do this.
 
-The broker assumes the worker died and hands the same message to a second worker while the first is still running — causing duplicate execution! Fix it by (1) setting the visibility timeout comfortably above p99 job duration, (2) having long-running workers **extend/heartbeat** the visibility timeout periodically while working, and (3) keeping the worker idempotent as a final safeguard.
+### How do you write to the database and publish a message atomically?
 
-</FollowUpProbe>
+You cannot do both in one transaction across two systems, so a crash between them either loses the message or publishes for a write that rolled back. The <Term id="transactional-outbox">transactional outbox</Term> pattern fixes it: write the business row and an "outbox" row in the same database transaction, and have a separate relay read the outbox and publish. The relay may publish twice, which idempotent consumers handle. [Distributed transactions](/modules/distributed-transactions) places the outbox alongside sagas and two-phase commit as ways to keep several services consistent.
 
-### When should you choose Amazon SQS / RabbitMQ vs. Apache Kafka?
+### Push or pull consumers?
 
-<FollowUpProbe>
+Pull (the worker asks for messages, as with SQS) gives natural back pressure, since a busy worker simply stops asking. Push (the broker sends to consumers, as with RabbitMQ) has lower latency but needs a prefetch limit, or a slow consumer is flooded.
 
-Choose **SQS / RabbitMQ** for **work/task queues** where each job is processed once by one competing worker and then deleted, and where you want per-message retries, visibility timeouts, and DLQs. Choose **Kafka** when you need an **event log** that multiple independent consumer groups read at their own pace, replay historical events, or run stream processing.
+### How do you know the queue is unhealthy?
 
-</FollowUpProbe>
-
-### How do you guarantee a database write AND a queue publish both happen (avoiding lost jobs)?
-
-<FollowUpProbe>
-
-Never write to Postgres and then call `sqs.sendMessage()` blindly — if the process crashes in between, the order is saved in Postgres but the email/fulfillment job is lost forever. Instead, use the **Transactional Outbox pattern**: insert the order AND an `outbox_events` row inside the **same ACID database transaction**, and have a relay worker (or CDC via Debezium) publish outbox rows to the queue and mark them sent.
-
-</FollowUpProbe>
-
-### Why is `ApproximateAgeOfOldestMessage` often a better autoscaling metric than worker CPU?
-
-<FollowUpProbe>
-
-If workers spend 95% of their time waiting on slow network I/O (like an external SMTP or payment API), worker CPU stays at 10% even while the queue grows to 100,000 messages and users wait 30 minutes. Scaling on oldest message age (or queue depth per worker) reacts directly to real user-facing backlog delay.
-
-</FollowUpProbe>
+Watch the age of the oldest message, not only the count. 10,000 messages that are 2 seconds old is a busy, healthy queue; 50 messages that are 2 hours old means consumers are stuck. Also watch DLQ size and the processing error rate.
 
 ## Go deeper
 
-- [The System Design Primer: Asynchronism](https://github.com/donnemartin/system-design-primer#asynchronism): overview of message queues, task queues, and back pressure.
-- [Amazon SQS Best Practices: Visibility Timeout & Dead-Letter Queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html): practical mechanics of at-least-once delivery and poison-pill isolation.
-- [AWS Builders' Library: Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/): how bounded queues and priority load shedding keep systems alive during extreme surges.
+- [Amazon Builders' Library, Avoiding insurmountable queue backlogs](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/): why backlogs take so long to drain and how AWS isolates noisy tenants.
+- [Amazon Builders' Library, Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/): how retries amplify outages and how jitter fixes it.
+- [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html): how in-flight messages are hidden, extended, and returned.
+- [RabbitMQ consumer prefetch](https://www.rabbitmq.com/docs/consumer-prefetch): bounding unacknowledged messages per consumer, which is back pressure in practice.

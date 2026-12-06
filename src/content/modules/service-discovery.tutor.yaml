@@ -98,7 +98,7 @@ probes:
         - 'Only to report their version number'
       correct: 0
       explanation: 'The platform knows a process is running, not that it can serve. Readiness or health checks catch hung, overloaded or misconfigured instances.'
-    microExplanation: 'A crashed process cannot run its own deregistration. When the platform or registry tracks instances from outside, crashes are cleaned up without the instance''s help.'
+    microExplanation: "A crashed process cannot run its own deregistration. When the platform or registry tracks instances from outside, crashes are cleaned up without the instance's help."
     referenceAnchor: how-it-works
 
   - id: life-2
@@ -155,7 +155,7 @@ probes:
             - 'They do not need one'
           correct: 0
     correct: 0
-    microExplanation: 'A sidecar sits beside each caller and balances per request (like client-side discovery), but the logic lives in the proxy, not in each language''s library. A control plane feeds it the endpoint list.'
+    microExplanation: "A sidecar sits beside each caller and balances per request (like client-side discovery), but the logic lives in the proxy, not in each language's library. A control plane feeds it the endpoint list."
     referenceAnchor: how-it-works
 
   - id: lookup-2
@@ -455,7 +455,8 @@ teachIt:
 capstone:
   title: 'Add discovery to a growing microservices fleet'
   scenario: 'You run 40 services on autoscaled VMs, written in Java and Go, currently configured with hard-coded IP lists that break on every deploy. You are moving to a registry.'
-  subskills: [registry-lifecycle, lookup-styles, detection-time, registry-availability]
+  subskills:
+    [registry-lifecycle, lookup-styles, detection-time, registry-availability]
   stages:
     - type: choice
       prompt: 'Instances often crash without warning. How should they leave the registry?'

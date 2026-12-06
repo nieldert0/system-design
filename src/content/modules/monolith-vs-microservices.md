@@ -2,8 +2,6 @@
 slug: monolith-vs-microservices
 title: Monolith vs microservices vs serverless
 section: architecture
-upgraded: true
-socratic: true
 readFirst:
   - performance-vs-scalability
   - api-design
@@ -29,15 +27,15 @@ sources:
     url: https://en.wikipedia.org/wiki/Serverless_computing
     license: CC BY-SA 4.0
     use: reworded
-  - id: fowler-ms
-    title: Martin Fowler & James Lewis, Microservices
-    url: https://martinfowler.com/articles/microservices.html
-    license: All rights reserved
+  - id: lambda-quotas
+    title: "AWS Lambda quotas, Amazon Web Services"
+    url: https://docs.aws.amazon.com/lambda/latest/dg/getting-started-limits.html
+    license: cited
     use: reworded
-  - id: fowler-monolithfirst
-    title: Martin Fowler, MonolithFirst
-    url: https://martinfowler.com/bliki/MonolithFirst.html
-    license: All rights reserved
+  - id: aws-lambda-pricing
+    title: "AWS Lambda pricing"
+    url: https://aws.amazon.com/lambda/pricing/
+    license: cited
     use: reworded
 quiz:
   - prompt: What is a monolith?
@@ -56,22 +54,6 @@ quiz:
       - Calls between parts are faster
     correct: 0
     explanation: Independent deploys and scaling are the point; the cost is a distributed system.
-  - prompt: Which problem do microservices add that a monolith does not have?
-    options:
-      - Code cannot be split into modules
-      - You cannot use a database
-      - You cannot scale horizontally
-      - Function calls become network calls that can fail or be slow
-    correct: 3
-    explanation: Every remote call needs timeouts, retries and handling for partial failure.
-  - prompt: A two-person startup is building its first product. What is the usual advice?
-    options:
-      - Write everything in one file
-      - Start with 30 microservices
-      - Start with a well-structured monolith and split out services when there is a clear reason
-      - Use only serverless functions for everything, always
-    correct: 2
-    explanation: Service boundaries are hard to get right before you understand the domain.
   - prompt: In microservices, why should each service own its data?
     options:
       - Databases are cheap
@@ -80,227 +62,165 @@ quiz:
       - It is required by HTTP
     correct: 1
     explanation: A shared database couples services' schemas and deploys back together.
-  - prompt: What is a typical downside of serverless functions?
+  - prompt: In the worked example, checkout calls five services in a chain and each is up 99.9% of the time. Roughly how available is checkout?
     options:
-      - Cold starts add latency, and run time and vendor features are limited
-      - You pay for idle servers
-      - They cannot scale
-      - You must patch the servers yourself
-    correct: 0
-    explanation: The provider manages servers and scales to zero, which brings cold starts and lock-in.
-  - prompt: What is a "distributed monolith"?
-    options:
-      - A monolith running on two load-balanced servers
-      - Microservices that are tightly coupled (sharing a database or synchronous call chains) so they still must be deployed together, combining monolith coupling with distributed-system failure modes
-      - A serverless function that calls a relational database
-      - A modular monolith with clean package boundaries
+      - 99.9%, the same as each service
+      - About 99.5%, because the failures multiply (0.999^5)
+      - 99.99%, because there are more servers
+      - About 95%
     correct: 1
-    explanation: "A distributed monolith gives you the worst of both worlds: lockstep deployments plus network latency and partial failures."
+    explanation: A request succeeds only if every hop succeeds, so availabilities multiply. Five nines-of-three become about 99.5%, or roughly 3.6 hours down a month instead of 43 minutes.
+  - prompt: In the worked example, why is splitting search out of the monolith a better first move than splitting checkout?
+    options:
+      - Search has the most code
+      - Search needs very different scaling (it uses most of the CPU) and only reads data, so it can be cut out without a cross-service transaction
+      - Checkout is never busy
+      - Search cannot run in a monolith
+    correct: 1
+    explanation: A good first service has a clear scaling or team reason and a clean data boundary. Checkout touches orders, stock and payment in one transaction, so splitting it first forces sagas.
+  - prompt: A function runs 1,000 times a second, all day, every day. Why might serverless be the wrong choice?
+    options:
+      - It cannot handle that many calls
+      - At steady high load, paying per request and per GB-second costs several times more than a few always-on servers
+      - Serverless functions cannot call databases
+      - Cold starts happen on every call
+    correct: 1
+    explanation: Serverless wins on spiky or low traffic because idle costs nothing. Busy all the time, you pay a premium for capacity you could have rented flat.
+  - prompt: Two services must both be redeployed together whenever either changes, and they share one database schema. What is this called?
+    options:
+      - A modular monolith
+      - A distributed monolith
+      - A service mesh
+      - Serverless
+    correct: 1
+    explanation: It has the network costs of microservices and the coupling of a monolith, the worst of both.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import MonolithVsMicroservices from '#lib/diagrams/MonolithVsMicroservices.svelte';
 </script>
 
-How you divide an application into deployable units is one of the highest-leverage decisions in software architecture. It shapes how fast teams ship, how the system scales under uneven load, how transactions stay consistent, and how failures propagate when something breaks at 3 a.m.
+How you cut an application into deployable pieces decides how teams ship, how the system scales, and how it breaks. It is also one of the decisions people most often make for fashion rather than for a reason.
 
 ## What it is
 
-A **<Term id="monolith">monolith</Term>** is an application built, tested, and deployed as a single unit. User-facing routes, business logic, background jobs, and data access live in one codebase and typically run inside one operating-system process, backed by one primary database. <Src id="wiki-mono" /> Crucially, "monolith" describes the **deployment unit**, not code quality: a **modular monolith** enforces clean internal module boundaries and interfaces while still shipping as one artifact.
+Here is the problem. A shop starts as one codebase run by five engineers, and that is fine. Three years later there are 120 engineers, the build takes 40 minutes, every release bundles changes from twelve teams, and one bad change to the recommendations widget takes down checkout. Search needs ten times the CPU of everything else, but the only way to give it more is to run more copies of the entire application. The question is where to draw the lines so that teams, scaling and failures stop being tangled together, without paying more than the lines are worth.
 
-**<Term id="microservices">Microservices</Term>** decompose an application into a suite of small, independently deployable services, each aligned around a single business capability (such as billing, inventory, or search). Services communicate over the network using <Term id="http">HTTP</Term>, <Term id="rpc">RPC</Term> (such as gRPC), or asynchronous events, and each service owns its private datastore. <Src id="primer-ms" /> <Src id="wiki-ms" /> <Src id="fowler-ms" />
+There are three broad answers.
 
-**<Term id="serverless">Serverless</Term>** (specifically Function-as-a-Service, or FaaS, such as AWS Lambda or Cloudflare Workers) takes decomposition down to individual event-triggered functions. The cloud provider provisions compute on demand, scales automatically down to zero when idle, and bills per invocation and millisecond of execution. You write stateless handler code and manage no underlying servers. <Src id="wiki-sls" />
+A **<Term id="monolith">monolith</Term>** is one application built and deployed as a single unit. The UI, business logic and data access live in one codebase and usually run in one process, against one database. <Src id="wiki-mono" />
+
+**<Term id="microservices">Microservices</Term>** split the application into many small services, each owned by one team, deployed on its own and built around one business capability (users, catalog, cart, orders, payments). Services talk over the network, usually <Term id="http">HTTP</Term> or <Term id="rpc">RPC</Term>, and each owns its own data store; nobody else reads its tables. <Src id="primer-ms" /> <Src id="wiki-ms" />
+
+**<Term id="serverless">Serverless</Term>** goes further: you write functions, and the cloud provider runs them when an event arrives, scales them up and down to zero, and bills per call and per millisecond of run time. You never manage a server. <Src id="wiki-sls" />
+
+Between the first two sits the option many teams should pick first: a **<Term id="modular-monolith">modular monolith</Term>**, one deployable with strict internal boundaries, so that a module can later be lifted out into a service without a rewrite.
 
 ## How it works
 
-### Monolith and modular monolith
+### Monolith
 
-In a monolith, a single build pipeline compiles and deploys the entire application. You still achieve <Term id="horizontal-scaling">horizontal scaling</Term> by running multiple identical replicas behind a <Term id="load-balancer">load balancer</Term>, but every replica carries the full codebase. <Src id="wiki-mono" />
+One build, one deploy, one database. A call from the order code to the stock code is an in-process function call: it takes nanoseconds and cannot time out on the network. Because everything shares one database, "reserve stock, create order, record payment" can be a single <Term id="transaction">transaction</Term> that either fully happens or fully does not. You scale by running more identical copies behind a <Term id="load-balancer">load balancer</Term>, which works well as long as the copies are <Term id="stateless">stateless</Term>. <Src id="wiki-mono" />
 
-Communication between domains — say, `Orders` calling `Inventory` — is an **in-process function call** that takes nanoseconds, is type-checked at compile time, and cannot drop packets or time out on the network. Even better, because both domains share one relational database, creating an order and decrementing stock can happen inside a single <Term id="acid">ACID</Term> <Term id="transaction">transaction</Term>: either both commit or both roll back cleanly.
+The costs show up with size. Builds and test suites slow down, one memory leak or bad deploy takes out every feature, and you cannot give one hot feature more resources without scaling all of them. Without discipline the code becomes a "big ball of mud" where everything calls everything, which is the real thing people are escaping when they move to microservices.
 
-The failure mode of a monolith is organizational and operational, not inherently technical. As dozens of engineers commit to one repository, build and test times stretch, merge conflicts mount, a memory leak in a minor reporting endpoint can crash checkout in the same process, and you cannot scale the CPU-heavy video encoder without also scaling the lightweight user-profile code bundled beside it.
+### Microservices
 
-### Microservices and bounded contexts
-
-In a microservices architecture, an e-commerce platform splits into separate services such as Users, Catalog, Cart, Orders, and Payments. External clients enter through an API gateway (<Term id="reverse-proxy">reverse proxy</Term>), which handles routing, TLS termination, and rate limiting. Internally, services locate healthy peers through <Term id="service-discovery">service discovery</Term> backed by a <Term id="service-registry">service registry</Term> (or Kubernetes DNS/service mesh). <Src id="primer-ms" /> <Src id="wiki-ms" />
+A shop might have separate user, catalog, cart, order and payment services. Clients usually come in through an [API gateway](/modules/reverse-proxies-api-gateways), which routes each path to the right service. Each service has its own database, team and release schedule, and finds the others through [service discovery](/modules/service-discovery) because instances come and go. <Src id="primer-ms" /> <Src id="wiki-ms" />
 
 <MonolithVsMicroservices />
 
-Two structural rules make microservices actually work:
+The diagram puts the two side by side. On the left, one box holds the user, catalog and order code over a single database, so a change to any of them ships together. On the right, the gateway fans out to three services and each one keeps its own database, so catalog can be rebuilt and deployed without touching orders.
 
-1. **Database per service.** Each service owns its schema and tables privately. Other services never query another service's database directly — they call its API or subscribe to its published events. Sharing a database secretly re-couples deployments: a column rename in `Orders` breaks `Billing` at runtime. <Src id="fowler-ms" />
-2. **Design for partial failure and eventual consistency.** Because an in-process call is now a network hop, every downstream dependency can stall or return errors. Services must enforce strict timeouts, bounded retries with jitter, circuit breakers, and <Term id="idempotency-key">idempotency keys</Term>. Multi-service workflows cannot use a single database transaction; instead, they use asynchronous <Term id="message-queue">message queues</Term>, <Term id="pub-sub">pub/sub</Term> events, and **sagas** (sequences of local transactions with compensating actions if a later step fails), accepting <Term id="eventual-consistency">eventual consistency</Term>. <Src id="wiki-ms" />
+What used to be a function call is now a network call, and that changes the engineering. Every call needs a timeout, retries that are safe to repeat (an *idempotent* retry, one that does not charge the card twice when the first attempt actually succeeded), and a <Term id="circuit-breaker">circuit breaker</Term> so one slow service does not tie up every caller's threads; [Timeouts, retries and idempotency](/modules/handling-failure) works through these. Debugging a slow request means following it across services with <Term id="distributed-tracing">distributed tracing</Term>. And because there is no transaction across two databases, a business operation that spans services becomes a <Term id="saga">saga</Term>: a sequence of local steps, each with a compensating step (refund, release stock) if a later one fails. The data across services is then only <Term id="eventual-consistency">eventually consistent</Term>, usually kept in sync with events on a [queue or stream](/modules/queues-and-back-pressure). <Src id="wiki-ms" />
 
-<SocraticStep
-label="Avoid the distributed monolith trap"
-prompt="A 12-person startup splits its monolith into 8 microservices so teams can 'move faster.' To save time, all 8 services still read and write the same PostgreSQL database, and a single checkout request synchronously chains HTTP calls through 6 services in sequence. What did the team actually build?"
-options={[
-'A **distributed monolith**: they kept tight schema and deployment coupling while adding network latency, cascading failures, and distributed debugging overhead',
-'A clean cloud-native architecture that scales every team independently',
-'A serverless event-driven system with zero operational cost'
-]}
-correct={0}
-nudge="Ask two questions: Can the Payments team change a database column without coordinating with the other 7 teams? And if any 1 of the 6 synchronous services slows down, what happens to checkout?"
-devilsAdvocate={{
-		prompt: 'If splitting into microservices too early often creates a distributed monolith, why not enforce strict module boundaries inside one codebase first (a modular monolith)?',
-		options: [
-			'A modular monolith lets you discover the true domain boundaries cheaply — refactoring an in-process interface takes minutes, whereas refactoring a live network API and migrating databases takes months',
-			'Because modular monoliths cannot run behind a load balancer'
-		],
-		correct: 0,
-		note: 'This is Martin Fowler\'s MonolithFirst principle: earn your service boundaries before paying the distributed-systems tax.'
-	}}
->
+### Serverless
 
-Splitting code across network boundaries before you truly understand the domain almost always creates a **distributed monolith** — services that still must be changed and deployed in lockstep, now cursed with network partitions, tail-latency amplification, and distributed debugging. Starting with a **modular monolith** gives you clean internal boundaries, fast compile-time refactoring, and simple ACID transactions, while making future extraction straightforward once a clear bottleneck emerges. <Src id="fowler-monolithfirst" />
+An event (an HTTP request, a new file in <Term id="object-storage">object storage</Term>, a queue message, a timer) triggers a function. The provider finds or starts a small execution environment, runs your code, and keeps the environment warm for a while in case another event comes. If none is warm, the first call pays a <Term id="cold-start">cold start</Term>: tens of milliseconds for a small Node or Python function, up to seconds for a large Java one. Functions keep no state between calls, so long-lived state lives in managed databases, caches and storage. <Src id="wiki-sls" />
 
-</SocraticStep>
+### Moving from one to another
 
-### Serverless (FaaS) and event-driven execution
-
-In a serverless model, you deploy individual functions triggered by events: an HTTP call via an API gateway, a new image landing in <Term id="object-storage">object storage</Term>, a cron schedule, or a record arriving in a queue. <Src id="wiki-sls" /> When an event arrives and no warm execution environment is available, the cloud provider allocates a microVM or <Term id="container">container</Term>, initializes your runtime and dependencies (**cold start**), executes the handler, and keeps the instance warm briefly to reuse for subsequent requests.
-
-Because functions are ephemeral and stateless, all durable state lives in external managed services (DynamoDB, Aurora Serverless, S3, SQS). Scaling is automatic per concurrent request — jumping from 0 to 1,000 concurrent executions in seconds and dropping back to 0 overnight — which makes serverless unbeatable for bursty, glue, and background workloads.
-
-### Migrating safely: the Strangler Fig pattern
-
-When a mature monolith genuinely outgrows a single deployable unit, successful teams rarely attempt a "big bang rewrite." Instead, they apply the **Strangler Fig pattern**:
-
-1. Place a routing layer (API gateway or reverse proxy) in front of the monolith.
-2. Extract **one** well-understood, high-pain capability — for example, PDF invoice generation or search indexing — into a standalone service with its own datastore.
-3. Route traffic for that capability to the new service (using shadow traffic or a canary rollout) while the monolith continues serving everything else.
-4. Repeat only when a concrete organizational or scaling bottleneck justifies the next split.
-
-<SocraticStep
-label="Choose the right compute model for uneven workloads"
-prompt="Your SaaS platform runs a core REST API serving a steady 1,500 requests/second all day (with strict p99 latency under 40 ms), PLUS a monthly billing job that generates 200,000 PDF invoices over 20 minutes on the 1st of every month and sits completely idle the other 29 days. How should you architect these two workloads?"
-options={[
-'Run the steady, latency-sensitive core API on always-on servers/containers (monolith or coarse services) and run the spiky, bursty monthly PDF generation on serverless functions triggered by a queue',
-'Run everything on serverless functions so you never manage a container, even at steady 1,500 RPS',
-'Provision 50 dedicated always-on EC2 servers just for the PDF generator and leave them idle 99.9% of the month'
-]}
-correct={0}
-nudge="Compare two costs: always-on compute is cheap per request at steady high utilization (and has zero cold starts), while serverless shines when idle time is 99% and bursts need instant concurrency."
-devilsAdvocate={{
-		prompt: 'If 1,000 serverless PDF workers spin up simultaneously and each opens a direct TCP connection to your primary Postgres database, what breaks?',
-		options: [
-			'Postgres hits its `max_connections` limit and starts rejecting core API traffic — serverless fan-out requires a connection pooler (like PgBouncer/RDS Proxy) or reading pre-fetched payloads from the queue/object storage',
-			'Serverless functions cannot speak TCP'
-		],
-		correct: 0,
-		note: 'Instant serverless concurrency can accidentally DDoS your own relational database if you do not bound concurrency and pool connections.'
-	}}
->
-
-Real production systems are almost always **hybrids**. Always-on containers or servers deliver predictable low latency and lower unit cost for steady baseline traffic, while serverless functions absorb spiky, asynchronous, or scheduled bursts without paying for idle hardware.
-
-</SocraticStep>
+Nobody should rewrite a monolith into fifty services in one go. The usual path is the <Term id="strangler-fig">strangler fig</Term> pattern: put a gateway or proxy in front of the monolith, build one new service, route its paths to it, and repeat, until the old code is either gone or small enough to keep. Each step is reversible, and the system keeps working throughout.
 
 ## Worked example
 
-Consider an e-commerce checkout request handled in two ways: first as a **modular monolith**, then split into a **synchronous chain of 5 microservices** (`Gateway -> Orders -> Inventory -> Pricing -> Payments -> Notifications`).
+A shop serves **3,000 requests a second** at peak from one monolith on 20 servers, each with 8 cores. Profiling shows search uses **60% of all CPU** even though it is only 30% of requests, and its traffic is spiky around sales.
 
-Suppose each individual microservice has **99.9% availability** (`0.999`) — meaning ~43 minutes of downtime per month — and each service's p99 response time is **30 ms** (including network serialization and local DB query).
+**Step 1, scaling cost.** Search alone needs 0.6 × 20 = 12 servers' worth of CPU today, so a sale that triples search traffic needs about 24 more servers' worth of CPU either way. The split does not save CPU: the monolith adds 24 copies and the new copies mostly run search. What it saves is everything else a copy carries. Each monolith copy loads every feature, holds every connection pool and cache, and takes minutes to boot, so the 24 extra copies need full-size 8-core, high-memory machines and scale up slowly. A search service can run on smaller CPU-optimised instances, start in seconds, and autoscale on search load alone, without opening 24 more connection pools against the orders database. That, plus letting the search team deploy on its own, is the real reason to split.
 
-**Step 1, calculate composite availability of a synchronous chain.** Because a synchronous chain fails if _any_ of the 5 services fails, the combined availability is the product of all 5 availabilities: `0.999^5`.
+**Step 2, the price of the split.** Now look at checkout if it were also split out. One checkout calls cart, stock, pricing, payment and order in sequence. In the monolith those are function calls, so their overhead is negligible. As services, each hop adds around 1 to 2 ms inside one data centre, so about 5 to 10 ms more per checkout, which is acceptable. Availability is the bigger cost. A request succeeds only if all five services answer, so if each is up 99.9% of the time, checkout is up about 0.999⁵ ≈ **99.5%**. That moves from about 43 minutes of downtime a month to about **3.6 hours**, unless you add retries, timeouts and fallbacks (see [Availability patterns](/modules/availability-patterns)).
 
-<Checkpoint
-	prompt="If a checkout request synchronously calls 5 independent microservices in sequence and each service has 99.9% availability, what is the composite availability of checkout (as a percentage, e.g., 99.5)?"
-	answer={99.5}
-	unit="%"
-	tolerance={0.05}
-	nudge="Multiply 0.999 by itself 5 times: `0.999^5 ≈ 0.99501`, then convert to a percentage."
-	explanation="`0.999^5 = 0.99501`, or **99.5%** — roughly **3.6 hours of downtime per month**, 5× worse than a single 99.9% service! That is why synchronous chains must stay shallow and non-critical steps (like Notifications) must move to async queues."
-/>
+**Step 3, consistency.** Checkout in the monolith is one transaction. Split across stock, payment and order services, it becomes a saga: reserve stock, charge the card, create the order. If creating the order fails after the charge, a compensating step refunds the card. For a few seconds a customer could see a charge without an order, and the code to handle every failure in between is real work.
 
-**Step 2, compare tail latency.** In the monolith, calling Inventory, Pricing, and Orders happens in-process (~0.01 ms overhead) inside one database round trip (~15 ms total). In the 5-hop synchronous microservices chain, even if 4 services respond quickly, the caller waits for the sum of sequential hops plus network jitter — pushing p99 latency from ~15 ms to **150+ ms**.
+**Step 4, the decision.** Split out search first: it has a clear scaling reason, it mostly reads (from its own index, fed by catalog change events), and it needs no cross-service transaction. Keep checkout inside the monolith, organised as a module, until a team or scaling reason forces the issue.
 
-**Step 3, compare serverless vs. container cost at steady load.** Suppose the core API handles **1,000 requests/second** continuously (`~2.59 billion` requests/month), each taking 50 ms on 512 MB RAM:
-
-- **Serverless (AWS Lambda pricing ballpark):** At ~$0.20 per million requests plus compute duration (~$0.0000083 per GB-second), 2.59B requests × 0.025 GB-s ≈ 64.8M GB-s. Total ≈ `$518` (requests) + `$540` (compute) ≈ **$1,058/month** — plus API Gateway fees (~$2,590/month at $1/M HTTP API requests), totaling **~$3,600/month** before cold-start tuning.
-- **Always-on containers (e.g., 4–6 small instances behind an ALB):** Roughly **$200–$400/month** with zero cold starts and warm database connection pools.
-
-Now flip the traffic profile to **10,000 webhook events/day** (300,000/month): serverless costs **under $1/month** (well inside free tiers), whereas keeping even two redundant servers alive costs $60–$120/month plus patching.
+**Step 5, the serverless side job.** The shop also makes thumbnails for uploaded product photos, about **1 million a month**, at 512 MB of memory for 1 second each. On AWS Lambda's list price (roughly $0.20 per million requests plus about $0.0000167 per GB-second), that is 1,000,000 × 0.5 GB × 1 s = 500,000 GB-seconds ≈ **$8.30 a month**, plus $0.20 for the requests. No server sits idle waiting for uploads. Compare a function serving **1,000 requests a second around the clock** at 100 ms and 512 MB: about 2.6 billion calls and 130 million GB-seconds a month: 130,000,000 × $0.0000167 ≈ **$2,200** of compute plus 2,600 × $0.20 ≈ **$520** of request charges, so roughly **$2,700 a month**, far more than a few always-on servers that could handle the same load. Serverless is a good fit for spiky, event-driven work and a poor fit for steady heavy traffic. <Src id="aws-lambda-pricing" />
 
 ## In the real world
 
-- **Shopify (Modular Monolith at massive scale).** Shopify runs one of the largest Ruby on Rails codebases in the world, serving millions of requests per minute during Black Friday. Rather than fragmenting into hundreds of microservices, Shopify invested heavily in **Packwerk** to enforce strict internal module boundaries and domain APIs inside a modular monolith — extracting only a handful of truly distinct services where isolation mattered.
-- **Amazon Prime Video (Microservices/Serverless back to Monolith).** In 2023, the Prime Video audio/video quality monitoring team publicly documented migrating a high-throughput media inspection pipeline _from_ distributed AWS Lambda functions and Step Functions _back into_ a single container-based monolith. Eliminating constant S3 intermediate writes and cross-service serialization cut infrastructure costs by **over 90%** and unlocked higher throughput.
-- **Netflix and Uber (Microservices for organizational scale).** Both companies operate hundreds to thousands of microservices — not because a single request runs faster over 20 network hops, but because thousands of engineers cannot productively deploy one shared binary. They pair microservices with heavy platform investments: <Term id="distributed-tracing">distributed tracing</Term>, service meshes, automated <Term id="ci-cd">CI/CD</Term>, and chaos testing.
-- **Stripe and Figma (Pragmatic coarse services + serverless edges).** Many high-growth companies keep their core transactional engine as a small number of coarse services (preserving simple ACID transactions and low latency) while pushing edge webhooks, image thumbnailing, and isolated customer plugins to serverless functions.
+- **Shopify** runs one of the largest Ruby on Rails monoliths as a modular monolith. They split the code into components with enforced boundaries using their open-source tool Packwerk, which fails the build when one component reaches into another's private code. They kept one deploy and gained most of the team independence.
+- **Amazon Prime Video**'s audio and video quality monitoring team wrote in 2023 that moving from AWS Step Functions and Lambda to a single process on EC2 cut that system's infrastructure cost by about 90%, because the serverless design passed every video frame through S3 between functions. The knob that mattered was data transfer between steps, not compute.
+- **Segment** moved from more than 140 small per-destination services back into one service in 2018. The many services had near-identical code, each with its own queue and scaling settings, and a shared library change meant deploying all of them. It is the standard story of a <Term id="distributed-monolith">distributed monolith</Term>.
+- **AWS Lambda** has the knobs interviewers ask about: memory from 128 MB to 10,240 MB (CPU scales with it), a default timeout of 3 seconds and a maximum of 1,800 seconds (30 minutes), a default regional concurrency limit of 1,000 simultaneous executions, and *provisioned concurrency* to keep environments warm and hide cold starts, at the price of paying for them while idle. <Src id="lambda-quotas" />
 
 ## Trade-offs
 
-| Dimension           | Monolith / Modular Monolith    | Microservices                             | Serverless (FaaS)                 |
-| ------------------- | ------------------------------ | ----------------------------------------- | --------------------------------- |
-| Deployment unit     | Whole application at once      | Per service (independent pipelines)       | Per function                      |
-| Scaling granularity | Whole app horizontally         | Per service independently                 | Automatic, per concurrent event   |
-| Internal calls      | In-process (nanoseconds)       | Network RPC/HTTP or async events (ms)     | Events, queues, or HTTP           |
-| Data consistency    | Single-DB ACID transactions    | Sagas, outbox pattern, eventual           | External managed DBs, eventual    |
-| Operational burden  | Low (one deploy, one log stream)| High (discovery, mesh, tracing, CI/CD)    | Low infra ops, high vendor lock-in|
-| Primary failure mode| Big ball of mud, slow deploys  | Distributed monolith, cascading failures  | Cold starts, DB connection storms |
+| | Monolith | Microservices | Serverless |
+| --- | --- | --- | --- |
+| Deploy | All at once | Per service | Per function |
+| Scale | Whole app | Per service | Automatic, per call |
+| Calls between parts | In-process | Network | Network or events |
+| Transactions | Easy (one DB) | Hard (sagas, events) | Hard |
+| Operations | Simple | Heavy: discovery, tracing, many pipelines | Light, but vendor lock-in |
+| Cost shape | Flat | Flat, plus platform overhead | Per use; cheap idle, pricey busy |
+| Watch out for | A big ball of mud, slow builds | A distributed monolith | Cold starts, run-time limits |
 
-- **Microservices trade code complexity for operational complexity.** You simplify each individual repository, but you now run a distributed system requiring <Term id="observability">observability</Term> (metrics, logs, traces), <Term id="service-discovery">service discovery</Term>, schema versioning, and fault-tolerant clients. <Src id="wiki-ms" />
-- **Conway's Law rules service boundaries.** Organizations tend to design systems that mirror their communication structure. Microservices shine when you have **multiple autonomous teams** (often 30–50+ engineers) stepping on each other's deploys, not when 5 engineers want a résumé-driven architecture. <Src id="fowler-ms" />
-- **Serverless economics invert at high steady utilization.** Pay-per-use is unbeatable when traffic is spiky or idle most of the day, and expensive (plus cold-start prone) when traffic is steady and high. <Src id="wiki-sls" />
+- **Microservices trade code complexity for operational complexity.** You need retries, timeouts, circuit breakers, tracing, a deploy pipeline per service, and someone who runs the platform. <Src id="wiki-ms" />
+- **Team size is the strongest signal.** Microservices mostly solve an organisational problem: many teams stepping on each other in one codebase. With one or two teams, the overhead rarely pays back.
+- **A modular monolith** keeps one deploy and one database while giving clear ownership, and makes a later split much easier because the boundaries already exist.
+- **Serverless** removes server management and idle cost, but limits run time, adds cold starts, and ties you to one provider's event sources and APIs. <Src id="wiki-sls" />
 
 ## Interview tips
 
-- **Default to a modular monolith (or a few coarse services) for greenfield products**, and state the exact triggers that would justify splitting later: independent team velocity, drastically different scaling/hardware profiles (e.g., GPU inference vs. CRUD web tier), or strict fault/security isolation (e.g., PCI-scoped payment vault).
-- **When you draw microservices, draw the supporting infrastructure too:** API gateway, service discovery, **database per service** (never a shared DB), an async queue/event bus for decoupling non-critical work (like emails/notifications), and distributed tracing.
-- **Explicitly call out the distributed-systems tax:** network timeouts, retries with idempotency keys, circuit breakers, and eventual consistency (sagas/outbox) instead of cross-service ACID transactions.
-- **Use serverless surgically:** recommend FaaS for event-driven, spiky, or glue tasks (thumbnail generation, webhook processing, scheduled batch fan-out) — and mention cold starts, execution time limits (e.g., 15 min on AWS Lambda), and database connection pooling.
+- Default to a monolith or a few coarse services for a new product, and say what would make you split later: team count, very different scaling needs, a different release cadence, or isolation of something risky such as payments.
+- When you draw microservices, show the gateway, service discovery, a database per service, and a queue for async work, and mention timeouts and retries on the arrows.
+- Translate the cost into numbers, as in the worked example: chained availability, added latency per hop, and what a saga's compensating step is.
+- Reach for serverless for spiky, event-driven work such as thumbnails, webhooks or nightly jobs, and say when you would not.
 
 **Common mistakes:**
 
-- **Jumping straight to 15 microservices for a brand-new MVP** without justifying why a modular monolith would fail.
-- **Drawing microservices that all share one central SQL database**, which creates a distributed monolith.
-- **Chaining 5+ synchronous RPC calls on the critical user path**, multiplying tail latency and slashing composite availability.
-- **Recommending serverless for steady, high-QPS, ultra-low-latency APIs or long-running WebSocket servers** without addressing cold starts, cost, and connection limits.
+- **Splitting by technical layer** (a "database service", a "UI service") instead of by business capability, so every feature change touches every service.
+- **Sharing one database between services.** Any schema change couples their deploys again, and you get a distributed monolith.
+- **Chatty services**: a page that makes 30 sequential internal calls, each adding latency and another chance to fail.
+- **Choosing microservices for a small team** because big companies use them, then spending most of the time on infrastructure rather than product.
 
 ## Common follow-up questions
 
-### When is the exact right time to split a service out of a monolith?
+### How do you decide where to draw service boundaries?
 
-<FollowUpProbe>
+Around business capabilities that change together and own their own data: what domain-driven design calls *bounded contexts*, an area of the business with its own vocabulary and rules that you can model independently of its neighbours. A good test is whether a typical feature can be built and shipped by changing one service. If most features need three services to change in lockstep, the boundary is wrong. Team structure matters too: a service should be owned by one team.
 
-Split only when a concrete pain outweighs the distributed-systems tax. The four strongest triggers are: (1) **organizational friction** — multiple teams constantly block each other on deploys and merge conflicts; (2) **divergent scaling or hardware needs** — e.g., an ML inference or video transcoding workload needs GPUs and independent <Term id="autoscaling">autoscaling</Term> while the core CRUD API runs on cheap CPUs; (3) **fault or security isolation** — isolating a PCI-compliant payment service or an unstable third-party integration so it cannot crash the main process; and (4) **polyglot requirements** — needing a different runtime (e.g., Rust/Go for a high-throughput proxy alongside a Python/Ruby web app).
+### How do you do a transaction across services?
 
-</FollowUpProbe>
+You mostly do not. Two-phase commit across services is slow and fragile: it holds a lock in every service until a coordinator has heard back from all of them, so one slow or dead participant blocks the whole operation. Most systems use a saga instead: each service commits its local step and publishes an event, and if a later step fails, earlier steps run compensating actions. To avoid losing events between the database write and the publish, write the event into an outbox table in the same local transaction and have a relay publish it. [Distributed transactions](/modules/distributed-transactions) compares sagas, two-phase commit and the outbox in full.
 
-### How do you keep data consistent across microservices without distributed 2-phase commit (2PC)?
+### How do services find and call each other?
 
-<FollowUpProbe>
+Through [service discovery](/modules/service-discovery): instances register in a registry, or a platform such as <Term id="kubernetes">Kubernetes</Term> tracks them, and callers look up a healthy instance by name. Synchronous calls go over HTTP or gRPC with timeouts; anything that does not need an answer right away goes through a [message queue](/modules/queues-and-back-pressure) so a slow consumer cannot slow the caller.
 
-Most production microservices avoid distributed 2-phase commit because it holds locks across the network and blocks if the coordinator crashes. Instead, teams combine the **Transactional Outbox pattern** (write the business state change and an outbox event row in the _same_ local ACID transaction, then relay the outbox row to Kafka/SQS) with **Sagas** — a sequence of local transactions where each service publishes an event to trigger the next step, and executes a **compensating transaction** (like issuing a refund or releasing reserved inventory) if a downstream step fails. Every consumer uses an idempotency key so duplicate event deliveries are safe.
+### When would you move back from microservices to a monolith?
 
-</FollowUpProbe>
+When services are always deployed together, share data, or are so small that the network and operational cost outweigh the independence, as at Segment. Merging them back is a legitimate fix, not a failure.
 
-### How do you mitigate serverless cold starts if you need low latency?
+### How do you handle cold starts in serverless?
 
-<FollowUpProbe>
-
-Cold starts come from provisioning a fresh container/microVM and initializing the language runtime and dependencies. You can shrink them by: (1) choosing lightweight runtimes (Go, Rust, or stripped-down Node/Python rather than heavy JVM frameworks without snapshotting); (2) minimizing deployment bundle size and lazy-loading rarely used SDKs; (3) using **provisioned concurrency** (paying to keep a warm baseline pool ready, which trades away scale-to-zero for predictable latency); or (4) moving steady, latency-critical paths to always-on containers in <Term id="kubernetes">Kubernetes</Term>/ECS while keeping serverless for async event handlers where 200 ms of cold start is invisible to users.
-
-</FollowUpProbe>
-
-### What is the difference between a modular monolith and a "big ball of mud"?
-
-<FollowUpProbe>
-
-Both deploy as a single unit, but a **big ball of mud** lets any file import any internal helper or query any database table directly, turning every change into a game of Jenga. A **modular monolith** enforces strict boundaries at compile or lint time: each business domain exposes a narrow public interface, owns its own tables/schema logically, and forbids cross-module SQL joins or direct table writes. You get the operational simplicity and ACID transactions of one deployment today, with clean seams ready to extract into microservices if you ever need to.
-
-</FollowUpProbe>
+Keep functions small, choose a fast-starting runtime, initialise clients outside the handler so warm calls reuse them, and for latency-sensitive paths pay for pre-warmed capacity (Lambda provisioned concurrency). If the path must always answer in a few milliseconds, a long-running service may simply fit better.
 
 ## Go deeper
 
-- [Martin Fowler & James Lewis: Microservices](https://martinfowler.com/articles/microservices.html): the foundational essay defining microservices, bounded contexts, decentralized data management, and organizational alignment.
-- [Martin Fowler: MonolithFirst](https://martinfowler.com/bliki/MonolithFirst.html): why almost every successful microservices architecture evolved out of a monolith that grew too big.
-- [Prime Video Tech: Scaling up the Prime Video audio/video monitoring service and reducing costs by 90%](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90): a famous real-world case study on when moving _back_ from serverless/microservices to a monolith wins dramatically.
+- [Martin Fowler and James Lewis, Microservices](https://martinfowler.com/articles/microservices.html): the 2014 article that defined the term and its characteristics.
+- [Martin Fowler, MonolithFirst](https://martinfowler.com/bliki/MonolithFirst.html): why most successful microservice systems started as monoliths.
+- [Shopify, Deconstructing the monolith](https://shopify.engineering/deconstructing-monolith-designing-software-maximizes-developer-productivity): how a very large codebase got team boundaries without splitting the deploy.
+- [AWS Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html): the memory, timeout and concurrency limits that shape a serverless design.

@@ -2,8 +2,6 @@
 slug: back-of-the-envelope
 title: Back-of-the-envelope numbers
 section: start-here
-upgraded: true
-socratic: true
 readFirst:
   - latency-vs-throughput
 sources:
@@ -17,6 +15,11 @@ sources:
     url: https://github.com/donnemartin/system-design-primer#latency-numbers-every-programmer-should-know
     license: CC BY 4.0
     use: copied
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
 quiz:
   - prompt: About how many seconds are in a day, rounded for estimates?
     options:
@@ -87,8 +90,6 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 </script>
 
 Rough estimates tell you how big a system must be before you design it. Know a handful of numbers, round hard, and aim for the right <Term id="order-of-magnitude">order of magnitude</Term>.
@@ -152,9 +153,9 @@ Compress 1K bytes with Zippy            10,000   ns       10 us
 Send 1 KB bytes over 1 Gbps network     10,000   ns       10 us
 Read 4 KB randomly from SSD*           150,000   ns      150 us          `1GB/sec SSD
 Read 1 MB sequentially from memory     250,000   ns      250 us
-Round trip within same datacenter      500,000   ns      500 us
+Round trip within same datacentre      500,000   ns      500 us
 Read 1 MB sequentially from SSD*     1,000,000   ns    1,000 us    1 ms  `1GB/sec SSD, 4X memory
-HDD seek                            10,000,000   ns   10,000 us   10 ms  20x datacenter roundtrip
+HDD seek                            10,000,000   ns   10,000 us   10 ms  20x datacentre roundtrip
 Read 1 MB sequentially from 1 Gbps  10,000,000   ns   10,000 us   10 ms  40x memory, 10X SSD
 Read 1 MB sequentially from HDD     30,000,000   ns   30,000 us   30 ms 120x memory, 30X SSD
 Send packet CA->Netherlands->CA    150,000,000   ns  150,000 us  150 ms
@@ -172,35 +173,26 @@ The lessons to take from it: memory is far faster than disk, sequential reads be
 
 A photo app has **10 million daily active users**. Each uploads **2 photos a day** at about **500 KB** each, and views **50 photos a day** as 50 KB thumbnails. Photos are kept forever.
 
-<Checkpoint
-	prompt="Estimate bandwidth first: at 50,000 peak thumbnail views/s × 50 KB each (= 2.5 GB/s), how many Gbps of egress is that?"
-	answer={20}
-	unit="Gbps"
-	tolerance={0.1}
-	nudge="Network links are rated in bits per second, not bytes. Multiply 2.5 GB/s by 8."
-	explanation="2.5 GB/s × 8 = 20 Gbps of egress — immediately showing why thumbnails must come from a CDN, not the origin."
-/>
-
 **Step 1, write rate.** 10^7 users × 2 = 2 × 10^7 uploads a day. Divided by 10^5 seconds, that is **about 200 uploads per second** on average. With a 5× peak, **about 1,000 per second**. One app server could nearly handle that, so upload request rate is not the hard part.
 
 **Step 2, read rate.** 10^7 × 50 = 5 × 10^8 views a day, or **about 5,000 per second** on average and **25,000 to 50,000 at peak**. The read to write ratio is 25:1, so read paths deserve caching.
 
-**Step 3, storage.** 2 × 10^7 uploads × 5 × 10^5 bytes = 10^13 bytes, **10 TB a day**. Over a year, 10 TB × 365 ≈ 3.6 PB, and with three copies about **11 PB a year**. Add thumbnails (10% of original size, so roughly another 1 PB) and metadata: 2 × 10^7 rows a day × 500 bytes = 10 GB a day, about **3.6 TB a year** of metadata.
+**Step 3, storage.** 2 × 10^7 uploads × 5 × 10^5 bytes = 10^13 bytes, **10 TB a day**. Over a year, 10 TB × 365 ≈ 3.6 PB, and with three copies about **11 PB a year**. Add thumbnails (10% of original size, stored with the same three copies, so roughly another 1 PB) and metadata: 2 × 10^7 rows a day × 500 bytes = 10 GB a day, about **3.6 TB a year** of metadata.
 
-**Step 4, bandwidth.** At the 50,000-per-second peak, 5 × 10^4 views × 5 × 10^4 bytes = 2.5 × 10^9 bytes per second, which × 8 is about **20 Gbps** of egress. Uploads at peak add 1,000 × 500 KB = 500 MB/s, about 4 Gbps of ingress.
+**Step 4, bandwidth.** At the 50,000-per-second peak, 5 × 10^4 views × 5 × 10^4 bytes = 2.5 × 10^9 bytes per second, which × 8 is about **20 Gbps** of egress (outbound traffic). Uploads at peak add 1,000 × 500 KB = 500 MB/s, about 4 Gbps of ingress (inbound traffic).
 
 **Step 5, what it means for the design.**
 
-- Petabytes of photos belong in <Term id="object-storage">object storage</Term> (such as Amazon S3), never in a relational database.
-- 20 Gbps of thumbnails should come from a CDN, so the origin only serves cache misses. At a 95% CDN hit ratio the origin sees about 1 Gbps.
+- Petabytes of photos belong in <Term id="object-storage">object storage</Term> (such as Amazon S3), never in a relational database — see [object storage](/modules/object-storage).
+- 20 Gbps of thumbnails should come from a CDN, so the origin only serves cache misses — see [content delivery networks](/modules/cdn). At a 95% CDN hit ratio the origin sees about 1 Gbps.
 - Metadata at a few terabytes a year and a couple of thousand writes per second fits one database primary with replicas for a year or two, with sharding by user as the planned next step.
-- Uploads should go straight from the client to object storage with a pre-signed URL, so app servers never carry the 4 Gbps of upload bytes.
+- Uploads should go straight from the client to object storage with a pre-signed URL (a time-limited URL the server signs so the client can upload directly), so app servers never carry the 4 Gbps of upload bytes.
 
 The conclusion matters more than the digits: storage and egress, not request rate, are the hard parts. That single sentence is what the interviewer is listening for.
 
 ## In the real world
 
-- **Amazon S3 request rates.** AWS documents that S3 supports at least 3,500 writes and 5,500 reads per second per prefix (a key path such as `photos/2026/`), and scales by spreading keys across prefixes. In an estimate, that tells you whether your upload rate needs a sharded key layout.
+- **Amazon S3 request rates.** AWS documents that S3 supports at least 3,500 writes and 11,000 reads per second per prefix (a key path such as `photos/2026/`), and scales by spreading keys across prefixes. In an estimate, that tells you whether your upload rate needs a sharded key layout. <Src id="aws-s3-prefix" />
 - **Redis throughput.** The `redis-benchmark` tool that ships with Redis typically reports on the order of 100,000 simple operations per second per node, and more with pipelining (the `-P` flag). It is the usual figure for "how many cache nodes".
 - **AWS EC2 network limits.** Instance types advertise bandwidth such as "up to 12.5 Gbps" or "25 Gbps". A 20 Gbps egress estimate immediately tells you one origin server is not enough and a CDN such as CloudFront is required.
 - **Jeff Dean's numbers.** The latency table above comes from talks by Google's Jeff Dean and Peter Norvig, and Google engineers use the same style of estimate to evaluate designs before building prototypes.
@@ -230,35 +222,19 @@ The conclusion matters more than the digits: storage and egress, not request rat
 
 ### How many servers do you need?
 
-<FollowUpProbe>
-
-Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
-
-</FollowUpProbe>
+Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load, and [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) takes the same reasoning up a level. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
 
 ### Will the data fit in memory?
 
-<FollowUpProbe>
-
 Estimate the working set, the part of the data that is read often, not the whole dataset. If 20% of 1 TB is hot, that is 200 GB, which fits in a cache cluster of a few nodes with 64 GB each. If the whole dataset fits in one machine's RAM, a cache may be unnecessary and an in-memory store can be the primary.
-
-</FollowUpProbe>
 
 ### How long would a full scan or backup take?
 
-<FollowUpProbe>
-
-Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep.
-
-</FollowUpProbe>
+Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep; [replication](/modules/replication) covers how those copies stay in sync.
 
 ### How do you estimate how many IDs or codes you need?
 
-<FollowUpProbe>
-
-Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version.
-
-</FollowUpProbe>
+Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version, and [unique ID generation](/modules/unique-id-generation) for how to mint those keys without collisions.
 
 ## Go deeper
 

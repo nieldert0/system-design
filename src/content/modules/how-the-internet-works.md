@@ -2,8 +2,6 @@
 slug: how-the-internet-works
 title: How the internet works
 section: networking
-upgraded: true
-socratic: true
 readFirst:
   - latency-vs-throughput
 sources:
@@ -22,10 +20,10 @@ sources:
     url: https://en.wikipedia.org/wiki/OSI_model
     license: CC BY-SA 4.0
     use: reworded
-  - id: hpbn
-    title: Ilya Grigorik, High Performance Browser Networking
-    url: https://hpbn.co/
-    license: CC BY-NC-ND 4.0
+  - id: wiki-bgp
+    title: Wikipedia, Border Gateway Protocol
+    url: https://en.wikipedia.org/wiki/Border_Gateway_Protocol
+    license: CC BY-SA 4.0
     use: reworded
 quiz:
   - prompt: What does an IP address identify?
@@ -35,277 +33,187 @@ quiz:
       - A user account
       - A DNS server only
     correct: 1
-    explanation: IP addresses label network interfaces so routers know which network and host to forward packets toward.
-  - prompt: What does the Internet Protocol (IP) promise about packet delivery?
+    explanation: IP addresses name machines (their network interfaces) so routers know where to send packets.
+  - prompt: What does IP promise about delivery?
     options:
-      - Every packet arrives intact and in order
-      - Nothing; it is best effort, and packets can be lost, duplicated, or reordered
+      - Every packet arrives, in order
+      - Nothing; it is best effort, and packets can be lost, duplicated or reordered
       - Packets arrive within 100 ms
-      - Packets are encrypted end to end
+      - Packets are encrypted
     correct: 1
-    explanation: IP is intentionally stateless and best effort. Reliability and ordering come from higher layers such as TCP or QUIC.
-  - prompt: In which layer of the four-layer internet model does HTTP live?
+    explanation: IP is best effort. Reliability, if you need it, comes from a layer above, such as TCP.
+  - prompt: In which layer does HTTP live?
     options:
       - Link
       - Internet (network)
       - Transport
       - Application
     correct: 3
-    explanation: HTTP is an application-layer protocol that rides on top of a transport protocol like TCP or QUIC.
-  - prompt: What does an intermediate internet router do when a packet arrives?
+    explanation: HTTP is an application-layer protocol that runs on top of a transport such as TCP.
+  - prompt: What is encapsulation?
     options:
-      - Decrypts the TLS payload to read the URL
-      - Looks up the destination IP prefix in its routing table and forwards the packet one hop closer
-      - Reserves a dedicated physical wire for the entire session
-      - Translates domain names to IP addresses
+      - Hiding class fields
+      - Each layer wraps the data from the layer above in its own header
+      - Compressing packets
+      - Splitting a database
     correct: 1
-    explanation: Routers inspect the Layer 3 destination IP address and forward each packet independently to the next hop.
-  - prompt: Why does the speed of light in fiber matter for system design?
+    explanation: An HTTP message is wrapped in a TCP segment, then an IP packet, then a link-layer frame.
+  - prompt: In the worked example, a user in Singapore loads a page from a server in Virginia (about 230 ms round trip). The page needs DNS, TCP, TLS 1.3 and one HTTP request. Roughly how long before the first byte of HTML arrives, if DNS is already cached?
     options:
-      - It does not matter once you buy 100 Gbps links
-      - It sets a hard physical floor on latency (~200 km per ms one way), so cross-ocean round trips cost tens to hundreds of milliseconds regardless of bandwidth
-      - It limits CPU clock frequency
-      - It determines how many IPv4 addresses exist
+      - About 230 ms
+      - About 690 ms (three round trips)
+      - About 2 seconds
+      - Under 50 ms, because bandwidth is high
     correct: 1
-    explanation: Buying more bandwidth widens the pipe but cannot shorten the propagation delay dictated by distance and the speed of light in glass.
-  - prompt: What is encapsulation in a layered network stack?
+    explanation: TCP handshake, TLS 1.3 handshake and the HTTP request each cost one round trip, so about 3 × 230 ms. Bandwidth does not shorten a round trip.
+  - prompt: The same page is served from a CDN edge in Singapore, 5 ms away. Why does that help more than upgrading the server's bandwidth?
     options:
-      - Compressing JSON payloads with gzip
-      - Each layer wrapping the payload from the layer above in its own header before handing it down
-      - Hiding private fields in a class
-      - Splitting a database across shards
+      - CDNs compress pages better
+      - Latency is set by distance and the number of round trips; moving the endpoint close shrinks every round trip from 230 ms to 5 ms
+      - CDNs skip the TCP handshake
+      - Bandwidth only affects uploads
     correct: 1
-    explanation: An HTTP message is wrapped in a TCP segment, then an IP packet, then an Ethernet or Wi-Fi frame; the receiver unwraps each header in reverse.
-  - prompt: Why can an L7 load balancer route `/api/*` and `/images/*` to different backend fleets while an L4 load balancer cannot?
+    explanation: A small page is latency-bound, not bandwidth-bound. Three round trips at 5 ms is 15 ms instead of about 690 ms.
+  - prompt: Your laptop has the address 192.168.1.20, yet a website sees requests from 203.0.113.7. What explains this?
     options:
-      - L4 load balancers do not support IPv4
-      - L7 load balancers terminate TLS and parse HTTP headers and paths, whereas L4 load balancers only inspect IP addresses and TCP/UDP ports
-      - L4 load balancers can only route UDP traffic
-      - L7 load balancers bypass routers
+      - DNS rewrote the address
+      - Your router does NAT, replacing the private source address with its one public address
+      - TLS hides your address
+      - The website is misconfigured
     correct: 1
-    explanation: URL paths live in the Layer 7 HTTP header; an L4 proxy stops at Layer 3/4 (IP and port) and forwards raw byte streams without reading HTTP.
+    explanation: 192.168.x.x is a private range that is not routable on the internet, so the home router translates it to its public address.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PageLoadFlow from '#lib/diagrams/PageLoadFlow.svelte';
 </script>
 
-The internet is a global, packet-switched network of networks. Machines receive numeric addresses, messages are sliced into small packets, and independent routers forward each packet hop by hop until it reaches its destination — bounded always by the speed of light.
+The internet is a network of networks. Machines get addresses, data is cut into packets, and routers pass each packet along until it reaches the right address. Almost every latency number in a system design interview comes back to this module.
 
 ## What it is
 
-At its core, the internet is not one giant wire or one company's network. It is millions of independently operated networks — home Wi-Fi LANs, corporate offices, university campuses, mobile carriers, and cloud data centers — stitched together by specialized forwarding machines called **routers**. <Src id="mdn" /> Each large organization's network is an **Autonomous System (AS)** that peers with neighboring networks to exchange traffic.
+Here is the problem the internet solves. A phone on Wi-Fi in Singapore wants a page from a server in a data centre in Virginia. The two machines share no cable, no owner and no common network. Between them sit a home router, an ISP, a few undersea cables and several companies' backbones, each run independently. Something has to let any machine reach any other without every network knowing about every machine.
 
-Rather than reserving a dedicated circuit between caller and receiver (the way old telephone networks worked), the internet uses **packet switching**: every message is broken into discrete chunks called **packets** (typically up to ~1,500 bytes on Ethernet). Packets from thousands of unrelated users share the same fiber links, and different packets from the same download can even take different paths if a link fails mid-transfer.
+The answer is a small set of agreements. Every machine gets an **<Term id="ip-address">IP address</Term>**. Data is cut into small pieces called **packets**, each labelled with a source and destination address. **Routers**, the computers that join networks together, read the destination on each packet and forward it one hop closer. No single router knows the whole path; each only knows which neighbour is a better next step. <Src id="mdn" />
 
-Every network interface needs an **<Term id="ip-address">IP address</Term>** so routers know where to deliver packets. Today two versions coexist:
-
-- **IPv4** uses 32-bit addresses written as four octets (for example `203.0.113.42`), giving roughly 4.3 billion total addresses — far fewer than the world's devices. To stretch IPv4, private networks use reserved **RFC 1918** ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) behind **Network Address Translation (NAT)**, which rewrites private IP/port pairs onto a shared public IP at the network edge.
-- **IPv6** uses 128-bit addresses (for example `2001:db8::1`), providing roughly `3.4 × 10^38` addresses so every device and container can have a globally routable address without NAT.
-
-The **Internet Protocol (IP)** itself is deliberately **best effort**: it makes zero promises that a packet will arrive, arrive only once, or arrive in order. <Src id="wiki-ip" /> This design reflects the **end-to-end principle**: keep the core routers fast, stateless, and simple so they can forward billions of packets per second, and push reliability, ordering, and encryption out to the endpoints at the edges.
+The Internet Protocol (IP) that carries these packets is **best effort**: it does not promise that a packet arrives, arrives once, or arrives in order. That sounds like a flaw, but it is the reason the internet scales. Routers stay simple and stateless, and the hard job of reliability is pushed out to the two end machines, which is what [TCP](/modules/tcp-and-udp) does. <Src id="wiki-ip" />
 
 ## How it works
 
-### The four-layer model and why L4 vs. L7 matters
+### Layers
 
-Networking is organized into **layers**, where each layer performs one well-defined job and builds on the layer below it without needing to know its internal mechanics. <Src id="wiki-osi" /> In practice, internet engineering uses the four-layer **TCP/IP model**:
+Networking is built in **layers**. Each layer does one job and relies on the one below it. The four-layer internet model is the one you meet in practice: <Src id="wiki-osi" />
 
-| Layer       | OSI equivalent | Job                                                                | Examples                                                           |
-| ----------- | -------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Application | L5–L7          | Application semantics, requests, and payloads                      | <Term id="http">HTTP</Term>, <Term id="dns">DNS</Term>, gRPC, SMTP |
-| Transport   | L4             | Process-to-process ports, streams, reliability, congestion control | <Term id="tcp">TCP</Term>, <Term id="udp">UDP</Term>, QUIC         |
-| Internet    | L3             | Logical addressing and hop-by-hop routing across networks          | IPv4, IPv6, ICMP                                                   |
-| Link        | L1–L2          | Framing bits on one local physical medium                          | Ethernet, Wi-Fi, LTE/5G                                            |
+| Layer | Job | Examples |
+|---|---|---|
+| Application | What the program means | <Term id="http">HTTP</Term>, <Term id="dns">DNS</Term>, SMTP (email) |
+| Transport | Process-to-process delivery, ports, reliability | <Term id="tcp">TCP</Term>, <Term id="udp">UDP</Term> |
+| Internet | Addressing and routing between networks | IP |
+| Link | Moving frames on one physical network | Ethernet, Wi-Fi |
 
-The older seven-layer **OSI model** splits the top and bottom layers more finely. You rarely need to recite all seven names in an interview, but engineers use its layer numbers daily as shorthand: **L3** means IP routing, **L4** means TCP/UDP connections (IP + port), and **L7** means application-level protocols like HTTP. <Src id="wiki-osi" />
+The seven-layer OSI model splits the same work more finely, and interviewers mostly use its numbers as shorthand. "Layer 4" is transport and "Layer 7" is application, so an "L4 <Term id="load-balancer">load balancer</Term>" routes on IP addresses and ports without reading the request, while an "L7" one reads HTTP and can route by URL path or header. <Src id="wiki-osi" />
 
-### Encapsulation, headers, and MTU
+A **port** is a 16-bit number that picks out one program on a machine. The IP address gets the packet to the right machine; the port gets it to the right process, for example 443 for an HTTPS server or 5432 for PostgreSQL. A connection is identified by the four values source IP, source port, destination IP and destination port.
 
-When your application sends an HTTP request, the operating system hands it down the stack. Each layer wraps the payload from the layer above in its own header — a process called **encapsulation**:
+### Encapsulation
 
-1. **Application (L7):** Produces the HTTP request bytes (`GET /orders HTTP/1.1 ...`), encrypted inside a <Term id="tls">TLS</Term> record for HTTPS.
-2. **Transport (L4):** Slices the byte stream into segments and adds a TCP header (source port, destination port, sequence number, checksum).
-3. **Internet (L3):** Wraps each segment in an IP header (source IP, destination IP, TTL hop limit).
-4. **Link (L2):** Wraps the IP packet in an Ethernet or Wi-Fi frame (source/destination MAC addresses for the _next single hop_ only).
+When you send a request, each layer wraps the data from the layer above in its own header. This is **encapsulation**. The HTTP message goes inside a TCP segment (adding ports and sequence numbers), that goes inside an IP packet (adding addresses), and that goes inside an Ethernet or Wi-Fi frame (adding the hardware address of the next device on the local network). Routers along the way only unwrap as far as the IP header, read the destination, and rewrap for the next link. The receiver unwraps all the way up.
 
-Standard Ethernet frames carry a **Maximum Transmission Unit (MTU)** of **1,500 bytes** of IP payload. Subtract a 20-byte IPv4 header and a 20-byte TCP header and you get a **Maximum Segment Size (MSS)** of **1,460 bytes** of application data per packet. At every router hop, the Link (L2) frame header is stripped and replaced with a new L2 header for the next wire, while the L3 IP addresses stay intact from source to destination (unless rewritten by NAT or a proxy). When the packet reaches the destination server, each layer strips its own header in reverse order until the application reads the original HTTP request.
+A typical Ethernet link carries at most 1,500 bytes per packet, called the **MTU** (maximum transmission unit). After about 40 bytes of IP and TCP headers, that leaves roughly 1,460 bytes of your data per packet, so a 100 KB response is about 70 packets.
 
-<SocraticStep
-label="Reason about L4 vs. L7 visibility"
-prompt="You operate a fleet behind a single public endpoint. You want requests for `/api/payments` to route to your Payments cluster and requests for `/static/logo.png` to route to an object-storage proxy. Can an L4 (TCP) load balancer perform this routing?"
-options={[
-'No — URL paths live inside the encrypted L7 HTTP request; an L4 load balancer only sees L3/L4 headers (IPs and ports), so you need an L7 load balancer that terminates TLS and parses HTTP',
-'Yes — TCP headers include a URL path field for routing',
-'Yes — routers at L3 read the HTTP path automatically'
-]}
-correct={0}
-nudge="Walk down the encapsulated packet from outside to inside. Which layer contains the HTTP path `/api/payments`, and is it even readable before TLS is decrypted?"
-devilsAdvocate={{
-		prompt: 'If L7 load balancers can inspect URLs, headers, and cookies, why do companies still put L4 load balancers in front of them?',
-		options: [
-			'L4 load balancers do not terminate TLS or parse HTTP, so they handle far higher packet rates with lower CPU and latency — and they work for non-HTTP protocols like raw database or game traffic',
-			'Because L7 load balancers cannot use IP addresses'
-		],
-		correct: 0,
-		note: 'Many production stacks layer both: an L4 balancer (like AWS NLB or Maglev) absorbs massive traffic and spreads TCP flows across an L7 reverse-proxy tier (like Envoy or NGINX).'
-	}}
->
+### Routing between networks
 
-Because encapsulation hides upper-layer payloads inside lower-layer packets (and TLS encrypts L7 completely), a network device can only make decisions based on headers at or below its own layer. An **L4 <Term id="load-balancer">load balancer</Term>** routes solely on the 4-tuple `(src IP, src port, dst IP, dst port)` without decrypting TLS; an **L7 load balancer** terminates TLS, parses HTTP, and routes on hostnames, paths, headers, or cookies.
+Inside one organisation, routers learn routes from each other automatically. Between organisations, the internet is split into **autonomous systems**, networks run by one operator such as an ISP, a cloud provider or a large company, each with a number. They announce which address ranges they can reach to their neighbours using <Term id="bgp">BGP</Term> (Border Gateway Protocol), and every router builds its forwarding table from those announcements. A packet's path is decided hop by hop and can change mid-conversation if a link fails. <Src id="wiki-bgp" />
 
-</SocraticStep>
+### Addresses: IPv4, IPv6 and NAT
 
-### Hop-by-hop routing, BGP, and a full page load
+IPv4 addresses are 32 bits (written like `203.0.113.7`), which gives about 4.3 billion addresses, fewer than the devices that want them. Two fixes run side by side. IPv6 uses 128-bit addresses, enough for every device to have its own. Meanwhile most home and office networks use private ranges such as `10.0.0.0/8` and `192.168.0.0/16` internally and put a <Term id="nat">NAT</Term> (network address translation) router at the edge, which rewrites outgoing packets to use its single public address and remembers which internal machine each reply belongs to. The `/8` notation, called CIDR, says how many leading bits are the network part: `/8` fixes the first 8 bits and leaves 24 bits, about 16 million addresses, for hosts.
 
-How does a router in London know which fiber cable leads toward a server in Virginia? Inside a single organization, internal routing protocols (like OSPF) map local links. Across the global internet, Autonomous Systems exchange reachability announcements using the **Border Gateway Protocol (BGP)** — essentially advertising _"to reach IP prefix `198.51.100.0/24`, send packets through my network."_ Each router compiles these announcements into a fast hardware forwarding table and performs a **longest-prefix match** on every incoming packet's destination IP.
+### A typical page load
 
-Putting every layer together, a typical browser page load unfolds in four stages:
-
-1. **Name resolution:** The browser asks <Term id="dns">DNS</Term> to translate `api.example.com` into an IP address (for example `203.0.113.10`).
-2. **Connection & security setup:** The browser opens a <Term id="tcp">TCP</Term> connection to port `443` on that IP (1 round trip) and negotiates a <Term id="tls">TLS</Term> 1.3 encrypted session (1 more round trip).
-3. **Request forwarding:** The browser writes an encrypted HTTP `GET` request. Routers forward the resulting IP packets hop by hop across networks to the origin server.
-4. **Response & render:** The server sends back the HTTP response packets, which traverse routers back to the browser.
+1. The browser asks DNS for the IP address of the name. See [DNS](/modules/dns).
+2. It opens a TCP connection to that address and, for HTTPS, a <Term id="tls">TLS</Term> session. See [HTTP, HTTPS and TLS](/modules/http-https-tls).
+3. It sends an HTTP request; routers forward the packets hop by hop.
+4. The server replies, and the packets travel back, not necessarily along the same path.
 
 <PageLoadFlow />
 
-### Physics sets the latency floor
+### Distance is a hard floor
 
-No networking trick can outrun physics. In a vacuum, light travels at roughly **300 km/ms**. Inside optical glass fiber (refractive index ~1.5), light slows to roughly **200 km/ms**, and real fiber routes curve around oceans and mountain ranges rather than following straight lines. <Src id="hpbn" />
-
-That means a one-way trip across 5,000 km takes at least **25 ms**, and a full **round-trip time (RTT)** costs at least **50 ms** — often **80–150 ms** across oceans once router queuing and non-straight cable paths are included. Crucially, **<Term id="bandwidth">bandwidth</Term>** (bits per second, the width of the pipe) and **<Term id="latency">latency</Term>** (time for one bit to cross, the length of the pipe) are independent.
-
-<SocraticStep
-label="Diagnose a bandwidth vs. latency trap"
-prompt="A mobile app in Sydney makes 8 sequential small JSON API calls (each 2 KB) to a backend in Virginia (160 ms RTT) to render its home screen, taking ~1.3 seconds. A teammate proposes upgrading the backend datacenter's internet uplink from 10 Gbps to 100 Gbps. How much faster will the home screen load?"
-options={[
-'Almost zero improvement — 2 KB takes microseconds to serialize at 10 Gbps, so 99%+ of the 1.3 seconds is spent waiting on 8 sequential 160 ms propagation round trips',
-'10x faster (~130 ms) because bandwidth increased 10x',
-'2x faster because TCP halves its handshake time on 100 Gbps links'
-]}
-correct={0}
-nudge="Compare two times: how long does it take to push 2 KB onto a 10 Gbps wire vs. how long does light take to cross the Pacific Ocean 8 times?"
-devilsAdvocate={{
-		prompt: 'When DOES upgrading bandwidth from 10 Gbps to 100 Gbps dramatically improve user-visible completion time?',
-		options: [
-			'When transferring large bulk payloads (multi-gigabyte ML checkpoints, video backups, or saturated links with queuing) where serialization time dominates over RTT',
-			'Whenever requests are under 1 KB'
-		],
-		correct: 0,
-		note: 'Small chatty RPCs are RTT-bound (fix by batching, parallelizing, or moving servers closer); bulk transfers and congested links are bandwidth-bound.'
-	}}
->
-
-Once your link is not congested, adding bandwidth barely moves <Term id="latency">latency</Term> for small requests. To cut latency on geographically distant traffic, you must either **eliminate round trips** (connection reuse, HTTP/2 multiplexing, batching, TLS session resumption) or **shrink physical distance** by placing servers, read replicas, and <Term id="cdn">CDNs</Term> closer to users. <Src id="hpbn" />
-
-</SocraticStep>
+Light in fiber covers about 200 km per millisecond, two thirds of its speed in a vacuum. Singapore to Virginia is about 15,500 km in a straight line and more along real cables, so a single <Term id="rtt">round trip</Term> is at least 150 ms and in practice about 230 ms. No amount of <Term id="bandwidth">bandwidth</Term> changes that, because bandwidth is how much fits in the pipe, not how fast one bit gets through it. See [Latency vs throughput](/modules/latency-vs-throughput).
 
 ## Worked example
 
-Suppose a user in **Tokyo** opens your web app for the first time, and your origin server runs in **us-east-1 (Virginia)**. The submarine fiber path between Tokyo and Virginia is roughly **11,000 km**. Assume light in fiber travels at **200 km/ms**, DNS is already cached at the local ISP (10 ms), and server compute takes **15 ms**.
+A user in **Singapore** opens `https://shop.example.com`, served from a single region in **Virginia**. The round trip time (RTT) between them is **230 ms**. The HTML is 30 KB.
 
-**Step 1, compute the physical RTT floor.** First calculate how long a single round trip takes purely from fiber propagation delay (ignoring router queuing).
+**Step 1, DNS.** The phone's resolver has no cached answer, so it asks the root, then `.com`, then the domain's own name server. The resolver is the ISP's, in Singapore, and the name servers are spread worldwide, so this costs perhaps **40 ms**. On a repeat visit it is cached and costs nothing.
 
-<Checkpoint
-	prompt="At 200 km/ms in optical fiber, what is the minimum round-trip time (RTT, there and back) across an 11,000 km fiber path?"
-	answer={110}
-	unit="ms"
-	tolerance={0.05}
-	nudge="One-way propagation is `11,000 km / 200 km/ms = 55 ms`. A round trip travels there AND back, so multiply by 2."
-	explanation="One-way delay is `11,000 / 200 = 55 ms`, so 1 RTT is `2 × 55 = 110 ms` (in practice ~150–170 ms with router hops and queuing)."
-/>
+**Step 2, TCP handshake.** SYN goes to Virginia, SYN-ACK comes back: **230 ms**.
 
-**Step 2, count the cold-start round trips.** With an idealized 110 ms RTT (real-world ~150 ms), watch how quickly round trips stack up before the user sees a single byte of HTML:
+**Step 3, TLS 1.3 handshake.** One more round trip to agree keys and check the certificate: **230 ms**.
 
-| Step                                 | Network cost                      | Time (at 150 ms real RTT) |
-| ------------------------------------ | --------------------------------- | ------------------------: |
-| Local ISP DNS cache hit              | 1 local RTT                       |                     10 ms |
-| TCP three-way handshake              | 1 origin RTT                      |                    150 ms |
-| TLS 1.3 handshake                    | 1 origin RTT                      |                    150 ms |
-| HTTP `GET /` + server render (15 ms) | 1 origin RTT + 15 ms              |                    165 ms |
-| **Total Time to First Byte (TTFB)**  | **3 origin RTTs + DNS + compute** |                **475 ms** |
+**Step 4, HTTP request.** The GET goes out and the first bytes of HTML come back: **230 ms**, plus say 20 ms of server time.
 
-Half a second is already gone before the browser even starts parsing HTML or fetching CSS and JavaScript! And if those assets require a _second_ sequential round trip on a cold connection, TTFB easily crosses a full second.
+Time to first byte is about 40 + 230 + 230 + 250 = **750 ms**. The 30 KB itself is about 21 packets, and TCP starts by sending only about 10 packets before waiting for an acknowledgement (the initial congestion window, covered in [TCP and UDP](/modules/tcp-and-udp)), so the rest of the HTML needs another round trip: about **980 ms** before the browser has the whole document. Then it discovers CSS, JavaScript and images, and on a fresh connection to a new host, the whole sequence starts again.
 
-**Step 3, terminate at a Tokyo edge PoP.** Now place a **CDN / edge <Term id="reverse-proxy">reverse proxy</Term>** in Tokyo (20 km from the user, ~6 ms local RTT):
+Bandwidth barely appeared. A 100 Mbit/s link moves 30 KB in about 2.4 ms. This page load is **latency-bound**: the cost is the number of round trips multiplied by the RTT.
 
-- TCP and TLS handshakes now terminate in Tokyo: `2 × 6 ms = 12 ms` instead of `300 ms`.
-- If the asset is cached at the edge, total TTFB drops from **475 ms** to **~28 ms**.
-- Even for a dynamic uncacheable API call, the edge already holds **warm, persistent TCP/TLS connections** to Virginia, so it pays only **1 origin RTT** instead of 3 — dropping TTFB from **475 ms** to roughly **~185 ms**.
+**Fix it two ways.**
+
+- **Cut the RTT.** Put a <Term id="cdn">CDN</Term> edge in Singapore 5 ms away — see [content delivery networks](/modules/cdn). The edge terminates TCP and TLS locally, so steps 2 to 4 cost about 3 × 5 = 15 ms, and the edge keeps a warm, already-open connection back to Virginia for anything it must fetch. First byte drops from 750 ms to well under 100 ms for cached content.
+- **Cut the round trips.** Reuse connections with HTTP keep-alive (holding one TCP connection open for the next request instead of reopening it), use TLS 1.3 rather than TLS 1.2 (one round trip instead of two), and HTTP/3, which merges the transport and TLS handshakes into one.
+
+This is the mental model to bring to any interview latency question: count round trips, multiply by distance, and only then think about bandwidth.
 
 ## In the real world
 
-- **Cloudflare and Anycast BGP.** Global edge networks like Cloudflare, Fastly, and Google Public DNS (`8.8.8.8`) announce the _exact same IP prefix_ via BGP from hundreds of Points of Presence (PoPs) worldwide — a technique called **Anycast**. Internet routers automatically send each user's packets to the topologically closest PoP, giving automatic geographic routing and DDoS absorption without changing DNS records.
-- **AWS VPCs, RFC 1918 subnets, and NAT Gateways.** Inside a cloud VPC, thousands of application servers and database nodes live on private IPv4 addresses (`10.x.x.x`) that are unreachable from the public internet. Outbound calls to external APIs flow through a **NAT Gateway**, which maps internal `(private IP, port)` pairs onto a public IP. At high concurrency, teams hit NAT port exhaustion (~55,000 concurrent connections per destination IP per public IP) and must attach additional Elastic IPs or move to IPv6.
-- **Submarine cables and Netflix Open Connect.** Over 98% of intercontinental internet traffic rides on undersea fiber-optic cables. Because pushing 4K video across trans-oceanic links is both slow and expensive, Netflix deploys physical **Open Connect** cache appliances directly inside local ISPs so 95%+ of video bytes never cross the public backbone at all.
-- **BGP route leaks and outages.** Because BGP historically trusted peer announcements, a single misconfigured router accidentally announcing another company's IP prefixes can blackhole global traffic for minutes to hours. Modern networks deploy **RPKI (Resource Public Key Infrastructure)** to cryptographically verify which Autonomous System is authorized to originate each IP prefix.
+- **Cloud regions and availability zones.** AWS, Google Cloud and Azure group data centres into regions (`us-east-1` in Virginia, `ap-southeast-1` in Singapore). Inside a region, the **<Term id="availability-zone">availability zones</Term>** are separate buildings with their own power and network, a few kilometres apart, and the round trip between them is typically 1 to 2 ms; across an ocean it is 100 to 250 ms. That is why chatty services stay in one region and only replicated data crosses oceans.
+- **Cloudflare and anycast.** Cloudflare announces the same IP addresses from hundreds of cities using BGP. Each user's packets go to whichever location is closest in routing terms, so one address serves the whole world. The knob a practitioner mentions is the number of points of presence (PoPs, the local facility in each city where a CDN peers with nearby ISPs) and the resulting median RTT to users.
+- **Home routers and carrier-grade NAT.** Nearly every home network runs NAT on private `192.168.x.x` addresses. Mobile carriers often add a second layer (carrier-grade NAT), so thousands of phones share one public IP. This is why servers cannot simply connect *to* a phone, and why real-time apps keep a connection open from the client side.
+- **The 2021 Facebook outage.** A configuration change withdrew the BGP routes to Facebook's DNS servers, so the rest of the internet no longer knew how to reach them. The servers were running; nobody could find a path to them. It is the standard example of routing as a single point of failure.
 
 ## Trade-offs
 
-- **Layered abstraction vs. overhead and visibility.** Layering lets you swap Wi-Fi for 5G or Ethernet without rewriting a single line of HTTP code. The cost is per-packet header overhead (~40–60 bytes per segment) and information hiding — for example, TCP cannot tell whether a dropped packet was caused by network congestion or a noisy Wi-Fi radio.
-- **Stateless best-effort core (IP) vs. endpoint complexity.** Keeping routers stateless is why the internet scales to billions of devices and automatically routes around cut cables. The trade-off is that endpoints must implement retransmission, congestion control, and encryption themselves (in TCP, TLS, or QUIC).
-- **L4 vs. L7 proxies.** L4 proxies are blazingly fast and protocol-agnostic, but blind to application content. L7 proxies unlock URL routing, auth checks, rate limiting, and HTTP caching, at the cost of TLS termination CPU and slightly higher per-hop latency.
-- **Geographic proximity (CDNs, multi-region) vs. consistency complexity.** Moving servers close to users is the only way to beat the speed of light, but replicating mutable data across continents immediately introduces replication lag and cross-region consensus trade-offs.
+- **Layers make the network flexible.** You can swap Wi-Fi for Ethernet without touching HTTP. The cost is header overhead (about 40 bytes per packet for IP and TCP) and some lost information between layers: an app cannot easily tell whether slowness is loss or congestion.
+- **Best-effort IP keeps the core simple.** Reliability is pushed to the edges (TCP), which is why the core scales, and why apps must handle loss, retries and duplicates.
+- **<Term id="latency">Latency</Term> is bounded by physics.** Putting servers and <Term id="cache">caches</Term> near users is often the only way to cut it, but every extra region adds data to replicate and keep consistent.
+- **NAT saves addresses but breaks reachability.** Machines behind NAT can call out but cannot be called, which complicates peer-to-peer and push.
 
 ## Interview tips
 
-- **Frame answers by layer.** When an interviewer asks where a component sits, state the layer explicitly: "NLB operates at L4 (TCP/UDP); Envoy/ALB operates at L7 (HTTP); BGP/IP operate at L3."
-- **Count round trips out loud.** Whenever a design feels slow, add up the RTTs: DNS + TCP (1 RTT) + TLS 1.3 (1 RTT) + HTTP (1 RTT). Show how keep-alive, connection pooling, HTTP/2 multiplexing, and edge termination eliminate wasted RTTs.
-- **Cite the fiber rule of thumb.** Remember **~200 km/ms** one way (so roughly **50–150 ms** for cross-continent or cross-ocean RTT). It immediately justifies CDNs, edge TLS termination, and regional deployments with real physics rather than hand-waving.
-- **Know the "type a URL" walkthrough cold.** Be ready to trace browser cache -> OS/recursive DNS -> TCP 3-way handshake -> TLS handshake -> L3 router hops -> L4/L7 load balancer -> app server -> response -> DOM render cleanly in 90 seconds.
+- Know the four layers and where HTTP, TCP, UDP and IP sit; "L4 vs L7" comes up with load balancers.
+- Walk through "what happens when you type a URL": DNS, TCP, TLS, HTTP, response, render, and name the round trip each one costs.
+- When latency matters, count round trips and mention distance. Each cross-ocean round trip is roughly 100 to 250 ms; a round trip inside a data centre is under a millisecond.
 
 **Common mistakes:**
 
-- **Confusing bandwidth with latency** — assuming a 10 Gbps or 100 Gbps pipe will make a chatty cross-ocean RPC fast.
-- **Saying IP guarantees delivery or ordering** — IP is strictly best effort; TCP (or QUIC) provides reliability.
-- **Expecting an L4 load balancer to inspect HTTP paths or cookies** — L4 stops at IP and port and never decrypts TLS.
-- **Forgetting NAT and private IPs in cloud architectures** — assuming every backend pod or database instance needs a public IPv4 address.
+- Treating bandwidth as the cure for slowness. A small request across an ocean is limited by RTT, and a faster link does nothing for it.
+- Assuming packets arrive in order or at all because "the network is reliable". IP promises neither, so anything above it must cope with loss and duplicates.
+- Forgetting the handshakes. Quoting "one round trip" for a fresh HTTPS request ignores the TCP and TLS round trips before it.
 
 ## Common follow-up questions
 
-### What happens step by step when you type `https://example.com` into a browser and press Enter?
+### What happens when you type a URL and press Enter?
 
-<FollowUpProbe>
+The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response — see [load balancers](/modules/load-balancers) — the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
 
-1. **DNS resolution:** The browser checks its own cache, OS cache, and recursive resolver (which walks root -> `.com` TLD -> authoritative nameserver if uncached) to get `example.com`'s IP address.
-2. **TCP handshake (1 RTT):** The browser sends `SYN` to port `443`, receives `SYN-ACK`, and replies `ACK`.
-3. **TLS 1.3 handshake (1 RTT):** Browser and server agree on a cipher suite, verify the server's X.509 certificate, and derive symmetric session keys.
-4. **HTTP request over IP:** The browser sends an encrypted `GET /` request, encapsulated in TCP, IP, and Link frames; intermediate routers forward packets hop by hop using the destination IP.
-5. **Response & render:** The server (often via an L4/L7 load balancer or CDN edge) returns HTML, which the browser parses and uses to fetch subresources (CSS, JS, images) over reused connections.
+### What is the difference between L4 and L7 load balancing?
 
-</FollowUpProbe>
+An L4 balancer sees only IP addresses and ports, so it forwards whole TCP connections and is very fast but cannot route by URL. An L7 balancer terminates the connection, reads the HTTP request, and can route `/api` and `/images` to different pools, add headers or retry. L7 costs more CPU and must hold TLS certificates.
 
-### How does NAT let thousands of private servers share one public IPv4 address, and what breaks at high scale?
+### How does a packet find its way across the internet?
 
-<FollowUpProbe>
+Each router has a forwarding table that maps address ranges to a next hop, and it picks the most specific match for each packet's destination. Between networks, those tables come from BGP announcements, where each autonomous system tells its neighbours which ranges it can reach. No router knows the full path.
 
-A **NAT gateway** maintains a translation table mapping each internal `(private IP, ephemeral source port)` to `(public IP, translated source port)` on outbound packets, and rewrites the destination back to the private IP on inbound replies. Because TCP/UDP ports are 16-bit integers (~64k usable ephemeral ports), a single public IP can hold at most ~55,000–64,000 concurrent connections to the **same** `(destination IP, destination port)` tuple before hitting **SNAT port exhaustion** and dropping new connections. At scale, teams attach multiple public IPs to the NAT gateway, use VPC endpoints for cloud services, or adopt IPv6.
+### Why do companies run multiple regions if one is enough for capacity?
 
-</FollowUpProbe>
-
-### What is Anycast, and how do global networks like Cloudflare or `1.1.1.1` use it?
-
-<FollowUpProbe>
-
-With **Unicast**, one IP address belongs to one server location. With **Anycast**, the same IP prefix is announced via BGP from dozens or hundreds of data centers worldwide. Every internet router's BGP table automatically picks the shortest path to the nearest data center announcing that prefix. If a data center goes down, it withdraws its BGP route and traffic seamlessly shifts to the next-closest site within seconds — providing both low-latency geographic routing and distributed DDoS absorption.
-
-</FollowUpProbe>
-
-### Why does the OSI model have 7 layers if internet engineers mostly use 4?
-
-<FollowUpProbe>
-
-The OSI model (1984) was a formal committee standard that separated Physical (L1) from Data Link (L2) and split Application into Session (L5), Presentation (L6), and Application (L7). The internet's TCP/IP stack evolved from real running code and merged L1–L2 into Link and L5–L7 into Application because protocols like HTTP and TLS handle sessions, encoding, and semantics together. Today engineers build on the 4-layer TCP/IP stack while borrowing OSI numbers (L2 switch, L3 router, L4 load balancer, L7 proxy) as concise shorthand.
-
-</FollowUpProbe>
+Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency — see [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
 ## Go deeper
 
-- [Ilya Grigorik: High Performance Browser Networking (HPBN)](https://hpbn.co/): free online book covering the physics of latency, TCP, TLS, HTTP/2, HTTP/3, and mobile networks.
-- [MDN Web Docs: How does the Internet work?](https://developer.mozilla.org/en-US/docs/Learn_web_development/Howto/Web_mechanics/How_does_the_Internet_work): clear foundational overview of packet switching, routers, and internet infrastructure.
-- [Cloudflare Learning Center: What is BGP?](https://www.cloudflare.com/learning/security/glossary/what-is-bgp/): practical explanation of Autonomous Systems, inter-domain routing, and Anycast.
+- [High Performance Browser Networking](https://hpbn.co/): Ilya Grigorik's free book, the best single explanation of latency, TCP, TLS and HTTP performance with numbers.
+- [What happens when...](https://github.com/alex/what-happens-when): a community-written, very detailed answer to "what happens when you type google.com and press Enter".
+- [RFC 791, Internet Protocol](https://www.rfc-editor.org/rfc/rfc791): the original IPv4 specification, short and readable, including the header layout.
+- [Understanding how Facebook disappeared from the Internet](https://blog.cloudflare.com/october-2021-facebook-outage/): Cloudflare's account of the 2021 BGP outage, a concrete look at routing failure.

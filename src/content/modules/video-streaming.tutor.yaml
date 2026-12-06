@@ -36,7 +36,7 @@ diagnostic:
   - id: diag-2
     difficulty: standard
     subskills: [abr]
-    prompt: 'A viewer''s bandwidth drops mid-video. What does an ABR player do?'
+    prompt: "A viewer's bandwidth drops mid-video. What does an ABR player do?"
     options:
       - 'Asks the server to re-encode the video'
       - 'Picks a lower rendition for the next segment'
@@ -61,7 +61,7 @@ diagnostic:
       - 'Re-encode the whole video from scratch'
       - 'Mark the video failed and ask for a re-upload'
       - 'Leave a gap in that rendition'
-      - 'Redeliver just that chunk''s job to another encoder'
+      - "Redeliver just that chunk's job to another encoder"
     correct: 3
 
 probes:
@@ -170,7 +170,7 @@ probes:
     angle: explain
     difficulty: standard
     type: choice
-    prompt: 'Why must all renditions'' segments start at the same timestamps?'
+    prompt: "Why must all renditions' segments start at the same timestamps?"
     options:
       - text: 'So the player can switch rendition between any two segments'
       - text: 'So every rendition has exactly the same file size'
@@ -318,7 +318,7 @@ probes:
             - 'Yes'
           correct: 0
     correct: 0
-    microExplanation: 'Spend encoding and edge space on what is watched. Add renditions if a video''s views grow.'
+    microExplanation: "Spend encoding and edge space on what is watched. Add renditions if a video's views grow."
     referenceAnchor: deep-dives
 
   # --- video-capacity ---

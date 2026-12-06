@@ -2,16 +2,18 @@
 slug: replication
 title: Replication
 section: databases
-upgraded: true
-socratic: true
 readFirst:
   - relational-and-acid
-  - availability-patterns
 sources:
   - id: primer
     title: The System Design Primer, Master-slave and master-master replication
     url: https://github.com/donnemartin/system-design-primer#master-slave-replication
     license: CC BY 4.0
+    use: reworded
+  - id: wiki-repl
+    title: Wikipedia, Replication (computing)
+    url: https://en.wikipedia.org/wiki/Replication_(computing)
+    license: CC BY-SA 4.0
     use: reworded
 quiz:
   - prompt: In primary-replica replication, which node handles writes?
@@ -21,179 +23,189 @@ quiz:
       - The load balancer
       - None; writes are cached
     correct: 1
-    explanation: The primary serves reads and writes and copies writes to replicas, which serve only reads.
+    explanation: The primary takes all writes and streams them to replicas, which serve reads.
   - prompt: The primary goes offline in a primary-replica setup. What happens until a replica is promoted?
     options:
       - The system stops entirely
-      - It can keep running in read-only mode
+      - It can keep serving reads, but writes fail
       - Replicas accept writes automatically
       - Data is deleted
     correct: 1
     explanation: Replicas keep serving reads; writes wait for a new primary.
-  - prompt: What is a downside of primary-primary (multi-primary) replication?
+  - prompt: What is replication lag?
+    options:
+      - The time it takes to promote a replica during failover
+      - The delay before a write on the primary shows up on a replica
+      - The time to boot a new server after a crash
+      - The extra round trip a synchronous commit waits for
+    correct: 1
+    explanation: Reads from a lagging replica can return stale data.
+  - prompt: What is the main downside of multi-primary replication?
     options:
       - Reads are impossible
-      - Write conflicts must be resolved, and you either loosen consistency or add write latency
+      - Two primaries can accept conflicting writes to the same row, which must be resolved
       - It needs no load balancer
       - Only one node can fail
     correct: 1
-    explanation: Two writable nodes can accept conflicting writes.
-  - prompt: What is replication lag?
+    explanation: Conflict resolution is the price of writing in more than one place.
+  - prompt: In the worked example, each node handles about 6,000 queries/s. Why does adding more replicas stop helping once writes reach 6,000/s?
     options:
-      - The time to promote a replica
-      - The delay before a write on the primary shows up on replicas
-      - The time to boot a server
-      - DNS propagation
+      - Replicas only serve writes, so extra copies add no read capacity
+      - Each replica replays every write, so replay alone fills its capacity before it serves any reads
+      - The primary stops shipping changes once four replicas are connected
+      - Five replicas exceed the network bandwidth between the nodes
     correct: 1
-    explanation: Reads from a lagging replica can return stale data.
-  - prompt: Why can adding many replicas hurt?
+    explanation: Replication spreads reads, never writes. Past that point you need sharding.
+  - prompt: A user updates their profile and the next page load shows the old name. The app reads from async replicas with about 300 ms of lag. What is the cheapest correct fix?
     options:
-      - It cannot
-      - More replicas to replicate to leads to greater replication lag, and heavy writes bog replicas down
-      - Replicas cannot serve reads
-      - It lowers availability
+      - Make all replication synchronous
+      - Route that user's reads to the primary for a short window after they write (read-your-writes)
+      - Remove all replicas
+      - Add a CDN
     correct: 1
-    explanation: Every write is replayed on every replica.
-  - prompt: How can data be lost with asynchronous replication?
+    explanation: Only the writer needs to see their write immediately; everyone else can tolerate a little lag.
+  - prompt: An async primary acknowledged 400 writes/s and its best replica was 500 ms behind when the primary's disk failed. Roughly how many acknowledged writes are lost on failover?
     options:
-      - It cannot
-      - The primary fails before newly written data reaches the replicas
-      - Replicas delete data
-      - Reads overwrite writes
+      - None
+      - About 200
+      - About 4,000
+      - All of them
     correct: 1
-    explanation: Writes acknowledged but not yet replicated die with the primary.
+    explanation: 400 writes/s × 0.5 s ≈ 200 writes existed only on the dead primary.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PromoteReplicaFlow from '#lib/diagrams/PromoteReplicaFlow.svelte';
 	import AsyncReplicaFlow from '#lib/diagrams/AsyncReplicaFlow.svelte';
 </script>
 
-Replication keeps copies of the same database on several machines so you can scale read throughput, serve users closer to their region, and survive losing a database host without losing your service.
+Replication keeps copies of the same database on several machines, so you can spread reads across them and survive losing one. The hard parts are what a reader sees while copies are behind, and what happens to writes when the main copy dies.
 
 ## What it is
 
-**<Term id="replication">Replication</Term>** copies every write from one database node to others. There are two main layouts (this site uses **primary/replica**; older docs, including the Primer, call it master/slave): <Src id="primer" />
+Here is the problem. Your app runs on one database server. It does 18,000 reads a second, the server tops out around 6,000, and if its disk dies you lose every write since the last backup, possibly hours of orders. You need more capacity for reads, and you need a second copy of the data that is never far behind.
 
-- **Primary-replica (single-leader):** one primary accepts all writes and ships its write-ahead log (WAL) to one or more read-only replicas.
-- **Primary-primary (multi-leader):** two or more primaries accept writes independently (often one per geographic region) and synchronize changes asynchronously or synchronously.
-- **Leaderless (Dynamo-style):** any node can accept writes and reads using quorum rules (`R + W > N`), covered in [Consistency patterns](/modules/consistency-patterns).
+**<Term id="replication">Replication</Term>** solves both by copying every write from one database node to others. This site says **primary and replica**; older docs, including the Primer, say master and slave. <Src id="primer" /> There are two main layouts:
+
+- **Primary-replica (single leader).** One primary takes every write and streams the changes to one or more replicas. Replicas apply the same changes in the same order and serve reads.
+- **Primary-primary (multi-primary).** Several nodes accept writes and send their changes to each other.
+
+A third family, **leaderless replication** (Dynamo, Cassandra), lets clients write to several replicas directly and read from several to find the newest value. It is covered in [NoSQL types](/modules/nosql-types) and [consistent hashing](/modules/consistent-hashing).
+
+Replication copies data; it does not split it. Every replica holds everything, so replicas add read capacity and resilience but no write capacity. Splitting the data is [sharding](/modules/federation-sharding-denormalization), and the two are usually combined.
 
 ## How it works
 
-### Primary-replica replication and failover
+### Primary-replica
 
-The primary serves reads and writes, streaming its commit log (WAL in PostgreSQL, binlog in MySQL) to one or more replicas, which replay those changes and serve read-only queries. Under the hood, databases replicate in one of three log formats: **statement-based** (replays SQL text, which breaks on non-deterministic functions like `NOW()` or `RAND()`), **row-based** (ships exact changed row bytes, safe and deterministic), or **physical WAL-block shipping** (copies exact byte-level page changes, as in PostgreSQL streaming replication). Replicas can also replicate to further replicas in a cascading tree so the primary only streams to a few immediate followers rather than spending network bandwidth feeding twenty replicas directly. If the primary goes offline, replicas can keep serving reads while a <Term id="failover">failover</Term> orchestrator promotes the most up-to-date replica to primary and repoints application writes. <Src id="primer" />
+The primary records each change in its log (in PostgreSQL the <Term id="write-ahead-log">write-ahead log</Term>, in MySQL the binary log) and replicas pull that log over a connection and replay it. Because they apply the same changes in the same order, each replica is a copy of the primary as it was a moment ago. Replicas can feed further replicas in a tree, which keeps the primary from serving dozens of connections. <Src id="primer" />
 
-When bringing a brand-new replica online without locking the primary, the database takes a consistent base snapshot (such as `pg_basebackup`), records the exact WAL log sequence number (LSN) at the moment the snapshot started, copies the snapshot over the network, and then streams and replays every WAL record generated since that LSN until the new replica catches up. Only once lag drops near zero does the load balancer or proxy add the new replica to the live read pool.
+The application, or a proxy in front of the database, sends writes to the primary and spreads reads across the replicas, much like a [load balancer](/modules/load-balancers) spreads requests across web servers.
+
+If the primary fails, reads keep working from the replicas but writes fail until a replica is promoted. **<Term id="failover">Failover</Term>** has three steps: detect the failure (usually missed <Term id="health-check">health checks</Term> for 10 to 30 seconds), pick the replica that is furthest ahead and promote it, and repoint writers at the new primary through DNS, a virtual IP (an address the tool moves from the failed machine to its replacement), or a proxy. <Src id="primer" />
 
 <PromoteReplicaFlow />
 
-### Synchronous, semi-synchronous, and asynchronous replication
+### Synchronous or asynchronous
 
-- **Asynchronous replication (default in most DBs):** The primary commits locally and immediately acknowledges the client; replicas catch up milliseconds later. Writes are fast and resilient to a dead replica, but **recent committed writes are lost** if the primary dies before shipping them, and readers can observe **replication lag**.
-- **Synchronous replication:** The primary waits for replicas to persist the write before acknowledging the client. Zero data loss on failover, but every write pays the slowest replica's latency — and if a synchronous replica goes down, writes stall completely.
-- **Semi-synchronous replication (the production sweet spot):** Wait for **at least one** synchronous standby (usually in another availability zone in the same region, ~1–2 ms away) while remaining replicas stay asynchronous. You get zero data loss on single-node crash without stalling on every read replica.
+The key setting is when the primary tells the client "committed".
+
+- **Asynchronous**: the primary commits locally and acknowledges at once; replicas catch up later. Writes are fast and a slow replica never slows the primary. But replicas are behind, and if the primary dies, acknowledged writes that had not yet been shipped are lost.
+- **Synchronous**: the primary waits until at least one replica confirms it has the change. A committed write is on two machines, so a single failure loses nothing. Every write pays one extra network round trip, and if the synchronous replica is down, writes stall unless another replica takes over that role.
+- **Semi-synchronous**: the middle ground used in practice. Wait for *one* replica (often in another zone of the same region) and let the rest be asynchronous.
 
 <AsyncReplicaFlow />
 
->
+The gap between a write on the primary and its appearance on a replica is **<Term id="replication-lag">replication lag</Term>**. On a healthy system it is milliseconds. Under heavy writes, a long-running query on the replica, or a network blip, it can grow to seconds or minutes, and every read from that replica is that stale. <Src id="wiki-repl" />
 
-Asynchronous replication introduces two classic read anomalies: **read-your-writes violations** (you save a change and immediately see the old value) and **non-monotonic reads** (refreshing jumps backwards in time when you land on a slower replica). Both are solved cleanly at the application/proxy layer by routing a user's reads to the primary briefly after a write (or tracking the database's log sequence number / LSN watermark) and sticking a user to one replica.
+### What lag does to readers
 
-### Primary-primary (multi-primary) replication
+Lag breaks guarantees people take for granted:
 
-In primary-primary replication, multiple nodes accept reads and writes and replicate changes to each other. If one region goes down, the surviving region keeps taking both reads and writes. However, because two primaries can modify the same row concurrently, you must build **conflict resolution** (last-write-wins, custom merge rules, or CRDTs) or pay cross-region synchronous coordination latency — which breaks simple <Term id="acid">ACID</Term> semantics. <Src id="primer" /> Teams avoid multi-primary inside a single region and reach for it only when multi-region active-active writes are a hard product requirement.
+- **Reading your own writes.** A user saves a comment, the page reloads from a replica that has not received it, and the comment seems gone. The fix is **<Term id="read-your-writes">read-your-writes</Term>** consistency: route a user's reads to the primary for a short window after they write, or remember the log position of their last write and only read from a replica that has reached it.
+- **Monotonic reads.** Two reloads hit two replicas with different lag, and newer data appears then disappears. Pin each user to one replica (for example by hashing the user id) so they never go back in time.
+
+These are the consistency models from [consistency patterns](/modules/consistency-patterns), applied to one database.
+
+### Primary-primary
+
+With two or more writable primaries, each node accepts writes and replicates them to the others. Losing one primary does not stop writes, and primaries in different regions let users write locally. The cost is **write conflicts**: if two users change the same row on two primaries at the same time, both succeed locally, and the system must later decide which wins. <Src id="primer" />
+
+Common resolutions are last write wins by timestamp (simple, but it silently drops one write), merging (for counters or sets), or avoiding conflicts by routing every write for a given record to the same primary. So most multi-primary systems are either loosely consistent, breaking <Term id="acid">ACID</Term> guarantees across nodes, or pay higher write <Term id="latency">latency</Term> to coordinate. <Src id="primer" />
+
+### Split brain
+
+The most dangerous failover bug is **<Term id="split-brain">split brain</Term>**: the old primary is not dead, only cut off from the monitor, so a replica is promoted while the old primary keeps accepting writes. Now two primaries diverge. Failover tools prevent it by <Term id="fencing">fencing</Term> the old primary (cutting its network, revoking its virtual IP, or shutting it down) before promoting, and by requiring a majority of monitors to agree that it is down.
 
 ## Worked example
 
-An e-commerce database handles **6,000 reads/s** and **500 writes/s**. One Postgres primary comfortably handles **2,500 QPS** total, so it is saturated.
+A social app does **18,000 reads/s and 2,000 writes/s** at peak. One database node handles about **6,000 queries/s** in total. Replicas run asynchronously.
 
-**Step 1, add read replicas.** Because writes are small (500/s) and reads dominate 12:1, adding **3 read replicas** spreads the 6,000 reads/s cleanly — about **2,000 reads/s per replica** plus 500 replayed writes/s = 2,500 QPS each (leaving the primary with just 500 writes/s + ~300 read-your-writes queries).
+**Step 1, size the replica pool.** The primary takes all 2,000 writes. Every replica must also *replay* those 2,000 writes — counting one replayed write against the same 6,000/s budget as one query — so each replica has about 6,000 − 2,000 = 4,000 queries/s left for reads. 18,000 ÷ 4,000 = 4.5, so you need **5 replicas**, and a sixth so that losing one does not overload the rest.
 
-**Step 2, watch write replay overhead.** Notice a critical limit: **every replica must replay all 500 writes/s**. If writes grow 5× to 2,500 writes/s, adding 10 more read replicas does _not_ help the primary or the replicas — every single replica now spends 100% of its capacity just replaying writes!
+**Step 2, writes grow.** A year later writes reach **6,000/s**. Each replica now spends its whole budget replaying writes and has no room for reads, and the primary is saturated too. Adding replicas does nothing, because each new replica also replays every write. Replication has hit its ceiling; the next step is sharding writes across several primaries. This is the arithmetic behind the warning that heavy writes bog down replicas. <Src id="primer" />
 
-<Checkpoint
-	prompt="Suppose each Postgres node can execute 2,500 total operations/s (reads + writes). Writes are 500/s, and every replica must replay all 500 writes/s. How many reads/s can EACH replica serve before hitting 2,500 ops/s?"
-	answer={2000}
-	unit="reads/s"
-	tolerance={0.05}
-	nudge="Subtract the 500 replayed writes/s from the 2,500 ops/s node ceiling."
-	explanation="2,500 - 500 = 2,000 reads/s per replica. This shows why read replicas scale reads well when writes are low, but stop helping once writes dominate."
-/>
+**Step 3, lag shows up.** A nightly report query hogs one replica and its lag grows to **300 ms**. A user changes their display name and the next page load, served from that replica, shows the old name. Fix: for 5 seconds after any write, the app sends that user's reads to the primary. If 5% of reads come from users who wrote in the last 5 seconds, that adds about 5% of 18,000 = **900 reads/s** to the primary, which needs to be budgeted. Also move the report to a dedicated replica that serves no user traffic.
 
-**Step 3, design safe failover (zero split-brain).** The team configures **1 synchronous standby** in AZ-B (`synchronous_commit = on`) for zero-data-loss failover (RPO = 0) and **2 asynchronous read replicas** for read traffic. Automated failover uses an external consensus store (like Patroni + etcd) with a **fencing lease**: if the old primary freezes in a GC pause and wakes up later, its lease has expired and it refuses writes so two primaries can never diverge (**split-brain**).
-
-**Step 4, remember backups are NOT replication.** Replication copies _every_ committed statement — including an accidental `DROP TABLE` or a buggy `DELETE` missing its `WHERE` clause — straight onto every replica in milliseconds. To recover from human or software errors rather than hardware failure, pair replication with continuous WAL archiving to durable object storage (like S3) and automated daily snapshots for **Point-in-Time Recovery (PITR)**, so you can restore the database to the exact second before a bad deploy ran.
+**Step 4, the primary dies.** Its disk fails while it is acknowledging **400 writes/s** (a quiet hour) and the best replica is **500 ms** behind. About 400 × 0.5 = **200 acknowledged writes** existed only on the dead primary and are lost. Detection takes 15 s and promotion 10 s, so writes are down for about **25 s** while reads keep working. If losing 200 writes is unacceptable, as for payments, make one replica in another zone semi-synchronous. Each write now waits for a cross-zone round trip of about **1 to 2 ms**, and a single-node failure loses nothing.
 
 ## In the real world
 
-- **Amazon Aurora (storage-level replication).** Instead of shipping full database pages or SQL statements over the network to every replica, Aurora writes redo log records to a distributed, 6-way replicated storage layer across 3 AZs. Up to 15 read replicas share that exact same storage volume with typically **<10–20 ms** replication lag and sub-minute failover.
-- **PostgreSQL + Patroni.** Self-hosted Postgres teams run streaming WAL replication with **Patroni** backed by **etcd/Consul** for leader election and fencing, plus **PgBouncer** or **HAProxy** to route writes to the current leader and reads to replicas.
-- **MySQL Group Replication & InnoDB Cluster.** Uses a Paxos-like consensus layer so a majority quorum agrees on transaction order before commit, preventing split-brain and supporting automatic failover.
-- **GitHub's Orchestrator.** MySQL topologies at scale use tools like Orchestrator to inspect replication trees, promote the most up-to-date replica safely, and prevent promoting a lagging host.
+- **PostgreSQL streaming replication.** Replicas stream the WAL from the primary. `synchronous_commit` and `synchronous_standby_names` choose which standbys a commit waits for, for example `ANY 1 (r1, r2)` to wait for either. `hot_standby_feedback` stops the primary removing old rows a replica's query still needs, at the cost of table bloat. Lag is visible in `pg_stat_replication`. Automatic failover is not built in; tools like Patroni provide it, using etcd or Consul to elect a leader.
+- **MySQL.** Replicas read the binary log, asynchronously by default. The semi-synchronous plugin with `rpl_semi_sync_source_wait_for_replica_count` makes commits wait for N replicas. `replica_parallel_workers` applies changes on several threads, addressing the single-threaded replay bottleneck. Group Replication adds a Paxos-based mode (Paxos is a consensus protocol that keeps working while a minority of nodes fail) with automatic failover, which is [consensus and leader election](/modules/consensus-and-leader-election) in action.
+- **Amazon Aurora.** Separates compute from storage: the storage layer keeps six copies across three availability zones and treats a write as durable once four acknowledge. Up to 15 read replicas share that storage, so replica lag is usually under 100 ms and failover typically takes around 30 seconds.
+- **Redis.** Replicas copy the primary asynchronously; Redis Sentinel monitors it and starts a failover once a configured `quorum` of sentinels agree it is down. Because replication is asynchronous, failover can lose recent writes, which is fine for a cache.
 
 ## Trade-offs
 
-- **Primary-replica vs. Primary-primary.** Primary-replica keeps single-node ACID transactions and zero write conflicts, at the cost of a brief write pause during primary failover. Primary-primary enables multi-region local writes, at the cost of write conflicts and complex reconciliation. <Src id="primer" />
-- **Sync vs. Async.** Sync guarantees zero lost commits (RPO = 0) at the cost of higher write latency and coupling primary availability to the standby. Async keeps writes fast and decoupled, at the cost of replication lag and possible data loss on primary crash.
-- **Write replay ceiling.** Every write is replayed on every replica, so heavy write workloads bog replicas down and increase replication lag; adding more replicas makes fan-out worse rather than scaling writes. <Src id="primer" />
-- **Hardware & operational complexity.** Monitoring lag, automating safe failover without split-brain, and routing read-your-writes add real operational surface area. <Src id="primer" />
+| Choice | Write latency | Data loss on primary failure | Read staleness |
+| --- | --- | --- | --- |
+| Async primary-replica | Lowest | Up to the lag window | Up to the lag |
+| Semi-sync (one replica) | + one round trip | None for a single failure | Up to the lag on async replicas |
+| Fully synchronous | + slowest replica | None | Possible until replay, unless commits wait for remote apply |
+| Multi-primary | Low locally | Depends on mode | Conflicts possible |
+
+- **Replicas scale reads, not writes.** Every replica replays every write, so write capacity stays at one node. <Src id="primer" />
+- **More replicas mean more to ship and more lag,** and some databases replay on fewer threads than the primary used to write. <Src id="primer" />
+- **Failover adds moving parts:** detection, fencing, promotion and client repointing all have to work under stress, on more hardware. <Src id="primer" />
 
 ## Interview tips
 
-- For read-heavy workloads, **caching + read replicas** is the first database scale-out step — before sharding.
-- Always address **replication lag** explicitly: name **read-your-writes** (route a user to primary briefly after their own write, or check LSN) and **monotonic reads** (stick a user to one replica).
-- Describe **failover** concretely: health checks + consensus lease (preventing split-brain) → promote synchronous standby → repoint write proxy/connection pool.
-- Clarify that **replication scales reads and availability, NOT write throughput** — when writes saturate one primary, move to [federation or sharding](/modules/federation-sharding-denormalization).
+- For read-heavy workloads, add read replicas first; it is the simplest scale-out step. Do the arithmetic: reads per replica after subtracting replayed writes.
+- Name the replication mode and what it means for data loss: "async, so we accept losing under a second of writes on failover", or "semi-sync to a second zone for payments".
+- Bring up replication lag unprompted and solve read-your-writes for the user who just wrote.
+- Say how failover works, including fencing to avoid split brain.
 
 **Common mistakes:**
 
-- **Claiming read replicas scale write throughput.** Every replica replays every write; writes still bottleneck on the single primary.
-- **Forgetting split-brain during failover.** Promoting a replica without fencing the old primary lets both accept writes and corrupts data.
-- **Reaching for multi-primary inside a single region** when single-primary + semi-sync standby is simpler and conflict-free.
+- Claiming replicas scale writes. They do not; each replica does the full write load.
+- Assuming replicas are current, then reading your own write from one and showing the user stale data.
+- Treating replication as a backup. A bad `DELETE` replicates to every copy within milliseconds; you still need point-in-time backups.
+- Automatic failover without fencing, which can leave two primaries accepting writes.
 
 ## Common follow-up questions
 
-### What is split-brain during failover, and how do you prevent it?
+### How do you decide which replica to promote?
 
-<FollowUpProbe>
+The one with the most of the log applied, so the fewest writes are lost. Tools compare each replica's log position (PostgreSQL's LSN, its log sequence number; MySQL's GTID set, its globally unique transaction ids) and pick the highest, then repoint the others to follow it. With semi-sync, the synchronous replica is the natural choice because it is guaranteed to have every acknowledged write.
 
-Split-brain happens when a network partition or long pause tricks the failover monitor into promoting Replica B to primary while Old Primary A is still alive and accepting writes. Both nodes diverge with conflicting transactions. Prevent it with **consensus-backed leader leases** (etcd/ZooKeeper/Patroni) and **STONITH / fencing tokens** so the old primary steps down or is rejected by storage the instant its lease expires.
+### How does replication work across regions?
 
-</FollowUpProbe>
+Usually asynchronously, because a synchronous write across an ocean adds 70 to 150 ms. Each region gets read replicas for local reads, and writes still go to one primary region. If a region must accept writes locally, you move to multi-primary with a conflict strategy, or give each user a home region that owns their data. [Multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) covers the full picture, including failover drills and recovery objectives.
 
-### How do you guarantee read-your-writes without routing ALL reads to the primary?
+### Can a replica fall so far behind that it never catches up?
 
-<FollowUpProbe>
+Yes, if it applies writes more slowly than the primary produces them, for example because replay is single-threaded or the replica has a slower disk. Lag then grows without bound. The fixes are parallel apply, matching hardware, moving heavy queries off that replica, or rebuilding it from a fresh snapshot.
 
-Track either (1) a short **timestamp/cookie window** (e.g. for 5 seconds after User X writes, route only User X's reads to the primary), or (2) a **log sequence number (LSN / GTID)**: the write returns the committed LSN, and subsequent reads ask a replica to wait until it has replayed at least that LSN (or fall back to primary if lag exceeds a threshold).
+### Replication or backups?
 
-</FollowUpProbe>
-
-### Why can replication lag spike suddenly even when traffic looks steady?
-
-<FollowUpProbe>
-
-Common culprits include a single huge transaction or bulk `UPDATE`/`DELETE` (replayed sequentially on replicas), an online schema migration (`ALTER TABLE`), or a heavy analytics query running on a replica that saturates its disk I/O and starves WAL replay. Isolating analytics onto a dedicated replica prevents it from hurting user-facing read replicas.
-
-</FollowUpProbe>
-
-### How does semi-synchronous replication avoid stalling writes when a standby crashes?
-
-<FollowUpProbe>
-
-With 1 synchronous standby + 1 or more async replicas, if the synchronous standby crashes, the orchestrator (or DB engine) either promotes one of the healthy async replicas to become the new synchronous standby or temporarily degrades to async after a bounded timeout so writes do not hang indefinitely — trading a brief durability window for availability.
-
-</FollowUpProbe>
+Both, because they protect against different things. Replication protects against a machine dying and keeps you running. Backups with point-in-time recovery protect against mistakes and corruption, which replication copies faithfully. A dropped table is gone from every replica in milliseconds but is still in last night's backup plus the archived log.
 
 ## Go deeper
 
-- [Martin Kleppmann, Designing Data-Intensive Applications — Chapter 5: Replication](https://dataintensive.net/): the definitive treatment of leader-based, multi-leader, and leaderless replication plus read-your-writes and monotonic reads.
-- [PostgreSQL Documentation: High Availability, Load Balancing, and Replication](https://www.postgresql.org/docs/current/high-availability.html): streaming WAL replication, synchronous_commit modes, and failover mechanics.
-- [Amazon Aurora Architecture (SIGMOD 2017)](https://assets.amazon.science/dc/2b/4ef2b89649f9a393d37d3e042f4e/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases.pdf): how decoupling redo-log storage cuts replica lag to milliseconds.
+- [PostgreSQL: High availability, load balancing, and replication](https://www.postgresql.org/docs/current/high-availability.html): the trade-offs of each replication method and how streaming and synchronous replication are configured.
+- [MySQL: Semisynchronous replication](https://dev.mysql.com/doc/refman/8.4/en/replication-semisync.html): what the primary waits for, and what happens when replicas time out.
+- [Amazon Aurora design considerations (SIGMOD 2017)](https://www.amazon.science/publications/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases): quorum writes to six storage copies instead of shipping whole pages to replicas.
+- [GitHub: MySQL high availability at GitHub](https://github.blog/engineering/infrastructure/mysql-high-availability-at-github/): a real failover design with Orchestrator, Consul and semi-sync, including how it avoids split brain.

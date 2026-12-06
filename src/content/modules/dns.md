@@ -2,8 +2,6 @@
 slug: dns
 title: DNS
 section: networking
-upgraded: true
-socratic: true
 readFirst:
   - how-the-internet-works
 sources:
@@ -11,11 +9,21 @@ sources:
     title: The System Design Primer, Domain name system
     url: https://github.com/donnemartin/system-design-primer#domain-name-system
     license: CC BY 4.0
-    use: copied
+    use: reworded
   - id: wiki-dns
     title: Wikipedia, Domain Name System
     url: https://en.wikipedia.org/wiki/Domain_Name_System
     license: CC BY-SA 4.0
+    use: reworded
+  - id: wiki-anycast
+    title: Wikipedia, Anycast
+    url: https://en.wikipedia.org/wiki/Anycast
+    license: CC BY-SA 4.0
+    use: reworded
+  - id: aws-r53-alias
+    title: "Choosing between alias and non-alias records, Amazon Route 53"
+    url: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html
+    license: cited
     use: reworded
 quiz:
   - prompt: What does DNS do?
@@ -25,15 +33,15 @@ quiz:
       - Balances CPU load
       - Stores cookies
     correct: 1
-    explanation: DNS maps names to IP addresses.
-  - prompt: Which record points a name to an IP address?
+    explanation: DNS maps names to IP addresses (and to other data, such as mail servers).
+  - prompt: Which record points a name to an IPv4 address?
     options:
       - MX
       - NS
       - A
       - CNAME
     correct: 2
-    explanation: An A record maps a name to an IP address.
+    explanation: An A record maps a name to an IPv4 address; AAAA does the same for IPv6.
   - prompt: Which record points one name to another name?
     options:
       - A
@@ -57,153 +65,138 @@ quiz:
       - MX records
       - NS records
     correct: 1
-    explanation: Managed DNS can answer with different IPs based on latency or the user's location.
-  - prompt: What is a downside of DNS?
+    explanation: Managed DNS can answer with different IPs based on measured latency or the user's location.
+  - prompt: In the worked example, the record's TTL is 86,400 seconds and you lower it to 60 seconds right before the migration. Why does that not help?
     options:
-      - It cannot be cached
-      - Lookups add a slight delay, and DNS providers can be targets of DDoS attacks
-      - It only supports IPv6
-      - It requires UDP broadcast
+      - TTLs below 300 are ignored
+      - Resolvers that cached the record in the last day still hold the old answer with the old 24-hour TTL; you must lower it at least one old TTL ahead
+      - The new TTL applies only to IPv6
+      - Lowering a TTL needs a registrar change
     correct: 1
-    explanation: Lookups add delay (cut by caching), and a DNS outage can take sites offline.
+    explanation: A TTL applies to the copy each resolver already holds. Lower it a day early, wait, then switch.
+  - prompt: A site gets 50,000 visitors a minute through a few large ISP resolvers, and its A record has a 60-second TTL. Roughly how many queries reach its authoritative servers?
+    options:
+      - 50,000 a minute, one per visitor
+      - About one per resolver per minute, because each resolver answers everyone from cache until the TTL runs out
+      - None
+      - 50,000 a second
+    correct: 1
+    explanation: Caching at recursive resolvers means authoritative load scales with the number of resolvers times 1/TTL, not with visitors.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import DnsLookupFlow from '#lib/diagrams/DnsLookupFlow.svelte';
 </script>
 
-DNS is the internet's phone book. It turns names people can remember into <Term id="ip-address">IP addresses</Term> machines can route to — and because every layer caches those answers, DNS shapes both startup latency and how fast you can fail over during an outage.
+DNS is the internet's phone book. It turns names people can remember into <Term id="ip-address">IP addresses</Term> machines can route to. It is also the first, cheapest and slowest-to-change layer of traffic routing in any system.
 
 ## What it is
 
-A **<Term id="dns">Domain Name System (DNS)</Term>** translates a domain name such as `www.example.com` to an IP address. <Src id="primer" /> Without DNS, every user would need to know raw IP addresses, and moving a server to a new IP would break every bookmark and link on the internet.
+Here is the problem. Routers move packets by IP address, as [How the internet works](/modules/how-the-internet-works) describes, but people type `shop.example.com`. And addresses change: you add servers, move to a new cloud region, or fail over after an outage. If every browser had the IP address baked in, every change would break every user.
 
-Because DNS sits in front of nearly every first request, it is designed as a **globally distributed, hierarchical, heavily cached** key-value directory — not a single central database.
+The **<Term id="dns">Domain Name System (DNS)</Term>** is a worldwide, distributed database that maps names to addresses and other data. No single server holds it. Instead the namespace is split into a tree, and each part is run by whoever owns it: the root servers know who runs `.com`, the `.com` servers know who runs `example.com`, and the `example.com` servers know the address of `shop.example.com`. Because answers are cached everywhere for a set time, most lookups never travel far. <Src id="primer" /> <Src id="wiki-dns" />
+
+That caching is both DNS's strength and its main constraint in design. It is why DNS can answer billions of queries a day, and why a DNS change can take hours to reach everyone.
 
 ## How it works
 
-### Hierarchical resolution and caching
+### The players
 
-DNS is hierarchical, with a few authoritative servers at the top level. Your router or ISP provides information about which DNS server(s) to contact when doing a lookup. Lower level DNS servers <Term id="cache">cache</Term> mappings, which could become stale due to DNS propagation delays. DNS results can also be cached by your browser or OS for a certain period of time, determined by the <Term id="ttl">time to live (TTL)</Term>. <Src id="primer" />
+- **Stub resolver**: the small client in your operating system that apps call. It asks one configured server and caches answers.
+- **<Term id="recursive-resolver">Recursive resolver</Term>**: the server that does the actual work of walking the tree, run by your ISP, your company, or a public service such as `8.8.8.8` (Google) or `1.1.1.1` (Cloudflare). It caches answers for everyone who uses it.
+- **Authoritative name servers**: the servers that hold the real records for a domain, run by the domain owner or a DNS provider. Their answers are the source of truth.
+- **Root and top-level domain (TLD) servers**: the top of the tree. There are 13 root server names, each served by many machines worldwide using <Term id="anycast">anycast</Term>.
 
-A lookup that is not cached walks down the hierarchy: the recursive resolver asks a **root server**, which points it to the servers for the **top-level domain** (such as `.com`), which point it to the domain's **authoritative nameserver**, which returns the record. The resolver caches the answer for its TTL, so the next lookup stops at the resolver. <Src id="wiki-dns" />
+### A lookup, step by step
+
+When a resolver has nothing cached, it walks down the tree: it asks a root server, which points it to the servers for `.com`, which point it to the domain's authoritative servers, which return the record. Each answer includes a <Term id="ttl">time to live (TTL)</Term> in seconds, and the resolver caches it for that long, so the next lookup stops there. The OS and browser keep their own short caches on top. <Src id="wiki-dns" />
 
 <DnsLookupFlow />
 
-Before any packet leaves for the internet, the client checks caches in order: **browser cache → OS stub resolver cache → local router / ISP recursive resolver**. Only a cold miss walks all the way to the authoritative server.
+DNS queries normally travel over UDP port 53 because a query and its answer each fit in one small packet, so there is no handshake to pay for. Large answers and transfers between servers use TCP. Newer options encrypt queries: DNS over HTTPS (DoH) and DNS over TLS (DoT).
 
-### Common DNS records
+### Records you should know
 
-Common records: <Src id="primer" />
+<Src id="primer" />
 
-- **NS record (name server)** - Specifies the authoritative DNS servers for your domain/subdomain.
-- **MX record (mail exchange)** - Specifies the mail servers for accepting messages.
-- **A record (address)** - Points a name to an IPv4 address (`AAAA` points to IPv6).
-- **CNAME (canonical)** - Points a name to another name or `CNAME` (`www.example.com` to `cdn.provider.net`) or to an `A` record. Note that RFC rules forbid a `CNAME` at the zone apex (`example.com`), which is why providers like Route 53 and Cloudflare offer **ALIAS / ANAME / CNAME flattening** that resolves the target server-side and returns an `A` record.
-- **TXT record** - Holds arbitrary text used for domain ownership verification, SPF, and DKIM email security.
+- **A** points a name to an IPv4 address; **AAAA** to an IPv6 address.
+- **CNAME** (canonical name) points one name at another name, for example `www.example.com` to `example-shop.cdnprovider.net`. The resolver then looks up that name. A CNAME cannot sit at the bare domain (`example.com`), which is why providers offer "alias" or "ALIAS/ANAME" records there.
+- **NS** (name server) says which servers are authoritative for a domain or subdomain.
+- **MX** (mail exchange) names the servers that accept email for the domain.
+- **TXT** holds arbitrary text, commonly used to prove domain ownership and for email anti-spoofing rules.
 
-### DNS-based traffic routing
+### DNS as a routing layer
 
-Services such as Cloudflare and Route 53 provide managed DNS services. Some DNS services can route traffic through various methods: <Src id="primer" />
+Because the authoritative server chooses what to answer, managed DNS can do coarse traffic steering: <Src id="primer" />
 
-- **Weighted round robin** — split traffic (e.g. 95% old cluster, 5% canary), drain servers under maintenance, or balance clusters of different sizes.
-- **Latency-based** — return the IP of the region with the lowest measured network latency to the user's resolver.
-- **Geolocation-based** — route by country/continent for data residency, licensing, or regional storefronts.
-- **Failover with health checks** — stop returning an unhealthy region's IP when active health probes fail.
+- **Weighted round robin**: return different IPs in set proportions, for example 90% to the old cluster and 10% to the new one, to drain servers for maintenance, balance clusters of different sizes, or A/B test.
+- **Latency-based**: answer with the region that has the lowest measured latency from the resolver's location.
+- **Geolocation-based**: answer based on the country or continent the query comes from, for legal or language reasons.
+- **Failover**: health-check each endpoint and stop returning unhealthy ones.
 
->
-
-DNS has **no push invalidation**. Changing a record at the authoritative server only affects _new_ queries after each downstream cache's TTL runs out. Even with a 60-second TTL, some ISP resolvers and older language runtimes ignore short TTLs — which is why DNS is great for coarse multi-region routing, while a <Term id="load-balancer">load balancer</Term> or BGP Anycast handles sub-second failover.
+All of these act on resolvers, not individual users, and only change what new lookups see. Clients that cached the old answer keep using it until the TTL runs out, and some ignore short TTLs. That is why DNS is a coarse first layer and a [load balancer](/modules/load-balancers) does the fine-grained, fast-reacting work behind it.
 
 ## Worked example
 
-You are migrating `api.shop.com` from an old cloud load balancer (`198.51.100.10`) to a new one (`203.0.113.20`) with zero downtime. Today the `A` record has a **24-hour TTL (86,400 s)** and receives **50 million API requests/day**.
+You are moving `api.example.com` from an old data centre (`198.51.100.10`) to a new cloud region (`203.0.113.20`). The A record's TTL is currently **86,400 seconds (24 hours)**. The API gets **50,000 requests a minute** from clients spread over many networks.
 
-**Step 1, diagnose the naive cutover.** If you simply swap the IP at midnight while the TTL is 86,400 s, resolvers that queried `api.shop.com` at 23:55 will keep sending traffic to the old load balancer until **23:55 the next night**. Shutting down the old cluster early would break half your users.
+**Step 1, the naive switch.** You change the A record at 09:00. A resolver that cached the old answer at 08:59 will keep returning `198.51.100.10` until 08:59 the next day. Clients behind that resolver hit the old data centre for up to **24 hours**. If you shut it down at 09:05, they see errors for a day. This is the "DNS propagation delay" people talk about: nothing propagates, the old answer simply lives out its TTL.
 
-**Step 2, pre-lower the TTL.** At least **24 hours before the migration** (one full old-TTL window), lower the TTL from `86,400` to **`60` seconds** while keeping the old IP (`198.51.100.10`). Over the next 24 hours, every cached 24-hour entry expires and gets replaced by a 60-second entry.
+**Step 2, the right order.** On Monday, lower the TTL from 86,400 to **60 seconds**. Wait at least one *old* TTL, 24 hours, so every cached copy with the long TTL has expired. On Tuesday, change the A record. Now the worst-case stale window is 60 seconds plus some stragglers that ignore TTLs, so keep the old data centre serving (or proxying to the new one) for a day or two more. After the move is stable, raise the TTL again.
 
-<Checkpoint
-	prompt="If the old TTL was 86,400 s (24 hours) and you lower it to 60 s at Monday 09:00, what is the earliest safe time (in hours after Monday 09:00) to assume all well-behaved resolvers have picked up the 60 s TTL?"
-	answer={24}
-	unit="hours"
-	tolerance={0.05}
-	nudge="A resolver that cached the record at Monday 08:59 still holds a 24-hour timer. How many hours until its cache expires?"
-	explanation="You must wait one full old TTL (24 hours -> Tuesday 09:00) before every resolver is guaranteed to hold the new 60-second TTL."
-/>
+**Step 3, what the short TTL costs.** Does a 60-second TTL flood your name servers? No, because resolvers cache on behalf of all their users. Suppose clients come through about **2,000 distinct resolvers**. Each refetches at most once per TTL, so authoritative load is about 2,000 ÷ 60 ≈ **33 queries a second**, independent of the 50,000 requests a minute. With the 24-hour TTL it was 2,000 ÷ 86,400, about one query every 43 seconds. Short TTLs cost a little more DNS traffic (managed DNS often charges per million queries) and a few milliseconds more for users whose resolver missed, not real load.
 
-**Step 3, weighted cutover.** At Tuesday 09:00, switch to weighted DNS: **10% new IP, 90% old IP**. Watch error rates and p99 latency on the new cluster. Ramp to 50%, then 100%. Keep the old cluster alive for several hours after 100% to drain stubborn resolvers that ignore 60-second TTLs.
-
-**Step 4, restore normal TTL.** Once traffic on the old IP drops to zero and the new cluster is stable, raise the TTL back to `300` seconds (5 minutes) so resolver caching reduces lookup latency and authoritative query costs.
+**Step 4, cold lookup cost.** A user whose resolver has nothing cached pays root, `.com` and authoritative round trips. Root and TLD answers are cached for days (their NS records have long TTLs), so in practice only the last hop is missed: about **20 to 50 ms** to a nearby anycast name server, or 150 ms or more to a distant single-location one. That is a reason to use a DNS provider with servers worldwide.
 
 ## In the real world
 
-- **Amazon Route 53 Alias records.** Route 53 lets you point a zone apex (`shop.com`) directly to an AWS Load Balancer or CloudFront distribution using a proprietary `ALIAS` record. Under the hood, Route 53 tracks the target's changing IPs automatically and answers with `A` records at zero extra lookup hop.
-- **Cloudflare 1.1.1.1 and Anycast DNS.** Major authoritative and recursive DNS providers announce the same IP address from hundreds of edge data centres worldwide using **BGP Anycast**. Your query routes to the closest PoP automatically, keeping cached lookups around 10–20 ms and absorbing massive DDoS floods across the global edge.
-- **The 2016 Dyn DDoS outage.** When attackers overwhelmed Dyn's authoritative DNS servers with Mirai botnet traffic, major sites (Twitter, GitHub, Reddit, Spotify) became unreachable even though their origin servers were completely healthy. That incident pushed large enterprises toward **multi-provider DNS** (running two independent authoritative providers simultaneously).
-- **DNS over HTTPS (DoH) and DNS over TLS (DoT).** Traditional DNS runs in plaintext over UDP port 53 (falling back to TCP for responses over 512 bytes or zone transfers), letting ISPs or Wi-Fi operators inspect or spoof queries. Modern browsers encrypt lookups via DoH/DoT while DNSSEC cryptographically signs records against tampering.
+- **Amazon Route 53.** Offers simple, weighted, latency-based, geolocation, geoproximity, failover and multivalue routing policies, attached to health checks. Geoproximity shifts traffic toward or away from a chosen point by distance, and multivalue returns several healthy addresses at once so a client can try the next if the first fails. Its "alias" records point the bare domain at AWS resources such as load balancers and do not count as billable queries. Route 53 has no built-in default TTL for non-alias records; you set it yourself when you create the record. Alias records have no TTL of their own and use the target resource's TTL. <Src id="aws-r53-alias" />
+- **Cloudflare DNS and 1.1.1.1.** Cloudflare's authoritative DNS answers from hundreds of cities via anycast, and its "proxied" records return Cloudflare's own IPs so the traffic flows through its CDN (see [content delivery networks](/modules/cdn)); their TTL is fixed at 300 seconds ("Auto"). 1.1.1.1 is its public recursive resolver.
+- **Kubernetes CoreDNS.** Inside a cluster, CoreDNS resolves service names such as `orders.default.svc.cluster.local` to service IPs, which is the basis of [service discovery](/modules/service-discovery) there. Its default `ndots:5` setting means short names are tried with several search suffixes first, a common source of extra lookups and latency.
+- **The 2016 Dyn attack.** A large DDoS attack (a flood of junk traffic meant to exhaust a service) from the Mirai botnet against Dyn, a managed DNS provider, made sites including Twitter, GitHub and Netflix unreachable for many users in the US, though their servers were fine. Many companies now use two DNS providers.
 
 ## Trade-offs
 
-- **Caching vs. freshness (TTL).** Long TTLs (1–24 hours) cut lookup latency and authoritative query bills, but make migrations and failover slow. Short TTLs (30–60 s) react faster, but increase query volume and can still be ignored by non-compliant resolvers.
-- **DNS routing vs. Load Balancer / Anycast.** DNS is cheap and works globally before TCP even connects, but it sees the _recursive resolver's_ IP (not always the exact user's IP, unless EDNS Client Subnet is enabled) and cannot shed load instantaneously when a single host crashes.
-- **Single vs. multi-provider DNS.** One managed provider (e.g. Route 53) is simple and unlocks provider-specific features like Alias records; dual-provider DNS survives a full DNS vendor outage at the cost of syncing records and losing vendor-specific routing rules.
-- Accessing a DNS server introduces a slight delay, although mitigated by caching; DNS server management can be complex and DNS providers are prime DDoS targets. <Src id="primer" />
+- **Long TTL against fast change.** Long TTLs mean fewer lookups and resilience if your name servers briefly fail; short TTLs mean faster migrations and failover but more queries. 300 seconds is a common middle ground; drop to 60 only around planned changes or for failover records.
+- **Coarse routing against precision.** DNS routing is free and global, but it sees the resolver's location rather than the user's, reacts only as fast as caches expire, and cannot see per-request load. Use it to choose a region, and a load balancer to choose a server.
+- **Lookup latency.** Accessing a DNS server introduces a slight delay, mostly hidden by caching. <Src id="primer" />
+- **A dependency outside your system.** A DNS outage or DDoS attack takes you offline as surely as a server outage, so DNS deserves redundancy too. <Src id="primer" />
 
 ## Interview tips
 
-- DNS is the first hop in "what happens when you type a URL". Walk through the cache hierarchy (browser → OS → recursive resolver → root → TLD → authoritative).
-- Use DNS for **coarse global routing** (nearest region, weighted migrations) and put a **<Term id="load-balancer">load balancer</Term>** behind it for fast per-host health checks and instant failover.
-- Always mention **pre-lowering the TTL** by one old-TTL window ahead of planned migrations.
-- Call out the `CNAME` apex limitation (`example.com`) and how `ALIAS` / CNAME flattening solves it.
+- DNS is the first hop in "what happens when you type a URL". Mention caching at every level: browser, OS, recursive resolver.
+- DNS can do coarse load balancing and route users to the nearest region, but clients cache answers, so it is slow to react to failures. Put a <Term id="load-balancer">load balancer</Term> behind it.
+- Before a migration, lower the TTL in advance, by at least one old TTL, so the switch takes effect quickly.
 
 **Common mistakes:**
 
-- **Assuming DNS failover is instant.** Stale caches across ISPs and runtimes (like default JVM DNS caching) keep sending traffic to dead IPs past the TTL.
-- **Forgetting that DNS runs over UDP port 53** (usually one small fast round trip, with TCP fallback for large responses or DNSSEC).
-- **Putting a CNAME at the root domain (`example.com`)** alongside `NS`/`SOA` records, which violates DNS RFCs.
+- Lowering the TTL at the same moment as changing the record. Caches still hold the old answer with the old, long TTL.
+- Relying on DNS for instant failover. Some clients and resolvers ignore low TTLs, and a long-running app may cache the IP until it restarts (older Java versions cached forever by default).
+- Treating DNS round robin as load balancing. It spreads users unevenly, because one big resolver's answer is shared by thousands of clients, and it never notices a dead server unless health checks remove it.
 
 ## Common follow-up questions
 
-### Why can't you use DNS round robin instead of a load balancer?
+### How does DNS-based failover work, and how fast is it?
 
-<FollowUpProbe>
+The DNS provider health-checks each endpoint every few seconds and stops returning an unhealthy one. Failover takes the health-check detection time plus the record's TTL, plus whatever extra caching clients do. With a 60-second TTL that is roughly one to two minutes for most users. For faster failover, use anycast or a global load balancer whose IP stays the same; [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) puts this in the wider context of failing over between regions.
 
-DNS round robin hands out a rotated list of IPs, but it has **no real-time awareness of server health or load**, and clients cache the first IP for the entire TTL. If one server dies, users who cached its IP keep hitting a dead host until the TTL expires. A load balancer sits in the active request path, runs sub-second health checks, and stops routing to a failed server immediately.
+### What is the difference between a recursive resolver and an authoritative server?
 
-</FollowUpProbe>
+An authoritative server holds the real records for a domain and only answers for that domain. A recursive resolver holds nothing of its own; it walks the tree on a client's behalf and caches what it finds. Your laptop talks to a recursive resolver, and only the resolver talks to authoritative servers.
 
-### Why does DNS mostly use UDP instead of TCP?
+### Why can a CDN return a different IP to users in different countries?
 
-<FollowUpProbe>
+The CDN runs the authoritative servers for its hostnames and looks at where the query came from, usually the resolver's IP or a client subnet hint (EDNS Client Subnet, which carries a truncated copy of the user's IP address in the query), then answers with the nearest edge. Others use anycast and return the same IP everywhere, letting BGP routing deliver each user to the closest location.
 
-Typical DNS queries and responses are tiny (fit in a single packet under 512 bytes) and latency-sensitive. Using UDP avoids TCP's 3-way handshake round trip and connection state overhead on resolvers handling millions of queries per second. DNS falls back to TCP when a response is truncated (e.g. large DNSSEC payloads) or during zone transfers.
+### What happens if all of a domain's name servers go down?
 
-</FollowUpProbe>
-
-### What happens if a CNAME points to another CNAME chain?
-
-<FollowUpProbe>
-
-Each `CNAME` hop can require an extra resolution step if the target lives in a different authoritative zone, adding lookup latency and failure points. Keep CNAME chains short (ideally 1 hop) and never create a cycle.
-
-</FollowUpProbe>
-
-### How does GeoDNS know where a user is located if the request comes from an ISP resolver?
-
-<FollowUpProbe>
-
-By default, the authoritative server only sees the recursive resolver's IP, which works when users use their local ISP resolver but breaks when a user in Europe uses a centralized resolver in the US. **EDNS Client Subnet (ECS)** solves this by letting the recursive resolver forward the user's truncated IP prefix (e.g. `/24`) so GeoDNS and CDNs can pick a nearby edge server without exposing the exact user IP.
-
-</FollowUpProbe>
+New lookups fail once cached answers expire, so the site becomes unreachable even though servers are healthy. Use a provider with anycast and many locations, consider a second provider, and avoid very short TTLs on records that do not need them so caches ride out short outages.
 
 ## Go deeper
 
-- [Cloudflare Learning Center: What is DNS?](https://www.cloudflare.com/learning/dns/what-is-dns/): clear breakdown of root, TLD, authoritative servers, record types, and CNAME flattening.
-- [Julia Evans: How DNS works (comic & guide)](https://howdns.works/): visual step-by-step walkthrough of recursive resolution and caching.
-- [Amazon Route 53: Choosing a routing policy](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html): real-world comparison of weighted, latency, geolocation, and failover DNS routing.
+- [Amazon Route 53 routing policies](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html): each managed DNS routing policy, when to use it, and how it interacts with health checks.
+- [RFC 1034, Domain names, concepts and facilities](https://www.rfc-editor.org/rfc/rfc1034): the original design of the namespace, resolvers and caching.
+- [Mess with DNS](https://messwithdns.net/): Julia Evans's playground where you create real records and watch lookups and caching happen live.
+- [Cloudflare, What is DNS?](https://www.cloudflare.com/learning/dns/what-is-dns/): a clear walkthrough of resolvers, record types and the lookup path.

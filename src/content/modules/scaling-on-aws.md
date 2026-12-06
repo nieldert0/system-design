@@ -2,14 +2,10 @@
 slug: scaling-on-aws
 title: Scale to millions of users on AWS
 section: case-studies
-upgraded: true
-socratic: true
 readFirst:
   - approach-a-design-interview
-  - performance-vs-scalability
   - load-balancers
   - replication
-  - where-to-cache
 sources:
   - id: primer-aws
     title: System Design Primer, Design a system that scales to millions of users on AWS
@@ -21,28 +17,33 @@ sources:
     url: https://en.wikipedia.org/wiki/Autoscaling
     license: CC BY-SA 4.0
     use: reworded
-  - id: wiki-cdn
-    title: Wikipedia, Content delivery network
-    url: https://en.wikipedia.org/wiki/Content_delivery_network
-    license: CC BY-SA 4.0
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
+    use: reworded
+  - id: aws-alb-health
+    title: "Application Load Balancers, Amazon Web Services"
+    url: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+    license: cited
     use: reworded
 quiz:
   - prompt: What is the first thing to split off a single server as traffic grows?
     options:
-      - The DNS records, onto a managed provider
-      - The database, onto its own managed instance
-      - A load balancer, in front of the one server
-      - The logs, onto a separate logging service
+      - The DNS record
+      - The database, onto its own (managed) instance
+      - The load balancer
+      - The logs
     correct: 1
-    explanation: Web and database then scale independently, and the database gets managed backups and failover.
-  - prompt: Why must web servers be stateless before adding a load balancer?
+    explanation: Web and database then scale independently, and the database gets backups and failover.
+  - prompt: What does a Multi-AZ standby give you that a read replica does not?
     options:
-      - Any server can then handle any request
-      - Stateless servers use much less CPU and memory
-      - Load balancers reject servers that keep sessions
-      - It removes the need for a shared database
-    correct: 0
-    explanation: Sessions and uploads move to a shared cache or object store so traffic can land on any healthy instance.
+      - Extra read capacity during normal traffic
+      - Automatic failover, so a primary or whole-zone failure promotes a synced copy within seconds instead of leaving writes down
+      - Lower storage cost
+      - A copy you can query for analytics
+    correct: 1
+    explanation: A standby is kept in sync for failover, not reads; a read replica serves reads but promoting it is a manual, slower step. The two solve different problems.
   - prompt: What do read replicas take off the primary database?
     options:
       - Writes
@@ -53,388 +54,243 @@ quiz:
     explanation: The primary handles writes; replicas serve the read-heavy traffic.
   - prompt: Why serve static files from object storage behind a CDN?
     options:
-      - It encrypts the files at rest by default
-      - Databases cannot store binary image data
-      - HTTPS requires static files on a separate domain
-      - It frees web servers and serves users from nearby
+      - It encrypts them
+      - Databases cannot store images
+      - It is required by HTTPS
+      - Web servers stop spending capacity on them, and users get them from a nearby edge
     correct: 3
-    explanation: Moving static assets to S3 and CloudFront frees app-server bandwidth and lowers global latency.
+    explanation: The primer moves static content to S3 and CloudFront early.
   - prompt: What does autoscaling do?
     options:
-      - Adds or removes servers based on load metrics
-      - Moves the server to a bigger instance type
-      - Splits the database across more instances
-      - Pre-warms the cache before traffic arrives
+      - Adds or removes servers automatically based on load metrics such as CPU
+      - Makes one server bigger
+      - Shards the database
+      - Clears the cache
     correct: 0
-    explanation: Capacity follows traffic, so you pay less at night and survive gradual or planned spikes.
-  - prompt: Why can autoscaling a web tier from 10 to 80 servers suddenly break a healthy RDS database?
+    explanation: Capacity follows traffic, so you pay less at night and survive spikes.
+  - prompt: The app serves 40,000 reads a second and the cache hit ratio is 90%. Each read replica comfortably serves 5,000 queries a second. How many replicas do you need for reads, with headroom to lose one?
     options:
-      - Each server's own pool adds up past `max_connections`
-      - The burst of new queries exhausts the disk IOPS budget
-      - Replicas fall behind and the primary stops accepting writes
-      - New instances skip the security group and get refused
-    correct: 0
-    explanation: Connection-pool exhaustion is a classic scaling cliff; a proxy pooler multiplexes thousands of app connections onto a bounded pool of DB connections.
+      - 1
+      - 2
+      - 8
+      - 40
+    correct: 1
+    explanation: 10% of 40,000 is 4,000 database reads a second. One replica would be at 80%; two share the load at 40% each and one can carry everything if the other fails.
+  - prompt: The cache hit ratio drops from 90% to 70% after a deploy changes cache keys. What happens to database read load?
+    options:
+      - It drops
+      - It stays the same
+      - It triples, from 4,000 to 12,000 reads a second
+      - It doubles exactly
+    correct: 2
+    explanation: Misses go from 10% to 30% of 40,000, so the replicas that were at 40% each are now asked for 6,000 a second each, beyond their capacity. Hit ratio is the number to watch.
+  - prompt: Auto Scaling takes about 5 minutes to add a warmed-up instance, and traffic doubles in 2 minutes during a TV advert. What protects the site?
+    options:
+      - Nothing is needed; autoscaling is instant
+      - Running with headroom (for example targeting 50% CPU) and scheduling extra capacity before known events
+      - Turning off the load balancer
+      - Removing the cache
+    correct: 1
+    explanation: Reactive scaling lags; spare capacity and scheduled scaling cover the gap until new instances are in service.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import AwsScalingFlow from '#lib/diagrams/AwsScalingFlow.svelte';
 </script>
 
-This case study is different from designing a single feature like a URL shortener or a chat app. It teaches the **evolutionary scaling playbook**: how a real production web application grows, one measured bottleneck at a time, from a single server serving 1 user to a multi-zone cloud architecture serving 10 million daily active users. It follows the disciplined four-step method from [How to approach a design interview](/modules/approach-a-design-interview).
+This case study does not design one feature. It shows how an architecture grows, one bottleneck at a time, from a single server to tens of millions of users, using AWS services as concrete names. It follows the four steps from [How to approach a design interview](/modules/approach-a-design-interview), and the growth walk-through is the worked example.
 
 ## What it is
 
-Every successful internet product starts tiny and breaks in predictable places as traffic grows by orders of magnitude: 1 user → 1,000 → 100,000 → 1 million → 10 million+. <Src id="primer-aws" />
+The problem: an app that runs fine on one server for its first thousand users falls over at a hundred thousand, and the failure is never "everything is slow". It is one specific thing: the database's CPU at 100%, or one web server's memory, or image downloads saturating the network card. Redesigning everything at once is expensive and usually wrong.
 
-If you draw sharded databases, Kafka clusters, and multi-region active-active failover on day one for a 500-user startup, you drown in operational complexity and cloud bills before finding product-market fit. Conversely, if you wait until traffic melts your single box before thinking about statelessness, you face painful downtime during your biggest growth spike.
-
-The goal of this case study is therefore the **engineering habit**, not memorizing AWS product acronyms: **measure with observability, name the current bottleneck, apply the smallest architectural step that removes it, and repeat.** <Src id="primer-aws" /> We use AWS building blocks (Route 53, CloudFront, S3, ALB, EC2/ECS, ElastiCache, RDS, SQS, DynamoDB) as concrete examples, but every box maps 1-to-1 to GCP, Azure, or on-premise equivalents.
+The method is a loop: **measure, find the bottleneck, fix only that, repeat.** <Src id="primer-aws" /> AWS supplies the boxes (managed databases, load balancers, caches, object storage), but the habit is the point. An interviewer asking this question wants to hear you name the bottleneck that justifies each new box, with numbers.
 
 ## Requirements
 
-**Step 1 is to frame the workload and growth trajectory.**
+**Step 1, scope.** The primer frames it as a generic web app. <Src id="primer-aws" />
 
-Functional requirements (a representative read-heavy consumer web application, such as a content/community or e-commerce platform):
+Functional requirements:
 
-- Users register, log in, and maintain authenticated sessions.
-- Users browse feeds, pages, and media-rich items (heavily read-dominated).
-- Users create posts, comments, or uploads (writes + image/file uploads).
-- Background jobs run slow tasks such as thumbnail generation, email notifications, and daily digests.
+- Users sign up, log in, and make read and write requests (posts, profile changes, uploads).
+- Users fetch pages, data, and static assets (images, scripts, styles).
 
 Non-functional requirements:
 
-- **Smooth evolutionary path:** Grow from 1 user to 10 million daily active users (DAU) without a ground-up rewrite.
-- **High availability:** Survive single-server crashes and entire Availability Zone (AZ) outages once past the prototype stage (target 99.9%–99.99%).
-- **Low latency:** Dynamic API p99 under 200 ms; static assets served from nearby edge locations under 50 ms. <Src id="wiki-cdn" />
-- **Cost efficiency:** Pay for capacity proportional to demand rather than provisioning 24/7 for peak spikes. <Src id="wiki-autoscaling" />
-- **Measured scaling:** Every added component must be justified by a concrete metric (CPU, memory, disk IOPS, connection count, or latency).
-
-Out of scope for the baseline ladder: active-active multi-region writes (touched on in bottlenecks/follow-ups) and custom bare-metal networking.
+- **Grows from 1 user to 10 million**, and the design should evolve rather than be built for 10 million on day one.
+- **Read-heavy**: about 100 reads for every write.
+- **Highly available**: survives the loss of one server and one data centre (an AWS <Term id="availability-zone">availability zone</Term>).
+- **Fast**: pages in a few hundred milliseconds for users worldwide.
+- **Cost-aware**: capacity should follow traffic, not sit idle at 3 a.m.
 
 ## Capacity estimates
 
-At the 10-million-DAU target milestone, let's put concrete numbers on the board so we know *when* each bottleneck hits. See [Back-of-the-envelope numbers](/modules/back-of-the-envelope). <Src id="primer-aws" />
+The primer's end-state numbers, with the arithmetic. <Src id="primer-aws" /> See [Back-of-the-envelope numbers](/modules/back-of-the-envelope).
 
-<Checkpoint
-	prompt="Estimate first: at 10 million DAU making an average of 100 dynamic API requests per user per day (~1 billion requests/day, or ~11,600 req/s average), plan for a 3× peak (~35,000 req/s). If each stateless web/app server comfortably handles 500 req/s at 60% CPU headroom, roughly how many app servers do you need at peak?"
-	answer={70}
-	unit="servers"
-	tolerance={0.2}
-	nudge="Divide peak request rate (35,000 req/s) by per-server capacity (500 req/s)."
-	explanation="35,000 ÷ 500 = 70 stateless app servers at peak (and roughly 24 at average load). That proves why horizontal scaling and autoscaling are mandatory — no single server can absorb 35,000 dynamic req/s."
-/>
+- **Writes.** 1 billion a month ÷ 2.6 million seconds ≈ **400 writes a second**.
+- **Reads.** 100 billion a month ≈ **40,000 reads a second**, a 100:1 ratio.
+- **Storage.** 1 KB per write × 1 billion = **1 TB a month**, about **36 TB** over three years. Too big for comfort on one database volume long term, fine for years with a managed database and archiving.
+- **Web tier.** If one app server handles about 1,000 requests a second, 40,000 reads plus writes needs about 40 servers at full load, **about 80** at a 50% CPU target, and more at peak.
+- **Database reads.** With a 90% cache <Term id="hit-ratio">hit ratio</Term>, the database sees 4,000 reads a second. At roughly 5,000 simple queries a second per replica, two read replicas carry that with room to lose one.
+- **Static assets.** If each page pulls 500 KB of images and scripts and there are 5,000 page views a second, that is 2.5 GB/s. No fleet of app servers should be serving that; a [CDN](/modules/cdn) should.
 
-- **Dynamic API traffic (at 10M DAU):**
-  - 10M DAU × 100 requests/day = **1 billion requests/day**.
-  - Average: 1B ÷ 86,400 s ≈ **11,600 req/s**.
-  - 3× Peak: **~35,000 req/s**.
-- **Read vs write split (10:1 read-heavy):**
-  - Reads: **~10,500 req/s** average (**~31,500 req/s** peak).
-  - Writes: **~1,100 req/s** average (**~3,300 req/s** peak).
-- **Static assets (JS/CSS/images):** Suppose each page load fetches 2 MB of static assets, mostly cached by browsers and edge nodes. Even a 10% uncached rate across 10M users is tens of terabytes of egress per day — serving that from EC2 web servers would saturate NICs and burn compute, which is why static files move to S3 + CloudFront early. <Src id="primer-aws" /> <Src id="wiki-cdn" />
-- **Database reads with caching:** If ElastiCache (Redis) absorbs 85% of hot reads, database read traffic drops from 31,500 req/s peak to **~4,700 req/s** — easily served by a primary plus 2–3 RDS read replicas. Without a cache, 31,500 req/s would crush a single SQL instance.
-- **Database storage:** If 10M users generate 100 million write records/day at ~1 KB each, that is **100 GB/day** (~36 TB/year). A single RDS instance tops out around 16–64 TB and a few thousand complex write IOPS, telling us *ahead of time* that write-heavy tables will eventually need federation, sharding, or DynamoDB.
+These numbers come at the end. At 1,000 users, every figure is a few hundred times smaller, and one server is enough.
 
 ## API
 
-Even though this is an infrastructure-evolution case study, the API surface shapes how cleanly you can decouple tiers:
-
-**Read dynamic content (cacheable / read-replica safe)**
+The app's API is ordinary; what matters here is that every endpoint can be served by any web server.
 
 ```http
-GET /api/v1/items?cursor=eyJpZCI6OTgyMX0&limit=20
-Authorization: Bearer session_token
-```
+POST /api/v1/sessions
+{ "email": "a@example.com", "password": "..." }
 
-**Write user content (primary DB + async job)**
-
-```http
-POST /api/v1/posts
-Authorization: Bearer session_token
-Idempotency-Key: 7c9e6679-7425-40de-944b-e07fc1f90ae7
-Content-Type: application/json
-
-{ "title": "Launch day notes", "body": "...", "asset_key": "uploads/u42/img9.jpg" }
-```
-
-**Direct-to-S3 media upload (keeps web servers out of large binary transfers)**
-
-```http
-POST /api/v1/media/upload-url
-{ "content_type": "image/jpeg", "size_bytes": 420000 }
+201 Created
+Set-Cookie: sid=7f3a...; HttpOnly; Secure
 ```
 
 ```http
+GET /api/v1/posts?author=42&limit=20
+Cookie: sid=7f3a...
+
 200 OK
-{
-  "upload_url": "https://app-media.s3.amazonaws.com/uploads/u42/img9.jpg?X-Amz-Signature=...",
-  "asset_key": "uploads/u42/img9.jpg"
-}
+{ "posts": [ { "id": 901, "text": "...", "image_url": "https://cdn.example.com/i/901.jpg" } ] }
 ```
-
-The client uploads the image directly to S3 using the short-lived pre-signed URL, so web-server worker threads never block on slow mobile uploads.
-
-**Load-balancer health check**
 
 ```http
-GET /healthz
-200 OK { "status": "ok" }
+POST /api/v1/uploads
+→ 200 OK { "upload_url": "https://bucket.s3.amazonaws.com/...", "expires_in": 300 }
 ```
 
-Keeping `/healthz` fast and shallow (checking process liveness, not running heavy SQL joins) prevents cascading load-balancer flapping during brief database hiccups.
+Two details make the API scale. The session id points into a shared store, not one server's memory, so any server can handle the next request. And uploads go straight to S3 through a <Term id="presigned-url">presigned URL</Term>, so large files never pass through the web tier.
 
 ## Data model
 
-Separating data by access pattern lets each tier scale independently:
-
-**1. Core relational tables (Amazon RDS — PostgreSQL or MySQL)**
-
-```sql
-CREATE TABLE users (
-  user_id       BIGINT PRIMARY KEY,
-  email         VARCHAR(255) UNIQUE NOT NULL,
-  password_hash TEXT         NOT NULL,
-  created_at    TIMESTAMP    NOT NULL
-);
-
-CREATE TABLE posts (
-  post_id       BIGINT PRIMARY KEY,
-  user_id       BIGINT NOT NULL REFERENCES users(user_id),
-  title         VARCHAR(200) NOT NULL,
-  body          TEXT NOT NULL,
-  asset_key     VARCHAR(255),
-  created_at    TIMESTAMP NOT NULL
-);
-CREATE INDEX idx_posts_user_created ON posts (user_id, created_at DESC);
-```
-
-**2. Externalized sessions & hot-object cache (Amazon ElastiCache — Redis)**
-
-- `session:{token}` → `{ user_id, roles, expires_at }` with TTL (makes the web tier 100% stateless).
-- `post:{post_id}` and `feed:frontpage` → serialized JSON payloads with short TTLs (<Term id="cache-aside">cache-aside</Term>).
-
-**3. Static assets & user uploads (Amazon S3 + CloudFront)**
-
-- Immutable content-addressed keys (`assets/app.8f3a1c.js`, `uploads/u42/img9.jpg`) served with long `Cache-Control: public, max-age=31536000, immutable` headers.
-
-**4. Asynchronous job payloads (Amazon SQS)**
-
-- Lightweight JSON messages (`{ "job": "resize_image", "asset_key": "uploads/u42/img9.jpg" }`) consumed by autoscaled worker instances.
+- **Relational data** (users, posts, follows) in a managed SQL database such as Amazon RDS for PostgreSQL or MySQL, or Aurora. One primary takes writes; replicas take reads.
+- **Sessions** in ElastiCache (Redis), keyed `session:{sid}` with a TTL of, say, 24 hours. Losing the cache logs people out, which is acceptable; if not, store sessions in DynamoDB instead.
+- **Hot read data** in the same Redis cluster with [cache-aside](/modules/cache-strategies-and-eviction): `post:{id}`, `user:{id}`, `feed:{user_id}`.
+- **Files** in S3, AWS's object store, keyed by content type and id (`images/901.jpg`), served through CloudFront, AWS's CDN.
+- **Background jobs** as messages in SQS (a managed message queue) (`{ "type": "resize_image", "key": "images/901.jpg" }`).
 
 ## High-level design
 
-**Step 2, walk the architecture ladder.** Rather than jumping straight to the final diagram, watch each tier appear only when a concrete bottleneck demands it. <Src id="primer-aws" />
+**Step 2, the end state.** DNS (Route 53) points at CloudFront for static content and at an Application Load Balancer for the API. The load balancer spreads requests across an Auto Scaling group of stateless web servers in at least two availability zones. Web servers read from ElastiCache first, then from RDS read replicas; writes go to the RDS primary, which replicates to a standby in another zone. Slow work goes through SQS to a separate worker group. <Src id="primer-aws" />
 
 <AwsScalingFlow />
 
-Every box in the final stage answers a specific failure mode:
-- **Route 53 (DNS) + CloudFront (CDN) + S3:** Serve static JS/CSS/images from edge points of presence close to users, taking 80%+ of raw byte volume off your origin. <Src id="wiki-cdn" />
-- **Application Load Balancer (ALB):** Terminates TLS, runs health checks, and spreads dynamic requests across stateless web/app servers in at least two Availability Zones.
-- **Stateless Web / App Tier (Auto Scaling Group):** Runs identical app containers or EC2 instances that scale out and in automatically based on CPU or request-per-target metrics. <Src id="wiki-autoscaling" />
-- **ElastiCache (Redis):** Holds shared user sessions and caches hot reads in memory so ~85% of reads never touch disk.
-- **RDS Primary + Multi-AZ Standby + Read Replicas:** Primary handles writes with synchronous replication to a standby in another AZ for automatic <Term id="failover">failover</Term>; asynchronous read replicas absorb read queries.
-- **SQS + Worker Fleet:** Decouples slow work (emails, image resizing, webhooks, analytics) from the HTTP request-response cycle.
-
 ## How it works
 
-**Step 3, trace the five scaling milestones and name the bottleneck at each rung.** <Src id="primer-aws" />
+**Step 3, grow one bottleneck at a time.** This is the worked example: each stage gives the symptom that forces the change, the change, and roughly where it stops working. <Src id="primer-aws" />
 
-### Stage 1: 1 to ~1,000 users — Single server
+### Stage 1: one server, about 1 to 1,000 users
 
-One EC2 instance runs the web app, the database, and serves static files, with Route 53 pointing `example.com` at its Elastic IP. It is cheap, deploys in minutes, and is easy to debug.
-- **What breaks next:** The web process and database compete for the same CPU and RAM, backups and OS patches cause full downtime, and the server is a single point of failure. You can buy time with <Term id="vertical-scaling">vertical scaling</Term> (a bigger instance), but that hits a hardware ceiling and still leaves zero redundancy.
+One EC2 instance (a virtual server) runs the web app and a database, with a Route 53 record pointing at an Elastic IP (a fixed public address you can move to a replacement instance in seconds). It costs tens of dollars a month. It is a single point of failure, and the only way to grow is a bigger instance ([vertical scaling](/modules/performance-vs-scalability)). <Src id="primer-aws" />
 
-### Stage 2: ~1,000 to ~50,000 users — Split the database + offload static assets
+**Symptom that ends it:** at a few hundred requests a second, the database and app fight over CPU and memory, and a disk failure loses everything.
 
-Move the database onto managed **Amazon RDS** (with Multi-AZ synchronous standby and automated backups), and move static JS/CSS/images to **S3 behind CloudFront**. <Src id="primer-aws" />
-- **Why this unlocks growth:** Web and database tiers now scale independently, and your web server stops burning CPU and bandwidth shipping megabytes of images.
+### Stage 2: split the database and static files, about 10,000 users
 
-### Stage 3: ~50,000 to ~500,000 users — Stateless web tier + Load Balancer + Multi-AZ
+Move the database to RDS: backups, patching, and a Multi-AZ standby come with it. Move images and scripts to S3 behind CloudFront, so the web server stops serving bytes it does not need to. Now the web server and database scale separately.
 
-Make the web servers <Term id="stateless">stateless</Term> by moving user sessions to ElastiCache (or signed tokens) and file uploads to S3. Place an **Application Load Balancer (ALB)** in front of multiple web servers spread across 2–3 Availability Zones.
-- **Why this unlocks growth:** You now have true <Term id="horizontal-scaling">horizontal scaling</Term> and survive single-instance or full-AZ failures without dropping traffic.
+**Symptom that ends it:** one web server at 80% CPU, and a deploy or reboot takes the site down.
 
-### Stage 4: ~500,000 to ~5 million users — Cache + Read Replicas
+### Stage 3: scale out the web tier, about 100,000 users
 
-As dynamic traffic climbs into thousands of requests per second, the RDS primary's CPU and disk IOPS saturate on `SELECT` queries. Add **ElastiCache (Redis)** in front of the database for hot data (<Term id="cache-aside">cache-aside</Term>) and attach **RDS Read Replicas** for cache misses and heavy read endpoints. <Src id="primer-aws" />
-- **Why this unlocks growth:** 80–90% of reads finish in ~1 ms in RAM, and the remaining misses hit replicas, leaving the primary free for writes.
+Make web servers **<Term id="stateless">stateless</Term>**: sessions move to ElastiCache, uploads go to S3. Put an Application Load Balancer in front with <Term id="health-check">health checks</Term>, and run at least two servers in each of two availability zones. A bad server or a whole zone can now fail and the load balancer routes around it. See [Load balancers](/modules/load-balancers).
 
-### Stage 5: ~5 million to 10M+ users — Autoscaling, Queues, and Write Scaling
+**Symptom that ends it:** the database at 70% CPU, almost all of it reads.
 
-- **Autoscaling:** Put the stateless web tier in an Auto Scaling Group so capacity expands during daytime peaks and shrinks at night. <Src id="wiki-autoscaling" />
-- **Async decoupling:** Push slow tasks (image resizing, emails, PDF exports) onto **SQS** queues consumed by a separate autoscaled worker tier, so web threads stay fast and predictable.
-- **Database write ceiling:** Once writes exceed a single primary's capacity, split databases by domain (**federation**), move high-write key-value workloads (like sessions, activity feeds, or click logs) to **DynamoDB** (<Term id="nosql">NoSQL</Term>), or **[shard](/modules/federation-sharding-denormalization)** the largest relational tables by `user_id` or `tenant_id`. <Src id="primer-aws" />
+### Stage 4: take reads off the database, about 1 million users
+
+Add ElastiCache for hot objects, and [read replicas](/modules/replication) for the reads the cache misses. With 40,000 reads a second at a 90% hit ratio, replicas see 4,000 a second; two replicas run at about 40% each. The primary now handles only the 400 writes a second. Code must tolerate <Term id="replication-lag">replication lag</Term>: after a user edits their profile, read it from the primary for a few seconds (<Term id="read-your-writes">read-your-writes</Term>).
+
+**Symptom that ends it:** daily traffic swings 5× between night and evening, so the fleet is either overloaded at 8 p.m. or idle at 4 a.m., and slow tasks like image resizing make requests time out.
+
+### Stage 5: automate and decouple, about 10 million users
+
+Put the web servers in an Auto Scaling group with **<Term id="autoscaling">autoscaling</Term>** on a target-tracking policy (keep average CPU at 50%), with a minimum of 4 and a maximum of, say, 120 instances. <Src id="wiki-autoscaling" /> Move slow work onto SQS with a separate worker group that scales on queue depth, so a burst of uploads delays thumbnails rather than slowing page loads. See [Queues and back-pressure](/modules/queues-and-back-pressure). Add metrics, logs, and alarms ([Observability](/modules/observability)) so the next bottleneck is visible before users report it.
+
+**Step 4, beyond.** When the primary can no longer take the writes, or the data outgrows one machine, [shard or federate](/modules/federation-sharding-denormalization) the database, or move suitable data (sessions, counters, activity feeds) to [NoSQL](/modules/nosql-types) such as DynamoDB. <Src id="primer-aws" />
 
 ## Deep dives
 
-**Step 4, probe the subtle failure modes that separate textbook diagrams from production systems.**
+### 1. Making the web tier stateless
 
-### 1. Stateless web tiers vs sticky sessions
+Anything a server keeps between requests pins a user to that server: sessions in memory, uploaded files on local disk, an in-process cache that must be invalidated. Each blocks horizontal scaling and makes losing a server lose data. Move sessions to Redis or DynamoDB, files to S3, and caches to ElastiCache (a small local cache with a short TTL is fine). Then servers are interchangeable, autoscaling can terminate any of them, and deploys can replace them one by one. Avoid relying on <Term id="sticky-session">sticky sessions</Term> to paper over local state; they break when the server dies and unbalance load.
 
-Adding a load balancer is deceptively easy — until users start getting randomly logged out on every second click.
+### 2. Database growth: replicas, then partitioning
 
-<SocraticStep
-	label="Reason it out first"
-	prompt="You put an AWS Application Load Balancer in front of 4 web servers, but users complain they are logged out every few clicks because sessions are stored in each server's local RAM. A teammate suggests turning on ALB 'sticky sessions' (session affinity) as a quick permanent fix. Why is moving sessions to ElastiCache (Redis) far better than relying on sticky sessions?"
-	options={[
-		"Sticky sessions break even load distribution, lose user state whenever an instance crashes or scales in, and block clean rolling deployments; externalizing sessions to Redis makes every web server truly interchangeable",
-		"AWS Application Load Balancers do not support cookies",
-		"Redis is always faster than local server RAM"
-	]}
-	correct={0}
-	nudge="Imagine Auto Scaling terminates 2 of your 4 web servers at 2 AM, or Server 1 crashes during a deploy. What happens to every user pinned to Server 1 under sticky sessions?"
-	devilsAdvocate={{
-		prompt: "Wait — if you move all sessions to Redis, doesn't Redis become a new single point of failure for logins?",
-		options: [
-			"Yes, unless you run ElastiCache in Multi-AZ Replication Group mode with automatic failover (or use short-lived signed JWTs alongside a replicated revocation/session store)",
-			"No — a single Redis node never crashes",
-			"Yes, so you should store passwords in browser localStorage instead"
-		],
-		correct: 0,
-		note: "Never replace one single point of failure with another: externalized state stores must themselves be replicated across Availability Zones."
-	}}
->
+Read replicas scale reads, not writes: every replica still applies every write. At 400 writes a second a single RDS primary is comfortable; at 10,000 it is not. Steps in order of cost:
 
-A **<Term id="stateless">stateless</Term>** web tier is the keystone of cloud scaling. Once no user session, cron lock, or uploaded file lives on a web server's local disk or RAM:
-- Any server can serve any request.
-- Unhealthy instances can be killed and replaced automatically with zero user impact.
-- Autoscaling can freely add or terminate instances as traffic rises and falls.
-- Zero-downtime rolling and blue-green deployments become routine.
+1. Make writes cheaper: batch them, drop unneeded indexes, move counters and logs out of the main database.
+2. Move whole tables with a different access pattern elsewhere: sessions and activity streams to DynamoDB, search to OpenSearch (a managed search index).
+3. **Federate**: split by function into separate databases (users, posts, billing).
+4. **Shard**: split one table across databases by a <Term id="shard-key">shard key</Term> such as user id. This is the expensive step, because cross-shard queries and transactions become hard.
 
-</SocraticStep>
+### 3. Surviving an availability zone failure
 
-### 2. Read scaling, replication lag, and cache stampedes
-
-Adding ElastiCache and RDS read replicas solves read throughput — and immediately introduces **<Term id="eventual-consistency">eventual consistency</Term>** and cache-expiry hazards.
-
-<SocraticStep
-	label="Spot the production bug"
-	prompt="After adding RDS read replicas, a user updates their profile bio (written to the primary), the page reloads 20 ms later, and the GET request hits a read replica that is 150 ms behind. The user sees their old bio and thinks the save failed. What is the cleanest way to guarantee read-your-own-writes without routing all traffic back to the primary?"
-	options={[
-		"Route a user's own reads to the primary (or update/read from cache) for a brief window (e.g. 2–5 seconds) right after they perform a write, while all other users' reads continue using replicas and cache",
-		"Turn off asynchronous replication and make every read replica synchronous across 5 nodes",
-		"Tell users to wait 10 seconds before refreshing"
-	]}
-	correct={0}
-	nudge="Does *every* user need to see the updated bio within 20 ms, or only the user who just clicked Save?"
-	devilsAdvocate={{
-		prompt: "Meanwhile, your homepage cache key `feed:frontpage` expires during a 30,000 req/s peak. Suddenly 5,000 requests miss Redis at the same millisecond and all query RDS simultaneously. What is this called and how do you stop it?",
-		options: [
-			"A thundering herd (cache stampede) — prevent it with request coalescing (single-flight lock per key), probabilistic early refresh before TTL expiry, or jittered TTLs",
-			"Vertical scaling — fix it by deleting the cache",
-			"SQL injection — fix it with prepared statements"
-		],
-		correct: 0,
-		note: "A cache that absorbs 90% of traffic creates a 10× cliff if a hot key expires all at once; single-flight coalescing or background refresh keeps database load flat."
-	}}
->
-
-When introducing caches and read replicas, decide explicitly which reads tolerate staleness:
-- **Public feeds, product catalogs, counts:** Eventual consistency (seconds of lag) is fine; serve from ElastiCache and read replicas.
-- **Read-your-own-writes (profile edits, newly submitted posts):** Pin the writing user's reads to the primary for a few seconds (via a short-lived cookie/flag or write-through cache) so their own UI never jumps backward.
-- **Billing, inventory decrements, authentication:** Always read and write on the primary with strong consistency.
-
-</SocraticStep>
-
-### 3. Autoscaling delays, connection pools, and database write scaling
-
-Turning on <Term id="autoscaling">autoscaling</Term> is not magic. Two real-world traps bite teams scaling from 100k to 10M users:
-
-1. **Warm-up lag:** Reactive autoscaling (e.g., scale out when average CPU > 70% for 2 minutes) takes 3–5 minutes to detect load, launch an instance or container, pull the image, boot the app, and pass ALB health checks. <Src id="wiki-autoscaling" /> Keep baseline headroom (target ~50–60% average CPU, not 90%), use fast container images or pre-baked AMIs, and layer **scheduled/predictive scaling** for known daily curves or marketing launches.
-2. **Database <Term id="connection-pool">connection pool</Term> exhaustion:** Suppose each app server opens a pool of 50 PostgreSQL connections. At 10 servers, that is 500 connections — fine. During a spike, Auto Scaling launches 80 servers → **4,000 connections**, crashing RDS or thrashing memory. Place **Amazon RDS Proxy** (or PgBouncer) between the app tier and RDS to multiplex thousands of short-lived app connections onto a bounded pool of database connections.
-3. **Breaking past the single-primary write ceiling:** When writes (not reads) saturate the RDS primary even on the largest instance:
-   - **Federation (functional partitioning):** Split unrelated domains (e.g. `users`, `billing`, `analytics`) into separate RDS databases so each gets its own primary CPU and IOPS.
-   - **Move suitable tables to NoSQL (DynamoDB):** High-write, simple-key workloads (sessions, clickstreams, shopping carts, rate-limit counters) scale horizontally out of the box in DynamoDB.
-   - **Horizontal sharding:** Partition the remaining huge relational tables (e.g. `posts` or `orders`) across multiple RDS clusters by `user_id` or `tenant_id` using [consistent hashing](/modules/consistent-hashing). <Src id="primer-aws" />
+An availability zone is one or more data centres with independent power and networking; a region has several. Spreading across two zones is not enough if losing one leaves the other at 150% load. Size each zone to carry the whole load (or run three zones each sized for half), so a zone failure needs no scaling action in the middle of the incident. AWS calls this **static stability**. RDS Multi-AZ fails over to the standby automatically, typically in one to two minutes; the app must reconnect and retry. ElastiCache with a replica in another zone does the same for the cache.
 
 ## Bottlenecks and scaling
 
-- **Single-AZ outage:** Run ALB, Auto Scaling web servers, ElastiCache, and RDS Multi-AZ across at least 2–3 Availability Zones. RDS Multi-AZ automatically promotes the synchronous standby and updates the DNS endpoint within ~60 seconds.
-- **Hot database connections under autoscaling:** Insert RDS Proxy / PgBouncer so connection counts stay flat even when the web tier scales 10×.
-- **Flash-crowd spikes faster than autoscaling:** Combine CloudFront edge caching for public pages, SQS buffering for write bursts, and <Term id="rate-limiting">rate limiting</Term> at the edge (AWS WAF / API Gateway) to shed abusive traffic before it hits origin servers.
-- **Noisy background jobs:** Keep SQS worker fleets in a *separate* Auto Scaling Group scaled by queue depth (`ApproximateNumberOfMessagesVisible`), not CPU of the web tier, so a backlog of 500,000 emails never slows down live web requests.
-- **Blind scaling without metrics:** Add <Term id="observability">observability</Term> (CloudWatch / Prometheus metrics, structured logs, distributed traces) at every stage. Track the four golden signals — latency, traffic, errors, and saturation — so you fix the *real* bottleneck instead of guessing. <Src id="primer-aws" />
+- **Database writes**: the eventual hard limit. Watch primary CPU and write latency; plan federation or sharding well before 70% utilisation.
+- **Cache hit ratio**: the number that decides database read load. A drop from 90% to 70% triples misses, from 4,000 to 12,000 reads a second. Alarm on it, and watch for the <Term id="thundering-herd">thundering herd</Term> when a hot key expires.
+- **Autoscaling lag**: new instances take minutes to boot and warm up. Keep headroom with a 50% CPU target, bake application code into the machine image so boot is fast, and use scheduled scaling before known peaks.
+- **Static and media traffic**: if CloudFront's hit ratio is low, S3 and the network bill grow; set long cache lifetimes with versioned file names.
+- **Connections**: 120 web servers × 20 database connections each = 2,400 connections, enough to exhaust a database. Use a <Term id="connection-pool">connection pool</Term> per server and a managed connection multiplexer such as RDS Proxy in front of the database (hundreds of app connections share a few dozen database connections).
+
+## In the real world
+
+- **EC2 Auto Scaling** target tracking keeps a metric such as `ASGAverageCPUUtilization` at a target value you choose (50% is common), scaling out quickly and in slowly. A default instance warmup (often set to a few minutes) stops new instances from skewing the metric before they serve traffic.
+- **Application Load Balancer** checks targets on a health check path (default interval 30 seconds), has cross-zone load balancing on by default, a default idle timeout of 60 seconds, and a deregistration delay of 300 seconds that lets in-flight requests finish during scale-in and deploys. <Src id="aws-alb-health" />
+- **Amazon RDS** supports up to 15 read replicas for MySQL and PostgreSQL, and Multi-AZ deployments keep a synchronous standby in another zone. Aurora shares storage across replicas, so replica lag is usually tens of milliseconds and failover is faster.
+- **CloudFront** caches objects for a default TTL of 24 hours unless `Cache-Control` says otherwise, and S3 supports at least 3,500 writes and 11,000 reads a second per prefix, so a bucket scales by spreading keys across prefixes. <Src id="aws-s3-prefix" />
 
 ## Trade-offs
 
-| Scaling lever | What bottleneck it fixes | Pros | Cons / new failure modes |
-| --- | --- | --- | --- |
-| Vertical scaling | Early CPU / RAM / IOPS limits | Zero code changes, simple | Hard hardware ceiling, downtime on resize, single point of failure |
-| Stateless + ALB + Autoscaling | Web-tier CPU and availability | Scales linearly, survives AZ loss | Requires externalized state; warm-up lag on sudden spikes |
-| ElastiCache + Read Replicas | Read-heavy DB saturation | 10×–50× read capacity, sub-ms hits | Stale reads, replication lag, cache stampedes, invalidation bugs |
-| SQS + Async Workers | Slow/bursty write tasks | Smooths spikes, fast HTTP responses | Eventual completion, duplicate-delivery handling (idempotency needed) |
-| Federation / Sharding / NoSQL | Primary DB write & storage ceiling | Scales writes and TB+ datasets | No cross-shard joins/transactions, higher operational complexity |
-
-- **Managed services vs self-hosted:** Managed AWS services (RDS, ElastiCache, ALB, SQS, S3) cost more per raw compute dollar than running PostgreSQL or RabbitMQ yourself on EC2, but they eliminate patching, failover engineering, and 3 AM paging for small teams. <Src id="primer-aws" />
-- **Reactive vs predictive autoscaling:** Reactive scaling saves money on unpredictable traffic but lags sudden spikes; predictive/scheduled scaling eliminates lag for known peaks at the cost of slight over-provisioning. <Src id="wiki-autoscaling" />
-- **Over-engineering vs incremental growth:** Every new box adds network hops, failure modes, and monitoring burden. Only introduce sharding or microservices when measurements prove simpler levers are exhausted.
+- **Every step adds moving parts**: more cost, more things to monitor, and more ways to fail. Only add a piece when measurements say you need it. <Src id="primer-aws" />
+- **Managed services** (RDS, load balancers, S3) cost more than running your own, but save the operations work. <Src id="primer-aws" />
+- **Caches and replicas** bring stale reads; decide which data can tolerate them. <Src id="primer-aws" />
+- **Autoscaling reacts with a delay**, so sudden spikes still need headroom. <Src id="wiki-autoscaling" />
+- **Multi-AZ costs about double** for the database and some cross-zone traffic charges, in exchange for surviving a data centre failure.
 
 ## Interview tips
 
-- **Grow the diagram live in stages.** Start with 1 box, state what breaks at 10k, 100k, 1M, and 10M users, and draw the next box only to fix that named bottleneck. Interviewers love seeing restraint as much as scale.
-- **Call out statelessness before the load balancer.** Explicitly say "move sessions to Redis and uploads to S3 first" — it shows you have actually operated web fleets.
-- **Anchor every step in observability.** Mention monitoring CPU, p99 latency, cache hit ratio, replication lag, and queue depth so your scaling decisions sound evidence-driven.
-- **Name the hidden cliffs.** Mentioning RDS connection-pool exhaustion under autoscaling, read-your-own-writes lag, and autoscaling warm-up delay immediately signals senior-level cloud experience.
+- Grow the design out loud, and name the symptom and metric that justify each new box.
+- Make web servers stateless early; it unlocks load balancing, autoscaling, and safe deploys.
+- Use the read/write ratio and cache hit ratio to size replicas, with the arithmetic shown.
+- Say "it depends on measurements" and mention monitoring, rather than drawing the final diagram first.
+- Mention availability zones and what happens when one fails.
 
 **Common mistakes:**
 
-- Drawing a 15-box sharded microservices diagram in minute 2 before establishing traffic or bottlenecks.
-- Putting a load balancer in front of stateful web servers without moving sessions or local file uploads out first.
-- Assuming autoscaling handles instant 10× flash crowds with zero headroom or pre-warming.
-- Forgetting that scaling out web servers multiplies open database connections.
-- Treating AWS service names as magic without explaining the underlying distributed-systems mechanism (replication, caching, queueing, partitioning).
+- Drawing the 10-million-user architecture for an app that has 1,000 users, which costs money and attention without a bottleneck to justify it.
+- Adding read replicas to fix a write bottleneck; replicas apply every write too.
+- Keeping sessions or uploads on local disk, then adding a load balancer and wondering why users get logged out.
+- Spreading across two availability zones but sizing each for half the load, so a zone failure overloads the survivor.
 
 ## Common follow-up questions
 
-### How do you prevent autoscaled web servers from exhausting RDS database connections?
+### When would you use serverless (Lambda) instead of EC2?
 
-<FollowUpProbe>
+For spiky or low-volume workloads and glue code: image processing triggered by S3 uploads, scheduled jobs, webhooks. You pay per request and never manage servers, at the cost of <Term id="cold-start">cold starts</Term>, a 15-minute execution limit, and a higher price per request at steady high volume. See [Monolith vs microservices](/modules/monolith-vs-microservices) for where it fits.
 
-Place a managed connection pooler such as **Amazon RDS Proxy** (or self-hosted PgBouncer) between the app tier and RDS. Each app server connects to the proxy, which multiplexes thousands of mostly idle client connections onto a small, bounded pool of active database connections. As a bonus, RDS Proxy holds connections open briefly during a Multi-AZ failover, reducing application error spikes by up to 60–70%.
+### How would you go multi-region?
 
-</FollowUpProbe>
+Start with a second region for [disaster recovery](/modules/multi-region-and-disaster-recovery): replicate the database asynchronously (Aurora Global Database or cross-region replicas), copy S3 data, and fail over DNS with Route 53 health checks. Serving writes in both regions needs conflict handling or partitioning users by region, which is much harder; most apps run one write region and serve reads and static content everywhere.
 
-### A user updates their profile and immediately refreshes, seeing their old bio from a read replica. How do you fix this?
+### How do you deploy without downtime?
 
-<FollowUpProbe>
+Replace instances gradually behind the load balancer: launch new ones, wait for health checks, then drain old ones using the deregistration delay. For risky changes use a [canary or blue-green release](/modules/ci-cd-and-deployment), and use expand-then-contract schema migrations so old and new code both work against the database.
 
-Provide **read-your-own-writes** consistency without sending all global traffic to the primary. When a user performs a write, set a short-lived flag (for example, a 3-second cookie or Redis timestamp `last_write:{user_id}`) and route *that user's* reads to the primary (or update the cache directly on write) until the window expires. Every other user continues hitting caches and read replicas.
+### The site is slow. How do you find the bottleneck?
 
-</FollowUpProbe>
-
-### When should you federate or move a table to DynamoDB instead of sharding RDS?
-
-<FollowUpProbe>
-
-Almost always **before** sharding RDS. Sharding a relational database adds cross-shard join headaches, distributed transaction limits, and painful resharding. First split independent business domains into separate RDS instances (**federation**), and offload high-write, key-lookup tables that do not need SQL joins (such as sessions, event logs, or notifications) to **DynamoDB**. Only shard RDS when a single core relational table exceeds one primary's write or storage ceiling even after federation and caching.
-
-</FollowUpProbe>
-
-### What happens if an entire AWS Availability Zone goes dark?
-
-<FollowUpProbe>
-
-With Multi-AZ deployment: Route 53 and the Application Load Balancer detect failed health checks in the affected AZ and stop routing traffic there within seconds, shifting requests to healthy web servers in the remaining AZs (which Auto Scaling expands to cover the lost capacity). ElastiCache and RDS Multi-AZ automatically promote their standby nodes in another AZ within ~30–60 seconds. S3 and SQS are natively multi-AZ regional services and continue operating without intervention.
-
-</FollowUpProbe>
-
-### How do you handle a sudden 10× flash-crowd spike when EC2 autoscaling takes 3–4 minutes to warm up?
-
-<FollowUpProbe>
-
-Layer three defenses because reactive EC2 autoscaling alone is too slow for an instant 10× spike: (1) absorb read bursts at the edge with **CloudFront** caching and short TTLs; (2) buffer write bursts into **SQS** queues so web servers return `202 Accepted` quickly while workers drain the backlog at a steady pace; and (3) keep ~30–40% baseline headroom (or use **ECS/Fargate** containers with faster ~20–30 second startup plus scheduled/predictive scaling ahead of known launches).
-
-</FollowUpProbe>
+Start from user-facing latency percentiles, then trace one slow request through the tiers with [distributed tracing](/modules/observability). Compare saturation in each tier: load balancer surge queue, web CPU, cache hit ratio and latency, database CPU, connections, and slow query log. The tier with rising latency and high saturation is the bottleneck; fix that one.
 
 ## Go deeper
 
-- [System Design Primer, Design a system that scales to millions of users on AWS](https://github.com/donnemartin/system-design-primer/blob/master/solutions/system_design/scaling_aws/README.md): the classic step-by-step cloud scaling progression.
-- [AWS Architecture Center, AWS Well-Architected Framework](https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html): official pillars for reliability, performance efficiency, and cost optimization on AWS.
-- [Amazon Builders' Library, Avoiding Fallback in Distributed Systems](https://aws.amazon.com/builders-library/avoiding-fallback-in-distributed-systems/): how AWS engineers design resilient, predictable multi-AZ systems under overload.
-- [AWS Documentation, Amazon RDS Proxy](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy.html): how connection pooling protects relational databases under elastic compute scaling.
+- [System Design Primer, Design a system that scales to millions of users on AWS](https://github.com/donnemartin/system-design-primer/blob/master/solutions/system_design/scaling_aws/README.md): the full primer walk-through with its estimates and stage-by-stage diagrams.
+- [AWS Builders' Library, Static stability using Availability Zones](https://aws.amazon.com/builders-library/static-stability-using-availability-zones/): how AWS sizes services so a zone failure needs no scaling action.
+- [Amazon EC2 Auto Scaling, Target tracking scaling policies](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html): how target tracking works, which metrics to use, and the warmup settings.
+- [AWS Well-Architected Framework, Reliability pillar](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/welcome.html): AWS's checklist for designing workloads that recover from failure and scale with demand.

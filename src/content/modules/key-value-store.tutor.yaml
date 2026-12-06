@@ -4,7 +4,7 @@ subskills:
   - id: placement
     title: Partitioning on a ring
     sectionAnchor: deep-dives
-    intro: 'Keys hash onto a ring and each node owns many small ranges (virtual nodes). A key''s N replicas are the next N distinct nodes clockwise, in different zones. Adding a node moves only a small share of keys.'
+    intro: "Keys hash onto a ring and each node owns many small ranges (virtual nodes). A key's N replicas are the next N distinct nodes clockwise, in different zones. Adding a node moves only a small share of keys."
   - id: quorums
     title: N, W and R
     sectionAnchor: how-it-works
@@ -98,7 +98,7 @@ probes:
     devilsAdvocate:
       prompt: 'Why not just place one position per node and keep it simple?'
       options:
-        - 'One neighbour then takes all of a failed node''s load'
+        - "One neighbour then takes all of a failed node's load"
         - 'One position per node always balances perfectly'
       correct: 0
       explanation: 'With few positions, ranges are uneven and a failure dumps its range on a single neighbour. Many positions spread both.'
@@ -229,7 +229,7 @@ probes:
         - 'No; it fits data where only the latest value matters'
         - 'Yes; no real production system should ever use LWW'
       correct: 0
-      explanation: 'For a user''s last-seen time or a sensor reading, the newest value is the right one, and LWW''s simplicity wins.'
+      explanation: "For a user's last-seen time or a sensor reading, the newest value is the right one, and LWW's simplicity wins."
     microExplanation: 'LWW keeps the higher timestamp and drops the other. Vector clocks would keep both for the client to merge.'
     referenceAnchor: deep-dives
 
@@ -421,7 +421,7 @@ probes:
         - 'No; add headroom so a lost node fits'
         - 'Yes; run every node completely full'
       correct: 0
-      explanation: 'A failed node''s data must re-replicate somewhere, and compaction needs free space.'
+      explanation: "A failed node's data must re-replicate somewhere, and compaction needs free space."
     microExplanation: '6 × 3 = 18 TB on disk; 18 ÷ 2 = 9 nodes, before headroom.'
     referenceAnchor: capacity-estimates
 
@@ -553,7 +553,7 @@ capstone:
       correct: 0
       explanation: 'Availability during outages matters more than linearisability for sessions.'
     - type: choice
-      prompt: 'Where should a session''s three replicas live?'
+      prompt: "Where should a session's three replicas live?"
       options:
         - 'One in each zone'
         - 'All three in one zone'

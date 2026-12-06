@@ -2,8 +2,6 @@
 slug: cdn
 title: Content delivery networks
 section: edge
-upgraded: true
-socratic: true
 readFirst:
   - dns
   - reverse-proxies-api-gateways
@@ -12,189 +10,221 @@ sources:
     title: The System Design Primer, Content delivery network
     url: https://github.com/donnemartin/system-design-primer#content-delivery-network
     license: CC BY 4.0
-    use: copied
+    use: reworded
+  - id: wiki-cdn
+    title: Wikipedia, Content delivery network
+    url: https://en.wikipedia.org/wiki/Content_delivery_network
+    license: CC BY-SA 4.0
+    use: reworded
+  - id: aws-cloudfront
+    title: "Amazon CloudFront developer guide: cache policies and points of presence"
+    url: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html
+    license: cited
+    use: reworded
+  - id: fastly-purge
+    title: "Purging and soft purging, Fastly documentation"
+    url: https://www.fastly.com/documentation/guides/concepts/purging/
+    license: cited
+    use: reworded
+
+  - id: aws-data-transfer
+    title: "Amazon EC2 On-Demand Pricing, Data Transfer"
+    url: https://aws.amazon.com/ec2/pricing/on-demand/
+    license: cited
+    use: reworded
+  - id: cloudflare-cache-docs
+    title: "Cloudflare Docs, Cache"
+    url: https://developers.cloudflare.com/cache/
+    license: cited
+    use: reworded
+  - id: netflix-open-connect
+    title: "Netflix Open Connect"
+    url: https://openconnect.netflix.com/en/
+    license: cited
+    use: reworded
 quiz:
-  - prompt: What is a CDN?
-    options:
-      - A database
-      - A globally distributed network of proxy servers, serving content from locations closer to the user
-      - A message queue
-      - A DNS record type
-    correct: 1
-    explanation: CDNs cache content near users.
   - prompt: How does a CDN improve performance?
     options:
-      - It makes the database faster
-      - Users get content from nearby data centers, and your servers skip requests the CDN fulfills
-      - It compresses SQL queries
-      - It adds more threads
+      - It rewrites queries so the database answers them faster
+      - Users get content from nearby edge servers, and your origin skips the requests the CDN answers
+      - It compresses SQL queries before they reach the database
+      - It adds more threads to each application server
     correct: 1
     explanation: Both lower latency and lower origin load.
-  - prompt: In a pull CDN, when is content fetched from your server?
+  - prompt: In a pull CDN, when is content fetched from your origin?
     options:
       - Whenever you upload it
-      - When the first user requests it
+      - When a user first requests it from an edge that does not have it, or after it expires
       - Every second
       - Never
     correct: 1
-    explanation: The first request is slower; later ones are served from the CDN cache until the TTL expires.
-  - prompt: Which suits a push CDN best?
-    options:
-      - A site with heavy, constantly changing traffic
-      - A small site whose content rarely changes
-      - Real-time chat
-      - Database writes
-    correct: 1
-    explanation: Push content once instead of having it re-pulled at intervals.
-  - prompt: You update a file but users still see the old one. Why?
-    options:
-      - The CDN served a cached copy whose TTL had not expired
-      - DNS is down
-      - TCP lost packets
-      - The file was too large
-    correct: 0
-    explanation: Content might be stale if it is updated before the TTL expires it. Use versioned file names or purge.
-  - prompt: How do clients know which CDN server to contact?
+    explanation: The first request at each edge is slower; later ones are served from cache until the TTL expires.
+  - prompt: How do clients usually reach a nearby CDN server?
     options:
       - They guess
-      - The site's DNS resolution tells them
+      - Through DNS that answers with a nearby edge, or through an anycast IP that the network routes to the nearest site
       - Through a WebSocket
       - Through a cookie
     correct: 1
-    explanation: CDNs use DNS to direct users to a nearby edge server.
+    explanation: CDNs steer users with geographic DNS answers, anycast, or both.
+  - prompt: You ship a new app.js but users still get the old one for hours. What is the cleanest fix for future releases?
+    options:
+      - Set the TTL to zero so nothing is ever cached anywhere
+      - Put a content hash in the file name (app.3f9a.js) so each release is a new URL, and cache it for a year
+      - Purge the whole CDN on every deploy, accepting the cost per path
+      - Turn the CDN off until the new file has propagated to every edge
+    correct: 1
+    explanation: A new URL is a new cache key, so it can never be stale. Only the small HTML that references it needs a short TTL.
+  - prompt: In the worked example, the hit ratio rises from 90% to 98%. What happens to origin traffic?
+    options:
+      - It falls by about 8%, tracking the change in hit ratio
+      - It falls by 5x, from 100 TB to 20 TB a month
+      - It stays the same, because the CDN still serves the same objects
+      - It doubles, because more requests now miss the shield
+    correct: 1
+    explanation: The origin sees the miss ratio, which goes from 10% to 2%. Small hit-ratio gains are large origin savings.
+  - prompt: A popular video segment expires at 300 edges at once. Why does an origin shield help?
+    options:
+      - It encrypts each segment on the way out to the edges
+      - Edges miss to one shield cache instead of the origin, so the origin sees about one request instead of 300
+      - It makes the TTL longer so the segment never expires at the edges
+      - It blocks the extra requests so the origin never sees them
+    correct: 1
+    explanation: A shield is a middle cache tier that collapses misses from many edges into one origin fetch.
+  - prompt: Why is putting Set-Cookie on a cacheable response dangerous?
+    options:
+      - Cookies are too large to store in a cache entry
+      - A shared cache could store the response and hand one user's cookie or page to other users, so most CDNs refuse to cache it or must be told not to
+      - It disables TLS for every user who loads that page
+      - It breaks DNS resolution for the whole domain
+    correct: 1
+    explanation: Responses that depend on the user must be marked private or bypass the CDN.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CdnPullFlow from '#lib/diagrams/CdnPullFlow.svelte';
 </script>
 
-A CDN keeps cached copies of your content in edge data centres around the world, so users download from a server 10 ms away instead of crossing an ocean to your origin — slashing both latency and origin bandwidth costs.
+A CDN keeps copies of your content in data centres all over the world, so users download from somewhere close instead of from your own servers.
 
 ## What it is
 
-A **<Term id="cdn">content delivery network (CDN)</Term>** is a globally distributed network of proxy servers, serving content from locations closer to the user. Generally, static files such as HTML, CSS, JavaScript, photos, and video chunks are served from a CDN, although modern CDNs (Cloudflare, Fastly, Amazon CloudFront) also accelerate dynamic APIs via edge TLS termination, warm origin connections, and edge compute. The site's <Term id="dns">DNS</Term> resolution (or BGP Anycast) directs clients to the nearest edge Point of Presence (PoP). <Src id="primer" />
+Start with the failure. Your servers are in Virginia and a user in Singapore loads your home page. The round trip across the Pacific is about 230 ms, a new HTTPS connection needs two or three round trips before the first byte arrives, and the page pulls 60 images and scripts. Loading takes several seconds before your code does any work. Meanwhile, at peak, your servers spend most of their bandwidth sending the same logo and JavaScript bundle to millions of people.
 
-Serving content from CDNs significantly improves performance in two ways: <Src id="primer" />
+A **<Term id="cdn">content delivery network (CDN)</Term>** solves both problems. It is a network of caching [reverse proxies](/modules/reverse-proxies-api-gateways), called *edge servers*, in hundreds of locations (*points of presence*, or PoPs) worldwide. Users connect to a nearby edge, a few milliseconds away. If the edge has a copy of the file, it answers directly; if not, it fetches it from your <Term id="origin-server">origin server</Term>, keeps a copy, and answers. Users get lower <Term id="latency">latency</Term>, and your origin stops serving requests the CDN can answer. <Src id="primer" /> <Src id="wiki-cdn" />
 
-- **Lower latency:** Users receive bytes (and complete TCP + TLS handshakes) against a nearby edge PoP rather than a distant origin.
-- **Lower origin load:** Your origin servers never see requests the CDN fulfills from edge cache, cutting compute and egress bills dramatically.
+CDNs started with static files: images, video, CSS, JavaScript, downloads. Modern CDNs (CloudFront, Cloudflare, Fastly, Akamai) also accelerate dynamic content that cannot be cached, by terminating TLS close to the user and forwarding requests to the origin over warm, long-lived connections on a well-run backbone. Many also run code at the edge and absorb DDoS attacks. <Src id="primer" />
+
+A CDN is one cache in the chain; [Where to cache](/modules/where-to-cache) compares it with browser, application, and database caching.
 
 ## How it works
 
-### Push vs. Pull CDNs
+### Getting users to a nearby edge
 
-- **Push CDNs.** Push CDNs receive new content whenever changes occur on your server. You upload assets directly to the CDN (often to edge storage) and control exact expiry. Content is uploaded only when new or changed, minimizing origin pulls, at the cost of paying for CDN storage and managing upload pipelines. Small sites or rarely changing downloads (firmware releases, installers) fit push CDNs well. <Src id="primer" />
-- **Pull CDNs.** Pull CDNs fetch content lazily from your origin when the first user in a PoP requests it. You keep content on your origin (e.g. Amazon S3 or your web tier) and point a domain at the CDN. The first request per PoP pays a cache miss; subsequent requests hit edge cache until the <Term id="ttl">TTL</Term> (`Cache-Control: max-age=...`) expires. High-traffic sites with large catalogues (images, video segments, web assets) almost universally use pull CDNs because only hot objects consume edge storage. <Src id="primer" />
+The CDN has to send each user to a nearby, healthy PoP. Two techniques, often combined: <Src id="wiki-cdn" />
+
+- **DNS steering.** You point `static.example.com` at the CDN with a CNAME record. The CDN's [DNS](/modules/dns) servers look at where the query came from (the user's resolver, or the client subnet if the resolver passes it) and answer with the IP of a nearby, lightly loaded edge. Short <Term id="ttl">TTLs</Term> on these answers let the CDN move users when a PoP fails.
+- **<Term id="anycast">Anycast</Term>.** Every PoP announces the *same* IP addresses, and internet routing delivers each user's packets to the nearest one in network terms. Failover is automatic: if a PoP withdraws its route, traffic flows to the next one. Cloudflare uses anycast for everything.
+
+### Pull and push
+
+**Pull CDNs** fetch content from your origin the first time a user asks an edge for it. You leave files on your origin and point URLs at the CDN. The first request at each edge pays the trip to the origin; later ones are served from cache until the entry expires. Storage is used only for content people actually request, but popular files that expire get pulled again even if they have not changed. Pull suits most sites, especially large or busy ones, because what stays cached tracks what is popular. <Src id="primer" />
 
 <CdnPullFlow />
 
-### Cache invalidation: versioned URLs vs. purge
+The walkthrough traces that cycle for two users: the first user's edge misses, fetches the file from your origin (the slow first request), stores it, and returns it; the second nearby user then gets a hit straight from the edge with no origin involved.
 
->
+**Push CDNs** have you upload content to the CDN ahead of time, usually as part of a deploy, and you decide when it expires or is replaced. Nothing is fetched on demand, so there is no first-request penalty and no surprise load on the origin, but you pay to store everything and you must manage uploads yourself. Push suits content that changes rarely or must be ready before launch, such as a big game patch or a software release. <Src id="primer" />
 
-Content-hashed filenames (`app.3f9a8c.js`) turn cache invalidation into a non-problem: every build produces a brand-new immutable URL, so old assets never collide with new deploys and both browsers and CDN edges can cache them for a full year. Reserve **active CDN purges** (invalidations by URL or surrogate key/cache tag) for mutable URLs like product pages, API responses, or legal takedowns.
+### What gets cached, and for how long
 
-### Protecting the origin: Origin Shield and Request Coalescing
+The CDN looks up each request by its **cache key**, by default the host plus path plus query string. Two requests that map to the same key get the same stored response, which is why anything that varies the response (a language header, a device type) must either be in the key or excluded from caching.
 
-On a global CDN with 200 PoPs, when a popular file expires or a new viral video drops, all 200 PoPs could miss and fetch the same file from your origin simultaneously. Production CDNs solve this with two layers:
+How long a response stays fresh is set by HTTP headers from the origin. <Term id="cache-control">`Cache-Control`</Term> carries the rules: `max-age=86400` lets browsers and CDNs reuse it for a day, `s-maxage` overrides that for shared caches like the CDN only, `private` forbids shared caches from storing it, and `no-store` forbids caching entirely. When an entry expires, the edge can *revalidate*: it asks the origin "has this changed since this `ETag`?" and gets a tiny `304 Not Modified` if not. An `ETag` is just a version fingerprint of the file that the origin computes (often a hash of its contents), so the edge can prove its copy is current without downloading it again. `stale-while-revalidate` lets the edge keep serving the old copy for a while as it refreshes in the background.
 
-- **Origin Shield (tiered caching):** Edge PoPs route misses through a small set of regional mid-tier shield caches before hitting your origin, collapsing 200 edge misses into ~3–5 shield fetches.
-- **Collapsed forwarding (request coalescing):** If 500 users in one PoP request the same uncached URL simultaneously, the PoP sends **1** request upstream to the origin and streams the response to all 500 clients.
-- **Stale-while-revalidate and stale-if-error:** Returning `Cache-Control: max-age=60, stale-while-revalidate=300, stale-if-error=86400` lets edge PoPs keep serving the last good cached copy instantaneously during background refreshes or even if your origin goes completely offline for hours — turning an origin outage into a silent, user-invisible degradation.
+### Getting changes out
+
+When content changes before its TTL runs out, users see the old copy. Two fixes: <Src id="primer" />
+
+- **Versioned URLs.** Put a content hash in the file name (`app.3f9a.js`) and cache it with `max-age=31536000, immutable`, a year. A new release has a new name, so it can never be stale. Only the small HTML page that references it gets a short TTL.
+- **Purge (invalidation).** Tell the CDN to drop a path or a tag now. Fast CDNs purge globally in well under a second; others take minutes and may charge per path. Purge is the tool for content whose URL cannot change, such as a news article or a product image.
+
+### Tiers and shields
+
+With hundreds of edges, a single expired file can trigger hundreds of simultaneous origin fetches, a CDN-scale <Term id="thundering-herd">thundering herd</Term>. CDNs add a middle tier: an *origin shield* (or regional cache) that edges ask before the origin. The shield also applies <Term id="request-coalescing">request coalescing</Term>, so many concurrent misses for one object become one origin request.
 
 ## Worked example
 
-A global media site serves **50,000 image views/s** at peak, with each image averaging **50 KB** (**2.5 GB/s = 20 Gbps** total egress). The origin runs in US-East (`us-east-1`), while 60% of users are in Europe and Asia (100–180 ms RTT to US-East).
+A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segments to users worldwide from an origin in one region. Monthly requests are about **10 billion**, roughly 3,800/s on average and 4× that at peak.
 
-**Step 1, compute origin egress without vs. with a pull CDN.** Without a CDN, your origin servers (and S3 egress bill) must push all **20 Gbps** across oceans, and Asian users pay ~300 ms just for TCP + TLS handshakes before bytes even start.
+**Step 1, no CDN.** The origin sends all 1,000 TB. Spread evenly over a month, that is about 3 Gbit/s on average and 12 Gbit/s at peak, and cloud bandwidth out of a region costs in the range of $0.05 to $0.09 per GB, so roughly **$50,000-$90,000 a month** just for egress. <Src id="aws-data-transfer" /> Users in Asia and Europe see 150-250 ms round trips on every connection.
 
-With a pull CDN achieving a **95% cache hit ratio**:
+**Step 2, a CDN at a 90% byte <Term id="hit-ratio">hit ratio</Term>.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
 
-<Checkpoint
-	prompt="At 20 Gbps total egress and a 95% CDN hit ratio, how many Gbps of traffic actually reach your origin?"
-	answer={1}
-	unit="Gbps"
-	tolerance={0.1}
-	nudge="The origin sees the miss ratio (`1 - 0.95 = 5%`). What is 5% of 20 Gbps?"
-	explanation="5% of 20 Gbps = 1 Gbps — a 20x reduction in origin bandwidth and compute, while users download from edge PoPs 10-20 ms away."
-/>
+**Step 3, raising the hit ratio to 98%.** You find that the player adds a random `?session=` parameter to every segment URL, so the CDN treats each user's request as a different cache key. Dropping that parameter from the key, and adding an origin shield, raises the byte hit ratio to 98%. Origin traffic falls from 100 TB to **20 TB**, another 5x. As with any cache, the origin sees the *miss* ratio, so going from 10% to 2% misses is a 5x cut, even though the hit ratio only moved 8 points. See the same arithmetic in [Cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
-**Step 2, tune caching headers.**
+**Step 4, a popular segment expires.** A trending video's first segment is cached at 300 edges with a 60 s TTL and gets 50,000 requests/s globally. Without a shield, every edge misses at the same moment, and the origin sees up to **300 requests** for one file, plus more while each fetch is in flight. With a shield that coalesces misses, the origin sees **one**. With `stale-while-revalidate=30`, users do not even wait for that one; they get the old copy while it refreshes.
 
-- Images are content-addressed (`/img/9f82a1.webp`) with `Cache-Control: public, max-age=31536000, immutable`. Zero stale-file bugs, maximum hit ratio.
-- Product HTML pages use `Cache-Control: public, max-age=60, stale-while-revalidate=300` so edge PoPs serve slightly stale HTML instantly while refreshing in the background.
-- Authenticated `/api/me` endpoints return `Cache-Control: private, no-store` so a shared CDN proxy **never** caches one user's private response and serves it to another user!
-
-**Step 3, enable Origin Shield.** A viral post adds a new 2 MB hero image across 150 edge PoPs. With Origin Shield enabled in `us-east-1` + collapsed forwarding, instead of 150 PoPs pulling `150 × 2 MB = 300 MB` from S3 at once, the shield fetches the 2 MB object **once** and fans it out to all 150 PoPs.
+**Step 5, a bad release.** You deploy `player.js` with a bug under the same URL with `max-age=86400`. Edges and browsers keep the broken file for up to a day. A CDN purge clears edges in seconds, but browsers that already cached it keep it until it expires, and you cannot purge a browser. With versioned names, you just point the HTML at `player.7c21.js` and the HTML's 60 s TTL gets the fix out within a minute.
 
 ## In the real world
 
-- **Cloudflare (Anycast pull CDN).** Cloudflare operates 300+ cities on a single Anycast BGP network, absorbing multi-terabit DDoS attacks at the edge, terminating TLS 1.3 / HTTP/3 close to users, and supporting tiered caching + Workers at the edge.
-- **Amazon CloudFront + S3 Origin Access Control (OAC).** A classic AWS pattern keeps the S3 bucket completely private and grants read access only to CloudFront via OAC, with **Origin Shield** enabled and **signed URLs / signed cookies** for paid or private media (like course videos).
-- **Fastly and Surrogate Keys.** Fastly (built on Varnish) pioneered instant global purge (~150 ms) by **Surrogate-Key** tags — letting sites like GitHub and the New York Times cache dynamic HTML at the edge and purge every page mentioning `article-42` the instant an editor hits Save.
-- **Netflix Open Connect.** At Netflix's scale, even third-party CDNs are too expensive, so Netflix places custom flash-storage caching appliances directly inside ISP data centres and pre-populates ("pushes") popular shows overnight during off-peak hours.
+- **Amazon CloudFront.** A pull CDN with more than 600 PoPs plus regional edge caches as a middle tier, and Origin Shield as an optional extra layer. Cache behaviour is set per path with cache policies; the default TTL is 24 hours when the origin sends no `Cache-Control`. Invalidations are charged per path after the first 1,000 a month, which is one more reason to version file names. <Src id="aws-cloudfront" />
+- **Cloudflare.** Every PoP announces the same anycast IPs. By default it caches only by file extension (images, CSS, JS, and so on), not HTML, unless a cache rule says otherwise. Tiered Cache adds upper-tier PoPs, and Workers run JavaScript at the edge. <Src id="cloudflare-cache-docs" />
+- **Fastly.** Built on Varnish, configured in VCL or through its API. Purges propagate globally in about 150 ms, and *surrogate keys* let you tag responses (for example `product-42`) and purge every URL with that tag at once, which suits news and e-commerce sites with content that changes. <Src id="fastly-purge" />
+- **Netflix Open Connect.** Netflix's own CDN: storage appliances installed inside internet providers' networks and filled overnight with the titles predicted to be popular in that region, a push model. It serves almost all Netflix video without crossing the wider internet, the same segmented delivery [video streaming](/modules/video-streaming) describes at the application layer. <Src id="netflix-open-connect" />
 
 ## Trade-offs
 
-- **CDN cost vs. origin cost.** CDN egress pricing can be significant at high volume, though usually far cheaper than scaling origin compute and direct cloud egress (and you can combine CDNs or build custom PoPs at extreme scale). <Src id="primer" />
-- **Hit ratio vs. freshness.** Long TTLs maximize hit ratio and slash origin load, but risk serving stale content unless you use content-hashed URLs or tag-based purges. <Src id="primer" />
-- **Public caching vs. privacy risk.** Misconfiguring `Cache-Control` on personalized pages or ignoring the `Vary` header can accidentally leak User A's private data to User B from a shared edge cache.
-- **Setup complexity.** Requires pointing DNS/URLs to the CDN, configuring TLS certificates, and managing cache keys (`Vary`, query-string normalization). <Src id="primer" />
+| | Pull CDN | Push CDN |
+| --- | --- | --- |
+| Content arrives | On first request per edge | Uploaded ahead of time |
+| First request | Slow (goes to origin) | Fast |
+| Storage | Only what is requested | Everything you upload |
+| Best for | Large, busy, changing sites | Rarely changing or launch-critical content |
+
+- **Cost.** CDNs charge per GB and per request, which can be significant, but must be weighed against origin bandwidth and servers you no longer need. <Src id="primer" />
+- **Staleness.** Content updated before its TTL runs out stays stale until it expires or is purged. Long TTLs mean a better hit ratio and slower updates. <Src id="primer" />
+- **URL and config changes.** Static content has to be served from CDN URLs, and cache keys and headers need care, or the CDN either caches nothing useful or caches something private. <Src id="primer" />
+- **Another dependency.** A CDN outage or misconfiguration can take down every site using it; large sites sometimes run two CDNs behind DNS.
 
 ## Interview tips
 
-- Put images, video segments, and JS/CSS bundles on a **pull CDN** early — it is the highest-leverage latency and bandwidth win in almost every read-heavy design.
-- Always pair CDN caching with **content-hashed filenames** (`app.3f9a.js`, `max-age=1y, immutable`) for static assets and **signed URLs** for private/paid media.
-- Mention **Origin Shield** and **collapsed forwarding** when asked _"what happens when a viral asset misses across 200 edge PoPs at once?"_
-- Call out that CDNs accelerate _even uncacheable dynamic APIs_ by terminating TCP + TLS close to users and routing over warm, optimized backbone connections to the origin.
+- Put images, video, and static assets on a CDN early; it is the cheapest latency and bandwidth win.
+- Use versioned file names so you can cache for a year and still ship updates instantly, and give HTML a short TTL.
+- Quote a hit ratio and translate it into origin traffic, as in the worked example.
+- For global users, mention that CDNs also terminate TLS near users, absorb traffic spikes, and soak up many DDoS attacks.
 
 **Common mistakes:**
 
-- **Forgetting `Cache-Control: private, no-store` on user-specific responses**, creating catastrophic cross-user data leaks at the CDN edge.
-- **Caching `index.html` for 1 year** alongside content-hashed JS bundles, locking users onto old releases.
-- **Ignoring the miss ratio.** Dropping CDN hit ratio from 98% to 90% doesn't raise origin load by 8% — it raises origin load **5×** (from 2% to 10% misses).
+- Leaving unique query parameters or cookies in the cache key, so the hit ratio collapses and the origin takes every request.
+- Caching personalised responses (anything with `Set-Cookie` or depending on the logged-in user) in the CDN, so one user's page is served to others.
+- Relying on purge to ship fixes for files under a fixed URL; browsers keep their copy until it expires.
+- Forgetting an origin shield, so a popular object's expiry sends hundreds of edge misses to the origin at once.
 
 ## Common follow-up questions
 
-### How do you serve private or paid videos through a CDN without making the S3 bucket public?
+### Can a CDN help with dynamic, uncacheable APIs?
 
-<FollowUpProbe>
+Yes, but not by caching. The edge terminates TCP and TLS close to the user, which cuts the two or three long round trips of a new connection to short ones, then forwards the request to the origin over a connection that is already open and on a well-run path. That often saves 100 ms or more for distant users. Some responses can also be cached for a second or two ("microcaching"), which flattens spikes on popular endpoints.
 
-Keep the origin S3 bucket private (accessible only to the CDN via Origin Access Control). When an authenticated user requests a video, your API verifies their subscription and generates a short-lived **signed URL** (or **signed cookie** for multi-segment HLS/DASH streams) containing an expiry timestamp and cryptographic signature. The CDN edge verifies the signature locally without calling your origin on every video chunk.
+### How do you serve private content, such as paid videos, through a CDN?
 
-</FollowUpProbe>
+Use signed URLs or signed cookies. Your application issues a URL with an expiry time and a signature made with a key the CDN knows. The edge checks the signature and expiry before serving, so the file can still be cached and shared across users at the edge while only people with a valid link can fetch it.
 
-### Can a CDN speed up dynamic, uncacheable API calls?
+### How do you invalidate content when the URL cannot change?
 
-<FollowUpProbe>
+Purge it by path, or tag responses with a key (Fastly surrogate keys, Cloudflare cache tags) and purge the tag when the underlying data changes. Pair this with a modest TTL as a safety net in case a purge is missed, and `stale-while-revalidate` so users never wait on the refresh.
 
-Yes, in two ways: (1) **Edge TLS termination** moves the TCP + TLS handshake from an 80–150 ms cross-ocean path down to a 10–20 ms local PoP hop, and (2) the CDN forwards the request to your origin over **warm, persistent connections** across its private backbone with optimized routing, avoiding cold origin handshakes and public-internet congestion.
+### What happens if the CDN goes down?
 
-</FollowUpProbe>
-
-### What is cache poisoning or cache key fragmentation, and how do you avoid it?
-
-<FollowUpProbe>
-
-**Cache key fragmentation** happens when irrelevant query parameters (like `?utm_source=twitter&fbclid=123`) are included in the CDN cache key, causing every social click to miss the cache and hammer the origin. Fix it by stripping marketing query params from the cache key. **Cache poisoning** happens when an unkeyed header (like `X-Forwarded-Host`) changes the origin's response and gets cached for everyone — ensure any header that changes output is either ignored or listed in `Vary`.
-
-</FollowUpProbe>
-
-### When does a push CDN make more sense than a pull CDN?
-
-<FollowUpProbe>
-
-When you have a **small, predictable set of large files** that rarely change (software releases, mobile game patches) or when you want **zero cold-start misses** during a known spike (like Netflix Open Connect pre-pushing a new season premiere overnight into ISP appliances before launch hour).
-
-</FollowUpProbe>
+If DNS points straight at the CDN, users cannot reach the site. Large sites keep DNS records with short TTLs so they can switch to a second CDN or to the origin, and make sure the origin could survive at least part of the traffic. A CDN can also be told to serve stale content when the origin is down (`stale-if-error`), which protects you from the opposite failure, one form of the graceful degradation [availability patterns](/modules/availability-patterns) cover.
 
 ## Go deeper
 
-- [The System Design Primer: Content delivery network](https://github.com/donnemartin/system-design-primer#content-delivery-network): push vs. pull CDNs and core trade-offs.
-- [MDN Web Docs: HTTP Caching](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching): authoritative reference on `Cache-Control`, `immutable`, `stale-while-revalidate`, `Vary`, and `private`/`no-store`.
-- [Amazon CloudFront: Using Origin Shield](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/origin-shield.html): how tiered mid-tier caching collapses global edge misses into a single origin fetch.
+- [MDN, HTTP caching](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching): what every `Cache-Control` directive does in browsers and shared caches.
+- [Cloudflare, What is a CDN?](https://www.cloudflare.com/learning/cdn/what-is-a-cdn/): a plain introduction to PoPs, anycast, and edge caching from a CDN operator.
+- [Amazon CloudFront, Origin Shield](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/origin-shield.html): how a shield tier cuts origin load and when to enable it.
+- [Netflix Open Connect](https://openconnect.netflix.com/en/): how Netflix runs its own CDN inside internet providers' networks.

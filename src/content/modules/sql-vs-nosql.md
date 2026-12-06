@@ -2,8 +2,6 @@
 slug: sql-vs-nosql
 title: SQL vs NoSQL
 section: databases
-upgraded: true
-socratic: true
 readFirst:
   - relational-and-acid
   - nosql-types
@@ -12,194 +10,202 @@ sources:
     title: The System Design Primer, SQL or NoSQL
     url: https://github.com/donnemartin/system-design-primer#sql-or-nosql
     license: CC BY 4.0
-    use: copied
+    use: reworded
+  - id: fowler-polyglot
+    title: Martin Fowler, Polyglot Persistence
+    url: https://martinfowler.com/bliki/PolyglotPersistence.html
+    license: Article, cited
+    use: reworded
 quiz:
-  - prompt: Which is a reason to pick SQL?
+  - prompt: Which is a strong reason to choose a relational database?
     options:
-      - Storing petabytes of clickstream logs
-      - Relational data that needs complex joins and transactions
-      - Dynamic schema
-      - Very high IOPS on simple keys
+      - The data has no relationships and is append-only
+      - You need transactions across several related records and flexible queries with joins
+      - You must store petabytes of logs
+      - The schema changes every day
     correct: 1
-    explanation: Joins, transactions and a strict schema are SQL's strengths.
-  - prompt: Which is a reason to pick NoSQL?
+    explanation: Joins, constraints and multi-row transactions are what relational databases do best.
+  - prompt: A shopping cart is read and rewritten on every page view, reached only by user id, and discarded after a week. Which choice fits?
     options:
-      - Need for complex joins
-      - Semi-structured data with a flexible schema at very high scale
-      - Strict schema
-      - Transactions across many tables
+      - PostgreSQL, with a foreign key to users so a cart cannot point at a missing user
+      - Redis, because every access is one lookup by key, there is nothing to join, and a TTL expires the cart for free
+      - A graph database, so you can follow the cart's links to products
+      - A JSON file on each web server's disk
     correct: 1
-    explanation: NoSQL suits flexible schemas and very data-intensive workloads.
-  - prompt: Which data does the primer call well-suited for NoSQL?
+    explanation: The access pattern is a single-key read and write, with no relationships and no transaction. The foreign key and the graph edges would be work nobody uses, and a per-server file breaks as soon as a request lands on another server.
+  - prompt: What does "schema-on-read" mean?
     options:
-      - Bank ledgers
-      - Rapid ingest of clickstream and log data
-      - Payroll
-      - Tax records
+      - The database rejects writes that do not match a schema
+      - The database accepts any shape and the application interprets structure when it reads
+      - The schema is stored in a cache
+      - Reads are slower than writes
     correct: 1
-    explanation: Also leaderboards, shopping carts, hot tables and lookup tables.
-  - prompt: An e-commerce site needs orders and payments to be exact. What is a sound default?
+    explanation: Document stores are schema-on-read; relational tables are schema-on-write.
+  - prompt: What is polyglot persistence?
     options:
-      - A graph database
-      - A relational database for orders and payments
-      - Only a cache
-      - A key-value store with no persistence
+      - Using one database in several languages
+      - Using different databases for different data in the same system, each chosen for its access pattern
+      - Replicating SQL into NoSQL for backups
+      - Writing queries in several dialects
     correct: 1
-    explanation: Money needs transactions, which relational databases give you.
-  - prompt: Can one system use both SQL and NoSQL?
+    explanation: Orders in PostgreSQL, sessions in Redis and events in Cassandra is polyglot persistence.
+  - prompt: In the worked example, orders peak at 300/s, each writing 4 rows, and one PostgreSQL primary handles about 5,000 writes/s. What is the right call?
     options:
-      - No, you must choose one
-      - Yes; pick per data type, e.g. SQL for orders and a key-value store for sessions
-      - Only in microservices
-      - Only on AWS
+      - Move orders to Cassandra because it scales better
+      - Keep orders in PostgreSQL, which runs at about 24% of one node (1,200 writes/s), over 4 times headroom, and gives transactions with inventory and payments
+      - Shard orders across 10 databases now
+      - Put orders in Redis
     correct: 1
-    explanation: Using several stores, each for what it is best at, is common.
+    explanation: Scale is not a reason when you are far below one node's limit, and the transactional needs point to SQL.
+  - prompt: The clickstream in the worked example is 50,000 events/s, append-only, read by time range per user, and kept 90 days. Why is a wide column store a better fit than the main PostgreSQL database?
+    options:
+      - PostgreSQL cannot store events
+      - The write rate is 10 times one primary's capacity, the data needs no joins or transactions, and partitioning by user and day matches the only read pattern
+      - Wide column stores support more joins
+      - It needs strong consistency
+    correct: 1
+    explanation: Every reason on the NoSQL list applies and none on the SQL list does.
+  - prompt: A team keeps product data in both PostgreSQL and Elasticsearch. What is the main new risk?
+    options:
+      - None, more stores are always better
+      - The two copies can disagree, so you need a reliable way to propagate changes, such as change data capture, and a plan for drift
+      - PostgreSQL will stop working
+      - Search will become strongly consistent
+    correct: 1
+    explanation: Every additional store is another copy to keep in sync, back up and operate.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 </script>
 
-Choosing between SQL and <Term id="nosql">NoSQL</Term> is not about which database is "modern" — it is about matching the **data shape**, **query flexibility**, **consistency guarantees**, and **write scale** to the right tool. SQL is the safe default; NoSQL earns its place when a specific constraint demands it.
+Choosing between SQL and NoSQL is not about which is better but which fits each piece of data. A relational database gives structure, joins and transactions; a NoSQL store gives up some of that to scale out more easily or to fit a looser data shape. Most real systems use both.
 
 ## What it is
 
-The choice is not about which database is universally better, but which fits the access patterns of your data. A **relational (SQL)** database gives you strict schemas, foreign keys, ad-hoc joins, and multi-row <Term id="acid">ACID</Term> transactions. A **NoSQL** store (key-value, document, wide-column, or graph) relaxes some of those guarantees — usually cross-entity joins or multi-partition transactions — to deliver horizontal write scaling out of the box, predictable single-key latency, or schema flexibility. <Src id="primer" />
+Here is the problem. You are designing an online shop and someone asks "which database?" Orders must never be half-written and must join to customers, products and payments. The *clickstream*, the log of every click and page view, is 50,000 events a second that nobody ever updates. Shopping carts are read and rewritten on every click and can be thrown away after a week. Product listings have different attributes per category. One answer for all of these will be wrong for some of them: a relational database straining under the clickstream, or a key-value store that cannot keep an order and its payment consistent.
 
-Modern engineering rarely chooses one database for an entire company; most production systems use **polyglot persistence** — picking the right store per data domain (for example, PostgreSQL for orders and billing, Redis for sessions, Cassandra or DynamoDB for high-volume event streams).
+The decision is between two families:
+
+- **SQL**, meaning relational databases such as PostgreSQL and MySQL. Data lives in tables with a declared schema, linked by keys, queried with SQL including joins, and changed in <Term id="acid">ACID</Term> [transactions](/modules/relational-and-acid). The schema is enforced when you write, called *schema-on-write*.
+- **<Term id="nosql">NoSQL</Term>**, meaning key-value, document, wide column and graph stores (see [NoSQL types](/modules/nosql-types)). Each is shaped around one access pattern, spreads across machines by design, and often accepts any shape of record, leaving structure to the application: **<Term id="schema-on-read">schema-on-read</Term>**.
+
+The right answer is usually per dataset. Using several databases in one system, each chosen for its data, is called **<Term id="polyglot-persistence">polyglot persistence</Term>**. <Src id="fowler-polyglot" />
 
 ## How it works
 
-### When SQL wins
+### Reasons to choose SQL
 
-Reasons to pick **SQL** (PostgreSQL, MySQL): <Src id="primer" />
+<Src id="primer" />
 
-- **Structured, relational data** where entities reference each other (`users`, `orders`, `payments`, `inventory`) and constraints (`UNIQUE`, `FOREIGN KEY`, `CHECK`) protect correctness.
-- **Multi-row ACID transactions** — transferring money, reserving scarce inventory, or enforcing unique usernames where partial failure would corrupt business invariants.
-- **Unpredictable or evolving query patterns** — normalized tables plus secondary <Term id="index">indexes</Term> let you run ad-hoc `JOIN`, `GROUP BY`, and filter queries without redesigning your entire schema every time product asks for a new view.
-- **Mature tooling and clear scaling path** — vertical scaling, read replicas, connection pooling, federation, and JSONB columns carry a relational database far further than most teams expect (easily tens of thousands of QPS and multi-terabyte datasets).
+- **Structured data with a strict schema.** The database rejects a row with a missing required field or a wrong type, so bad data is caught at the door.
+- **Relational data and complex joins.** Customers, orders, line items and products relate to each other, and new questions ("revenue by category last month") can be answered with a query instead of a new table.
+- **Transactions.** Several rows across several tables change together or not at all: create the order, reserve stock, record the payment.
+- **Clear patterns for scaling.** [Indexes](/modules/indexes-and-sql-tuning), [replicas](/modules/replication), then [federation and sharding](/modules/federation-sharding-denormalization) are a well-trodden path.
+- **Maturity.** Decades of tools, documentation, people who know it, and an object-relational mapper (ORM) in every language.
+- **Fast lookups by index.** A B-tree lookup on millions of rows takes a few page reads.
 
-### When NoSQL wins
+### Reasons to choose NoSQL
 
-Reasons to pick **NoSQL** (DynamoDB, Cassandra, MongoDB, Redis): <Src id="primer" />
+<Src id="primer" />
 
-- **Massive write <Term id="throughput">throughput</Term> and multi-TB/PB scale** — built-in automatic partitioning and LSM-tree storage engines ingest hundreds of thousands of writes/s (clickstreams, telemetry, IoT metrics, chat messages) without manual sharding.
-- **Known, fixed access patterns by key** — if 99% of lookups are by primary key (`user_id`, `short_key`, `(channel_id, timestamp)`), a key-value or wide-column store delivers single-digit-millisecond reads at any scale.
-- **Truly heterogeneous / semi-structured payloads** — product catalogues where a shirt has `size/color` and a laptop has `cpu/ram/ports`, though note PostgreSQL's `JSONB` with GIN indexes now covers many moderate-scale document use cases too.
+- **Semi-structured data or a schema that changes often.** Records of the same kind have different fields, as with product attributes per category, or the shape evolves weekly.
+- **Non-relational data with no need for complex joins.** Each request reads one item or one partition.
+- **Very large volumes.** Many terabytes or petabytes, more than one machine can hold, where built-in partitioning saves you building it.
+- **Very high write or I/O throughput.** Hundreds of thousands of writes a second, spread over many nodes.
+- **Availability across failures.** Leaderless stores keep accepting writes when nodes or a data centre fail.
 
-Sample data well-suited for NoSQL: <Src id="primer" />
+Data that typically fits NoSQL: <Src id="primer" />
 
-- Rapid ingest of clickstream, audit, and telemetry logs
-- Real-time leaderboards, counters, and rate-limit buckets (Redis)
-- Temporary session state and mergeable shopping carts
-- High-volume lookup tables and messaging histories
+- Rapid ingest of clickstream and log data.
+- Leaderboards and scores (a Redis sorted set does this natively).
+- Temporary data, such as shopping carts and sessions.
+- Very frequently accessed, "hot" lookup tables.
+- Metadata and lookup tables keyed by id.
 
->
+### How to decide
 
-"NoSQL because it scales" is one of the most common interview red flags. Relational databases scale vertically, with read replicas, and with sharding to huge workloads. Reach for NoSQL when a **concrete requirement** — massive write ingest, fixed key-access at multi-TB scale, specialized data structures (Redis sorted sets), or truly dynamic documents — justifies giving up relational joins and ad-hoc querying.
+A useful order of questions:
 
-### Modeling differences: Normalize first vs. Query-first
+1. **What are the queries?** List the reads and writes with their rates. If most reads are by one key or one partition, NoSQL fits. If they join several entities or change unpredictably, SQL fits.
+2. **What must be atomic?** If one business action changes several records that must stay consistent, prefer SQL, or keep those records in one document.
+3. **How big and how fast?** Compare the peak write rate and size with what one well-tuned relational primary handles, roughly thousands to tens of thousands of writes a second and a few terabytes. Far below that, scale is not a reason.
+4. **How varied is the shape?** Many optional or per-record fields suggest a document store, or a JSON column in a relational database.
+5. **What can the team run?** Every database is backups, upgrades, monitoring and on-call. One well-run database often beats three half-understood ones.
 
-In **SQL**, you model your _entities_ cleanly (3rd normal form) and add indexes for queries later. That gives you strong data integrity — a user's email address lives in one place, foreign keys prevent orphaned orders, and new product features can query across tables without backfilling data. In **NoSQL** (especially DynamoDB and Cassandra), you **model around your exact queries upfront**: you pre-join and duplicate data into partition-key + sort-key tables (`PK = user_id, SK = created_at`) so every read is a single partition lookup. Adding a brand-new query pattern later often means building a new Global Secondary Index (GSI) or backfilling a brand-new denormalized table across billions of rows.
+The line has blurred. PostgreSQL stores and indexes JSON (`jsonb`), so flexible fields no longer force a document store. MongoDB and DynamoDB offer multi-item transactions. Distributed SQL databases such as CockroachDB, Spanner and YugabyteDB scale writes horizontally while keeping SQL and transactions. So the question is less "SQL or NoSQL" and more "which guarantees and access patterns does this data need".
 
 ## Worked example
 
-You are architecting an online marketplace with **5 million DAU** and four distinct datasets:
+An online shop with 2 million daily users. We go through its data one dataset at a time.
 
-1. **Orders & Payments:** 1,000 writes/s peak, 500 GB/year, strict inventory deduction and double-entry accounting.
-2. **Product Catalogue:** 2 million products with wildly varying attributes (shoes vs. electronics), 15,000 reads/s, 50 writes/s.
-3. **User Sessions & Rate Limits:** 80,000 ops/s, ephemeral data with 30-minute TTLs.
-4. **Clickstream & Search Telemetry:** 150,000 events/s, 200 bytes/event, append-only, retained for 90 days.
+**Orders, payments, inventory.** Peak is about **300 orders/s**, each a transaction writing one row to each of 4 tables, so about **1,200 writes/s**. One PostgreSQL primary handles around **5,000 writes/s**, so we are using about 24% of a node, more than 4 times headroom. The data is relational, the queries vary (support, finance, refunds), and "order created but stock not reserved" is a real bug. **Decision: PostgreSQL**, with read replicas for reporting. Scale gives no reason to move.
 
-<Checkpoint
-	prompt="Estimate raw daily storage for Dataset #4 (Clickstream): 150,000 events/s × 100,000 s/day × 200 bytes/event. Roughly how many TB per day is that?"
-	answer={3}
-	unit="TB/day"
-	tolerance={0.2}
-	nudge="Multiply 1.5 × 10^5 × 10^5 = 1.5 × 10^10 events/day. Multiply by 200 bytes = 3 × 10^12 bytes. How many TB is 3 × 10^12 bytes?"
-	explanation="3 × 10^12 bytes = 3 TB/day (270 TB over 90 days raw!) — immediately ruling out a relational database and pointing straight to Kafka + object storage / columnar analytics (or Cassandra)."
-/>
+**Product catalogue.** 5 million products; a shoe has sizes and widths, a TV has panel type and refresh rate. That is about 2,000 different attributes overall, most products using 20. Options: a document store, or PostgreSQL with common columns plus a `jsonb` attributes column with a GIN index (GIN being an index type built for values that hold many keys at once, such as a JSON document, so a query for "products that mention size XL" is an index lookup rather than a scan). Products join to orders and inventory, and the volume is small. **Decision: PostgreSQL with `jsonb`**, avoiding a second database for the core data. [Full-text search](/modules/search-and-inverted-indexes), and *faceted* search (filtering results by attributes such as size or brand while showing a count for each value), go to Elasticsearch, fed from PostgreSQL by **change data capture**, a stream of row changes read from the database's log.
 
-Now map each dataset to the simplest store that fits:
+**Shopping carts and sessions.** Read and rewritten on every page view, about **40,000 operations/s** at peak, always by `cart:{user_id}`, expiring after 7 days of inactivity. No joins, no cross-cart transactions. **Decision: Redis** with a 7-day <Term id="ttl">TTL</Term>, or DynamoDB if carts must survive a cache failure. When a user checks out, the cart becomes an order in PostgreSQL in one transaction. The TTL and eviction behaviour here is covered in [cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
-- **Orders & Payments → PostgreSQL** (primary + semi-sync standby + read replicas). 1,000 writes/s and 500 GB/year fit easily on one primary, and ACID transactions prevent overselling and payment bugs.
-- **Product Catalogue → PostgreSQL with `JSONB` (or MongoDB) + Redis cache.** Only 2 million items (~4 GB total) and 50 writes/s — keeping it in Postgres `JSONB` avoids operating a separate document cluster while still supporting flexible attributes and fast reads via cache!
-- **Sessions & Rate Limits → Redis.** In-memory key-value with native TTL expiry handles 80,000 ops/s on 1–2 nodes effortlessly.
-- **Clickstream Telemetry → Kafka → S3 / ClickHouse (or Cassandra).** 150,000 writes/s and 270 TB/90 days require horizontally partitioned, append-only storage.
+**Clickstream.** **50,000 events/s**, about 500 bytes each, so about 2 TB a day; append-only; read as "this user's events in a time range" for recommendations; kept 90 days, about **190 TB** (2.16 TB a day × 90). That is 10 times one primary's write capacity and far beyond one machine's disk, with no joins or updates. **Decision: Cassandra**, partitioned by `(user_id, day)` with a 90-day TTL, or a stream to [object storage](/modules/object-storage) for [batch analytics](/modules/batch-and-stream-processing).
 
-Notice how **disciplined minimalism** saved the team from running 4 different databases when 2–3 cover everything cleanly.
+**Result.** Four stores: PostgreSQL, Elasticsearch, Redis and Cassandra. That is polyglot persistence, and each extra store is a real cost: the catalogue now exists in two places, so CDC lag means a price change can take a second or two to appear in search results. We accept that because it buys something, and we did not add a fifth store for the catalogue itself.
 
 ## In the real world
 
-- **PostgreSQL `JSONB` blurring the line.** Because Postgres supports indexed binary JSON (`JSONB` with GIN indexes), many teams keep semi-structured fields right inside Postgres instead of adding MongoDB — getting flexible schemas _and_ ACID transactions in one store.
-- **Amazon DynamoDB (Single-Table Design).** DynamoDB delivers predictable single-digit-millisecond latency at virtually unlimited scale by partitioning every item on a partition key and supporting ACID transactions across up to 100 items (`TransactWriteItems`), while still requiring upfront query-driven schema design.
-- **Discord's migration from MongoDB → Cassandra → ScyllaDB.** Discord moved trillions of chat messages off MongoDB once working-set RAM ran out, then moved from Cassandra to ScyllaDB (C++ rewrite of Cassandra) to eliminate JVM garbage-collection tail spikes — a textbook example of picking wide-column NoSQL for massive, fixed-key `(channel_id, message_id)` write/read scale.
-- **Distributed SQL (CockroachDB, Google Spanner, TiDB).** Modern NewSQL engines combine SQL + distributed ACID transactions + automatic sharding using Raft/Paxos — trading higher cross-node write latency for relational semantics at multi-node scale.
+- **PostgreSQL as a flexible default.** `jsonb` columns with GIN indexes give document-like storage inside a relational database, and operators like `@>` query inside JSON. Many teams that "need NoSQL for flexible schema" find this is enough.
+- **Amazon DynamoDB.** A key-value and document store whose design guidance is to model all access patterns up front, often in a single table with composite sort keys. On-demand capacity mode charges per request and scales without capacity planning, which is why it is popular for spiky workloads like carts and sessions.
+- **Uber's Schemaless and Docstore.** Uber built a document-style store on top of sharded MySQL for its trip data, keeping MySQL's reliability while getting schema flexibility and horizontal scale. It shows that "NoSQL versus SQL" can be a layering choice.
+- **Discord.** Moved message history from MongoDB to Cassandra in 2017 when the data outgrew memory on one replica set, then to ScyllaDB in 2022. User accounts and billing stayed in relational databases. One company, different stores per dataset.
 
 ## Trade-offs
 
-| Dimension            | SQL (Relational)                              | NoSQL (KV / Document / Wide-Column)                 |
-| -------------------- | --------------------------------------------- | --------------------------------------------------- |
-| **Schema**           | Strict, enforced on write                     | Flexible, often enforced in app code                |
-| **Queries**          | Ad-hoc joins, aggregations, flexible indexes  | Fixed, query-first access patterns by partition key |
-| **Transactions**     | Full multi-row ACID out of the box            | Usually single-item/partition (limited multi-item)  |
-| **Write scaling**    | Vertical + federation + manual/proxy sharding | Built-in horizontal partitioning across nodes       |
-| **Operational cost** | Low for 1 primary + replicas                  | Extra operational burden if added alongside SQL     |
+| | SQL | NoSQL |
+|---|---|---|
+| Schema | Enforced on write | Flexible, enforced by the app |
+| Queries | Ad hoc, joins | Designed per access pattern |
+| Transactions | Multi-row, multi-table | Usually per item or partition |
+| Scaling writes | Vertical, then sharding work | Horizontal by design |
+| Consistency | Strong on the primary | Often eventual or tunable |
 
-- **Polyglot persistence vs. operational sprawl.** Every additional database technology adds backups, monitoring, upgrades, on-call expertise, and cross-store consistency work — only introduce a second store when one clear bottleneck justifies it.
+- **SQL** gives correctness and flexible queries; scaling writes past one machine takes sharding work.
+- **NoSQL** scales out more easily and handles flexible data; you design around fixed queries and often give up transactions.
+- **Using both** is normal, but every extra store is more to run, back up, secure and keep consistent.
 
 ## Interview tips
 
-- **Default to SQL** unless a clear number or data shape breaks it — then state _which_ NoSQL family (key-value, wide-column, document, graph) and _why_ (never just say "NoSQL").
-- **Split by dataset:** _"Orders and balances in Postgres for ACID; sessions in Redis for sub-ms TTL lookups; 150k/s clickstream in Kafka + S3/ClickHouse."_
-- Mention **PostgreSQL `JSONB`** when asked about semi-structured attributes at moderate scale, and **Distributed SQL (Spanner / CockroachDB)** when asked about global ACID at massive scale.
+- Start with SQL and switch only for a stated reason: write rate past one node, data size, a key-only access pattern, or a genuinely variable shape.
+- Split by data and say it in one line: "orders in PostgreSQL, sessions in Redis, events in Cassandra".
+- Back the reason with a number. "300 orders/s is about 1,200 writes/s, so one PostgreSQL primary is plenty" is more convincing than any adjective.
+- Say how data moves between stores, for example change data capture (CDC) into search, and what lag that implies.
 
 **Common mistakes:**
 
-- **Saying "NoSQL because it scales"** without quantifying writes/s or TB, or without naming _which_ NoSQL model.
-- **Claiming NoSQL never has transactions** (DynamoDB and MongoDB support bounded transactions) or **claiming SQL cannot scale** (Instagram, Slack, and Shopify run massive sharded Postgres/MySQL fleets).
-- **Adding 4 different databases for a simple CRUD app**, creating unnecessary operational complexity and dual-write consistency bugs.
+- "NoSQL because it scales", without checking that the load is beyond a single relational node. Modern relational databases go a long way with indexes, replicas and sharding.
+- Choosing a NoSQL store for data that needs multi-record transactions, then rebuilding transactions badly in application code.
+- Picking a document store only for schema flexibility when a `jsonb` column would do, and getting a second database to run.
+- Adding a new store for every dataset, so the team operates five databases and understands none of them deeply.
 
 ## Common follow-up questions
 
-### Why not just use Distributed SQL (like Spanner or CockroachDB) for everything?
+### Can you start with SQL and move to NoSQL later?
 
-<FollowUpProbe>
+Yes, and that is the usual path. Start with a relational database, find the dataset that outgrows it (often events, logs or feeds), and move just that one. The migration is: dual-write or stream changes to the new store, backfill history, compare results, switch reads, then stop the old writes. Moving the other way is harder, because NoSQL data often lacks the structure a relational schema needs.
 
-Distributed SQL gives you SQL + ACID + automatic horizontal sharding, which is compelling at global scale, but every write must run consensus (Paxos/Raft) across replicas — adding network round-trip latency and higher compute/licensing cost compared to a single-region Postgres primary. For workloads that fit on one primary + replicas, standard Postgres is faster, cheaper, and simpler.
+### Is NoSQL faster than SQL?
 
-</FollowUpProbe>
+Not in general. A single-key read from a well-indexed relational table and from a key-value store both take about a millisecond. NoSQL stores are faster at scale for the patterns they are designed for, because they partition across nodes and skip work like joins and constraint checks. For an ad hoc query, a relational database is usually much faster, because a NoSQL store may have to scan everything.
 
-### If you store orders in Postgres and clickstream/search in a NoSQL/search store, how do you keep them in sync without dual-write bugs?
+### How do you keep two stores consistent?
 
-<FollowUpProbe>
+Have one source of truth and derive the others from it. Write to the primary store, then propagate changes with change data capture from its log (for example Debezium into Kafka) rather than writing to both from the app, which loses updates when one write fails. Accept and monitor the lag, and have a way to rebuild the derived store from the source.
 
-Never write directly to Postgres AND a second store inside the same HTTP handler (if the second write fails, the two stores silently diverge). Instead, use the **Transactional Outbox** pattern or **Change Data Capture (CDC)** (like Debezium tailing Postgres's WAL) to stream committed changes through Kafka into the secondary store reliably.
+### What about NewSQL or distributed SQL?
 
-</FollowUpProbe>
-
-### When is a document database (like MongoDB) actually better than PostgreSQL with `JSONB`?
-
-<FollowUpProbe>
-
-When your data is naturally hierarchical/self-contained documents with **frequent partial nested updates**, no cross-collection joins, and you need **built-in horizontal sharding** across many shards without operating Citus or manual Postgres sharding. If your dataset fits comfortably on one Postgres server and still joins with relational tables, Postgres + `JSONB` saves running an extra database.
-
-</FollowUpProbe>
-
-### How do you decide between a wide-column store (Cassandra) and a key-value store (DynamoDB)?
-
-<FollowUpProbe>
-
-Both partition by key and scale writes horizontally. **DynamoDB** is a fully managed AWS service great for predictable single-key/composite-key lookups with zero cluster ops and optional strongly consistent reads. **Cassandra / ScyllaDB** excels for ultra-high-throughput, append-heavy time-series or messaging workloads (`(channel_id, timestamp)` range scans) where you want multi-cloud portability, tunable quorums, and full control over hardware cost at petabyte scale.
-
-</FollowUpProbe>
+Databases such as Google Spanner, CockroachDB and YugabyteDB keep SQL and ACID transactions while partitioning and replicating data across nodes automatically, so writes scale horizontally. The costs are higher write latency, because each commit needs a consensus round between replicas, often a few milliseconds and more across regions, and less mature tooling than PostgreSQL or MySQL. They fit when you need both relational guarantees and more write capacity than one primary.
 
 ## Go deeper
 
-- [The System Design Primer: SQL or NoSQL](https://github.com/donnemartin/system-design-primer#sql-or-nosql): concise checklist of SQL vs. NoSQL workloads and strengths.
-- [Martin Kleppmann, Designing Data-Intensive Applications — Chapter 2: Data Models and Query Languages](https://dataintensive.net/): deep comparison of relational, document, and graph models.
-- [Discord Engineering: How Discord Stores Trillions of Messages](https://discord.com/blog/how-discord-stores-trillions-of-messages): a real-world case study of migrating from MongoDB to Cassandra to ScyllaDB as access patterns evolved.
+- [Martin Fowler: Polyglot Persistence](https://martinfowler.com/bliki/PolyglotPersistence.html): the case for different stores per dataset, and its operational cost.
+- [AWS: What is NoSQL?](https://aws.amazon.com/nosql/): a vendor overview of NoSQL types with use cases, useful for matching data to a store.
+- [PostgreSQL: JSON types](https://www.postgresql.org/docs/current/datatype-json.html): how `jsonb` stores and indexes semi-structured data inside a relational table.
+- [Discord: How Discord stores billions of messages](https://discord.com/blog/how-discord-stores-billions-of-messages): why they moved message history from MongoDB to Cassandra while other data stayed relational.

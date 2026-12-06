@@ -28,7 +28,7 @@ export const REQUIRED_SECTIONS = [
 const USES = ['copied', 'reworded', 'quoted'];
 const DIFFICULTIES = ['easy', 'standard', 'hard'];
 const ANGLES = ['predict', 'explain', 'flaw', 'apply', 'connect'];
-// The depth standard, enforced only on modules marked `upgraded: true` until the backfill lands.
+// The depth standard every module meets.
 export const DEPTH_SECTIONS = [
   'Worked example',
   'In the real world',
@@ -104,25 +104,23 @@ export function checkModule(
   for (const h of REQUIRED_SECTIONS)
     if (!new RegExp(`^## ${h}\\s*$`, 'm').test(body))
       err(`missing section "## ${h}"`);
-  if (md.upgraded === true) {
-    const caseStudy = section?.slug === 'case-studies';
-    for (const h of caseStudy ? CASE_STUDY_SECTIONS : DEPTH_SECTIONS)
-      if (!new RegExp(`^## ${h}\\s*$`, 'm').test(body))
-        err(`missing section "## ${h}"`);
-    const links =
-      sectionBody(body, 'Go deeper').match(/\]\(https?:\/\//g) ?? [];
-    if (links.length < 2) err('"Go deeper" needs at least 2 links');
-    const questions =
-      sectionBody(body, 'Common follow-up questions').match(/^### /gm) ?? [];
-    if (questions.length < 3)
-      err(
-        '"Common follow-up questions" needs at least 3 questions (### headings)'
-      );
-    const min = caseStudy ? MIN_WORDS.caseStudy : MIN_WORDS.concept;
-    const words = wordCount(body);
-    if (words < min)
-      err(`body has ${words} words, below the ${min}-word floor`);
-  }
+  const caseStudy = section?.slug === 'case-studies';
+  for (const h of caseStudy ? CASE_STUDY_SECTIONS : DEPTH_SECTIONS)
+    if (!new RegExp(`^## ${h}\\s*$`, 'm').test(body))
+      err(`missing section "## ${h}"`);
+  const links =
+    sectionBody(body, 'Go deeper').match(/\]\(https?:\/\//g) ?? [];
+  if (links.length < 2) err('"Go deeper" needs at least 2 links');
+  const questions =
+    sectionBody(body, 'Common follow-up questions').match(/^### /gm) ?? [];
+  if (questions.length < 3)
+    err(
+      '"Common follow-up questions" needs at least 3 questions (### headings)'
+    );
+  const min = caseStudy ? MIN_WORDS.caseStudy : MIN_WORDS.concept;
+  const words = wordCount(body);
+  if (words < min)
+    err(`body has ${words} words, below the ${min}-word floor`);
   for (const ref of md.readFirst ?? [])
     if (!slugs.has(ref)) err(`readFirst "${ref}" is an unknown slug`);
 
@@ -143,14 +141,16 @@ export function checkModule(
       if (!glossaryIds.has(id)) err(`term "${id}" is not in the glossary`);
 
   // Every component that wraps content needs a matching closing tag, or Markdown prints the stray one as text.
+  // Fenced code is printed literally, so a `<TEXT>` there is not a tag.
+  const prose = body.replace(/^```[\s\S]*?^```/gm, '');
   const ATTRS = `(?:"[^"]*"|'[^']*'|\\{[^}]*\\}|[^>"'{])*`;
   for (const name of new Set(
-    [...body.matchAll(/<\/?([A-Z]\w*)/g)].map((m) => m[1])
+    [...prose.matchAll(/<\/?([A-Z]\w*)/g)].map((m) => m[1])
   )) {
     const opens = [
-      ...body.matchAll(new RegExp(`<${name}\\b${ATTRS}>`, 'g')),
+      ...prose.matchAll(new RegExp(`<${name}\\b${ATTRS}>`, 'g')),
     ].filter((m) => !m[0].endsWith('/>')).length;
-    const closes = body.split(`</${name}>`).length - 1;
+    const closes = prose.split(`</${name}>`).length - 1;
     if (opens !== closes)
       err(
         `<${name}> has ${opens} opening and ${closes} closing tags; a stray tag renders as text`

@@ -2,273 +2,255 @@
 slug: search-and-inverted-indexes
 title: Search and inverted indexes
 section: databases
-upgraded: true
-socratic: true
 readFirst:
   - indexes-and-sql-tuning
-  - federation-sharding-denormalization
 sources:
-  - id: ir-book
-    title: Christopher D. Manning, Prabhakar Raghavan & Hinrich Schütze, Introduction to Information Retrieval
+  - id: wiki-ii
+    title: Wikipedia, Inverted index
+    url: https://en.wikipedia.org/wiki/Inverted_index
+    license: CC BY-SA 4.0
+    use: reworded
+  - id: irbook
+    title: Manning, Raghavan and Schütze, Introduction to Information Retrieval (Cambridge University Press, 2008)
     url: https://nlp.stanford.edu/IR-book/
-    license: All rights reserved
+    license: Book, cited
     use: reworded
-  - id: lucene-bm25
-    title: Apache Lucene, Similarity and BM25 Scoring Documentation
-    url: https://lucene.apache.org/core/9_10_0/core/org/apache/lucene/search/similarities/BM25Similarity.html
-    license: Apache-2.0
+  - id: wiki-bm25
+    title: Wikipedia, Okapi BM25
+    url: https://en.wikipedia.org/wiki/Okapi_BM25
+    license: CC BY-SA 4.0
     use: reworded
-  - id: elastic-nrt
-    title: Elasticsearch Documentation, Near Real-Time Search and Segment Merging
-    url: https://www.elastic.co/guide/en/elasticsearch/reference/current/near-real-time.html
-    license: Apache-2.0
+  - id: es-docs
+    title: Elasticsearch Reference (Elastic documentation)
+    url: https://www.elastic.co/docs/reference/elasticsearch
+    license: Docs, cited
     use: reworded
 quiz:
-  - prompt: Why is a relational B-tree index poor for full-text queries like `WHERE body LIKE '%distributed%'`?
+  - prompt: Why does LIKE '%rust%' on a 50-million-row table get slow, while a search engine answers the same query in milliseconds?
     options:
-      - B-trees cannot store text columns
-      - A leading wildcard prevents B-tree prefix navigation, forcing a full table scan, and B-trees lack tokenization, stemming, and relevance ranking
-      - B-trees only work on integers
-      - B-trees delete documents after reading them
+      - The search engine keeps everything in a B-tree sorted by text
+      - A leading wildcard cannot use a B-tree index, so the database scans every row; an inverted index looks up the word's posting list directly
+      - The search engine caches every possible query
+      - LIKE is slow only on PostgreSQL
     correct: 1
-    explanation: B-trees sort full column values lexicographically, so `%term%` cannot use the tree and must scan every row without linguistic normalization or ranking.
-  - prompt: What does an inverted index map from and to?
+    explanation: The inverted index flips the problem from "scan documents for a word" to "look up the word, get its documents".
+  - prompt: The same analyzer must run at index time and at query time. What goes wrong if the query side skips stemming?
     options:
-      - From document ID to raw JSON text
-      - From each normalized term (token) to a sorted posting list of document IDs (plus frequencies and positions) where that term appears
-      - From user ID to shard IP address
-      - From SQL table name to disk sector
+      - Nothing, stemming is only for storage
+      - The query term "running" is looked up as-is but the index only holds "run", so matching documents are missed
+      - Every query matches every document
+      - Scores become negative
     correct: 1
-    explanation: Unlike a forward index (doc -> words), an inverted index maps term -> sorted list of matching docIds for fast intersection and scoring.
-  - prompt: What is the key advantage of Okapi BM25 over raw TF-IDF for ranking search results?
+    explanation: Terms only match if both sides produce exactly the same token.
+  - prompt: To answer the AND query "rust tutorial", which posting list should the engine walk first?
     options:
-      - BM25 ignores rare terms completely
-      - BM25 saturates term frequency (diminishing returns for repeated words) and normalizes by document length so long pages do not unfairly dominate
-      - BM25 requires no inverted index
-      - BM25 sorts results alphabetically
+      - The longer one, rust
+      - The shorter one, tutorial, then check each of its documents against rust
+      - It does not matter, both are read in full
+      - Neither; it scans the documents
     correct: 1
-    explanation: Raw TF grows linearly forever, letting keyword-stuffed or long documents win; BM25 applies saturation (`k1`) and length normalization (`b`).
-  - prompt: Why are Elasticsearch and Lucene called "near real-time" (NRT) rather than strictly real-time for newly indexed documents?
+    explanation: Intersection cost is driven by the shorter list; skip pointers let it jump through the longer one.
+  - prompt: In the worked example, document B mentions rust 6 times and document A only 3, yet A scores higher on rust (3.61 vs 3.37). Why?
     options:
-      - Because Lucene only updates once per day
-      - New writes land in an in-memory buffer and transaction log (translog) and only become searchable after a periodic refresh (default ~1 second) flushes an immutable segment to the OS page cache
-      - Because inverted indexes cannot accept writes
-      - Because DNS caches search queries
+      - BM25 ignores term frequency
+      - B is three times the average length, so BM25 normalises its frequency down, and tf also saturates
+      - A was indexed first
+      - rust has a higher IDF in A
     correct: 1
-    explanation: Refreshing every write into an immutable segment immediately would thrash disk and memory; batching into ~1 s refreshes makes search near real-time.
-  - prompt: Why does deep pagination (`FROM 10000 SIZE 10`) become dangerously expensive on a 10-shard search cluster?
+    explanation: With b = 0.75 and dl/avgdl = 3, B's length factor K is 3.0 against A's 1.2, which outweighs the extra mentions.
+  - prompt: In the worked example, why does "tutorial" contribute more to the score than "rust" for a document that has each once?
     options:
-      - Shards refuse to sort more than 10 documents
-      - Every shard must compute and send its top 10,010 `(docId, score)` entries (100,100 total) to the coordinator just to discard the first 10,000; `search_after` avoids this with a cursor
-      - Deep pagination disables BM25
-      - Each page requires rebuilding the inverted index
+      - It is a longer word
+      - It appears in only 10 of 1,000 documents, so its IDF (about 4.56) is about twice that of rust (about 2.30)
+      - It comes second in the query
+      - Stop words are boosted
     correct: 1
-    explanation: Distributed `from + size` scales linearly with shard count times page offset; cursor-based `search_after` keeps work O(size) per shard.
+    explanation: Rare terms carry more information, which is the whole point of inverse document frequency.
+  - prompt: A user saves a document and searches for it 200 ms later in Elasticsearch with default settings. Why might it be missing?
+    options:
+      - The write was lost
+      - New documents become searchable only after the next refresh, which opens a new segment, by default about once a second
+      - Replicas must be deleted first
+      - Search only covers documents older than a day
+    correct: 1
+    explanation: Search is near-real-time; the document is durable in the translog but not yet in a searchable segment.
+  - prompt: Why can't you change the number of primary shards of an existing Elasticsearch index in place?
+    options:
+      - Shards are stored on tape
+      - A document's shard is chosen by hashing its routing value modulo the primary shard count, so changing the count would move nearly every document
+      - Elasticsearch has a hard limit of five shards
+      - Replicas would be lost
+    correct: 1
+    explanation: It is the mod-N problem from consistent hashing; you reindex, or use split/shrink to change by a factor.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import InvertedIndexFlow from '#lib/diagrams/InvertedIndexFlow.svelte';
 </script>
 
-When a user types `"distributed consensus"` into a search bar, a standard database <Term id="index">index</Term> hits a wall: a B-tree sorts full strings from left to right, so finding a word buried in the middle of a paragraph forces a full table scan — and still cannot tell which result is most relevant. **Search engines** (Apache Lucene, Elasticsearch, OpenSearch, Solr) solve this with **inverted indexes**, linguistic text analysis, and **BM25** relevance ranking distributed across shards.
+Search engines answer "which documents contain these words, best first?" across millions of documents in milliseconds. The data structure that makes this possible is the inverted index, and the rest of a search system is built around keeping it fresh, split across machines, and ranked well.
 
 ## What it is
 
-An **inverted index** is the same idea as the index at the back of a textbook. Instead of scanning every page from front to back to find where "consensus" appears (a _forward index_: `docId -> words`), you flip the mapping so each normalized **term** points directly to a sorted **posting list** of every document ID that contains it. <Src id="ir-book" />
+Here is the problem. A shop has 50 million product descriptions in a relational table, and a user types `wireless headphones`. The obvious query, `WHERE description LIKE '%wireless%' AND description LIKE '%headphones%'`, cannot use a [B-tree index](/modules/indexes-and-sql-tuning) because the pattern starts with a wildcard, so the database reads all 50 million rows on every search. It also misses "Wireless Headphone" (capital letter, singular), and it has no idea which of 40,000 matches the user wants first.
 
-Each posting list entry stores more than just a document ID:
+An **<Term id="inverted-index">inverted index</Term>** turns the data around. Instead of storing "document → words", it stores "word → documents that contain it", like the index at the back of a book. A query looks up each word, gets a short sorted list of document ids, combines the lists, and ranks the survivors. The work depends on how many documents match, not how many exist. <Src id="wiki-ii" />
 
-- **Term dictionary (FST):** A compressed in-memory Finite State Transducer mapping each unique term to the disk offset of its posting list.
-- **Posting list:** Delta-encoded, sorted `docId` integers (e.g., `[12, 19, 45, 102]` stored as deltas `[12, 7, 26, 57]` compressed with bit-packing/FOR) plus skip pointers so the engine can jump forward during intersections.
-- **Term frequency (`tf`):** How many times the term appears in that document (used for relevance scoring).
-- **Positions & offsets:** Exact word positions (`pos: 4, 19`) needed for exact phrase queries like `"leader election"` or proximity searches (`"raft" NEAR/3 "quorum"`).
-
-Because a B-tree indexes whole column values for exact matches and range scans (`price BETWEEN 10 AND 50`), it excels at structured lookups but fails at `LIKE '%consensus%'`, typo tolerance, synonyms, and relevance ranking. Inverted indexes trade write simplicity for millisecond full-text retrieval over billions of documents.
+Three pieces make it a search engine rather than a lookup table: **analysis**, which turns raw text into comparable terms; **query evaluation**, which combines lists for AND, OR and phrases; and **scoring**, which orders results by relevance using formulas like TF-IDF and BM25.
 
 ## How it works
 
-### Text analysis: turning raw text into searchable tokens
+### Analysis: from text to terms
 
-Before a document enters the inverted index — and before a user's query is executed — text passes through an **analysis pipeline** (analyzer): <Src id="ir-book" />
+Before anything is indexed, an **analyzer** turns each field's text into a stream of tokens. A typical English pipeline is: <Src id="irbook" />
 
-1. **Character filters:** Strip HTML tags (`<b>Raft</b>` → `Raft`) or normalize unicode punctuation.
-2. **Tokenizer:** Split text into individual tokens on whitespace and punctuation (`"Quick-start: Raft!"` → `["Quick", "start", "Raft"]`).
-3. **Token filters:** Lowercase (`"Raft"` → `"raft"`), remove high-frequency stop words (`"the"`, `"of"` — though modern BM25 often keeps them because IDF naturally downweights them), apply **stemming** (`"running"`, `"runs"` → `"run"`), or expand synonyms (`"k8s"` → `"kubernetes"`).
+1. **Tokenise.** Split on whitespace and punctuation: `"The Runner's shoes, running fast!"` becomes `The`, `Runner's`, `shoes`, `running`, `fast`.
+2. **Normalise.** Lowercase, strip possessives and accents: `the`, `runner`, `shoes`, `running`, `fast`.
+3. **Remove <Term id="stop-word">stop words</Term>.** Drop very common words like `the`, `a`, `of` that appear in nearly every document and carry little meaning.
+4. **Stem.** <Term id="stemming">Stemming</Term> cuts words to a common root with rules, so `shoes` → `shoe` and `running` → `run`. The Porter stemmer is the classic algorithm. Lemmatisation does the same with a dictionary, so it can map `ran` to `run` too, at more cost.
 
-A classic bug in search systems is **analyzer mismatch**: indexing with stemming enabled while querying with an unstemmed keyword analyzer. Unless the query pipeline produces tokens compatible with the indexed dictionary, valid documents silently disappear from results.
+The same analyzer runs on the query, so `Running Shoe` becomes `run`, `shoe` and matches. If the two sides differ, terms silently stop matching. Analysis is also where synonyms (`tv` → `television`), n-grams for autocomplete, and language-specific rules live.
 
-### Boolean intersection and skip lists
+### Posting lists
 
-Suppose a user searches for `distributed AND consensus`. The engine looks up both posting lists in the term dictionary:
+For each distinct term, the index keeps a <Term id="posting-list">posting list</Term>: the sorted ids of documents containing it, plus, per document, the term frequency and the positions where it occurs. The set of all terms is the **dictionary**, stored as a sorted structure (Lucene uses a compact finite-state automaton) so a term is found in a few microseconds. <Src id="wiki-ii" />
 
-- `distribut` → `[3, 12, 41, 88, 105, 420]`
-- `consensus` → `[12, 88, 99, 420]`
+```
+run     → doc 1 [pos 3], doc 4 [pos 0, 7], doc 9 [pos 2]
+shoe    → doc 1 [pos 2], doc 9 [pos 3]
+```
 
-Because both lists are strictly sorted by `docId`, intersecting them takes linear time `O(|A| + |B|)` with a two-pointer merge — or even faster when one term is rare and the other is common! Using **skip pointers**, if `consensus` has 500 matches and `distribut` has 5,000,000 matches, the engine leaps through the giant posting list directly to each `docId` in the smaller list, skipping millions of irrelevant IDs in microseconds.
-
-### Relevance ranking with Okapi BM25
-
-Finding matching documents is only half the job; users only look at the first ten. Early search engines used **TF-IDF** (`term frequency × inverse document frequency`), rewarding words that appear often in a document (`TF`) and rarely across the corpus (`IDF`). However, raw TF-IDF has two flaws: repeating a word 100 times gives 100× the score (inviting keyword stuffing), and long 10,000-word documents accumulate far more hits than concise 200-word answers.
-
-Modern Lucene and Elasticsearch default to **Okapi BM25**, which fixes both problems with two tunable parameters (`k1 ≈ 1.2`, `b ≈ 0.75`): <Src id="lucene-bm25" />
-
-- **Term-frequency saturation (`k1`):** Seeing `"raft"` 3 times instead of 1 time boosts relevance sharply, but seeing it 50 times instead of 20 times adds almost nothing — the curve flattens asymptotically.
-- **Document length normalization (`b`):** A document twice as long as the corpus average (`avgdl`) is penalized proportionally so concise, on-topic pages outrank sprawling transcripts.
-- **Inverse document frequency (`IDF`):** Common words like `"system"` contribute little weight, while rare discriminating terms like `"fencing"` dominate the score.
-
-<SocraticStep
-label="Diagnose a relevance ranking surprise"
-prompt="A team switches their product search from SQL `LIKE` to an inverted index using raw term count (`TF` only, without BM25 saturation or length normalization). Immediately, a 4,000-word spammy seller FAQ that repeats the word 'headphones' 45 times outranks the official 'Sony WH-1000XM5 Headphones' product page (80 words, mentions 'headphones' twice). Why does BM25 fix this?"
-options={[
-'BM25 applies term-frequency saturation (diminishing returns after the first few occurrences) and normalizes by document length relative to the corpus average',
-'BM25 deletes any document longer than 500 words from the index',
-'BM25 sorts all matching documents alphabetically by title'
-]}
-correct={0}
-nudge="Compare two effects in the spammy FAQ: (1) repeating a word 45 times vs. 2 times, and (2) being 50× longer than a normal product page. Which two mathematical adjustments in BM25 counter both?"
-devilsAdvocate={{
-		prompt: 'Why do production e-commerce engines like Amazon or Shopify rarely rely on pure BM25 text score alone?',
-		options: [
-			'Because textual relevance ignores business and behavioral signals (sales velocity, click-through rate, in-stock status, recency, personalization), so production search combines BM25 retrieval with a second-stage learning-to-rank (LTR) or hybrid vector reranker',
-			'Because BM25 cannot score more than 100 documents'
-		],
-		correct: 0,
-		note: 'Two-stage retrieval (fast BM25 / vector candidate generation followed by ML reranking on top ~200 hits) is the industry standard.'
-	}}
->
-
-BM25 solves raw keyword-stuffing and length bias via **saturation** (`k1`) and **length normalization** (`b`), making it a strong default first-stage ranker. In production search (e-commerce, web search, docs), BM25 typically retrieves the top few hundred candidates in milliseconds, and a second-stage ranker combines BM25 with popularity, freshness, personalization, or dense semantic embeddings.
-
-</SocraticStep>
-
-### Immutable Lucene segments and near real-time (NRT) indexing
-
-Updating a compressed inverted index in place on disk is prohibitively expensive because inserting one new document touches hundreds of distinct posting lists scattered across disk. Instead, Lucene uses an **immutable segment** architecture (conceptually similar to an LSM-tree): <Src id="elastic-nrt" />
-
-1. **In-memory indexing buffer + translog:** Incoming writes append to a durable write-ahead log (**translog**) for crash recovery and build a mini inverted index in RAM.
-2. **Refresh (~1 second default):** Periodically, the buffer is written as a new **immutable segment** into the OS filesystem page cache and opened for search — no expensive `fsync` is required yet because the translog guarantees durability. That ~1-second delay is why Elasticsearch is **near real-time (NRT)**, not strictly real-time.
-3. **Deletes and updates:** Because segments are immutable, deleting a document sets a bit in a `.del` bitmap; updating a document marks the old version deleted and appends a brand-new document.
-4. **Background segment merging:** Too many tiny segments slow down queries (every query must check every segment). A background thread merges small segments into larger ones, physically purging deleted documents and reclaiming disk space.
-
-### Distributed scatter-gather: query-then-fetch
-
-When a corpus grows beyond one machine (hundreds of GBs to terabytes), the index is split into primary <Term id="sharding">sharded</Term> partitions (each shard is a complete Apache Lucene instance), plus replicas for high availability and read throughput.
+Lists are sorted by document id so they can be compressed: store the gaps between ids (1, 3, 5 instead of 1, 4, 9), which are small numbers that fit in a byte or a few bits. Compressed posting lists often take a fraction of the raw text's size, and positions are the bulk of it.
 
 <InvertedIndexFlow />
 
-Because documents are hashed to shards by `docId` (not by search term), a coordinator node cannot know which shards hold matching documents. Every search therefore runs a **two-phase scatter-gather (Query-then-Fetch)**:
+### Query evaluation
 
-1. **Query phase:** The coordinator fans out the query to one copy (primary or replica) of **every shard**. Each shard searches its local segments and returns a tiny priority queue of its top `from + size` `(docId, BM25 score)` pairs.
-2. **Fetch phase:** The coordinator merges the shard queues into a global top `size` list, then fetches the full `_source` JSON documents _only_ for those winning `size` IDs from their owning shards.
+- **AND** is an intersection of sorted lists. Walk both lists with two pointers, advancing whichever has the smaller id; equal ids are matches. Start from the shortest list, and use **skip pointers** (stored jumps every so many entries) to leap through the long one, so `the-rare-word AND common-word` costs about the length of the rare list. <Src id="irbook" />
+- **OR** is a merge (union). Engines avoid scoring every document in a huge union with tricks like WAND and block-max WAND, which skip documents that cannot reach the current top-k score.
+- **Phrase** queries like `"run shoe"` first intersect, then check positions: a match needs `shoe` at position p + 1 where `run` is at p. Doc 9 above matches (2 and 3); doc 1 does not (3 and 2). A **slop** allows a few positions of gap.
+- **Prefix and fuzzy** queries walk the sorted dictionary to expand `head*` or `headphnoes~1` into a set of real terms first, then OR their lists.
 
-<SocraticStep
-label="Spot the distributed search bottleneck"
-prompt="An engineer builds an infinite-scroll search UI backed by a 10-shard Elasticsearch index using `from: 10000, size: 10` to render page 1,001. During peak traffic, coordinator nodes run out of heap memory and p99 latency spikes past 8 seconds. Why?"
-options={[
-'Each of the 10 shards must sort and send 10,010 `(docId, score)` entries (100,100 entries total per request) to the coordinator, which merges them and discards 10,000; switching to cursor-based `search_after` fixes this',
-'Elasticsearch does not allow more than 10 shards in a cluster',
-'BM25 scores expire after page 100'
-]}
-correct={0}
-nudge="A coordinator cannot tell which shard owns global rank #10,001 without seeing the top 10,010 scores from _every_ shard. Multiply 10 shards × 10,010 candidates per request."
->
+### Scoring: TF-IDF and BM25
 
-Deep offset pagination (`from + size`) multiplies work by the number of shards because every shard must rank and ship `from + size` candidates to the coordinator. Production search APIs cap `from + size` (Elasticsearch defaults to `max_result_window = 10,000`) and use **`search_after`** (passing the sort values of the last seen hit as a cursor, plus a Point-in-Time snapshot) so every page only evaluates `size` hits per shard.
+Matching gives a set; users want an order. Two intuitions drive almost every relevance formula: <Src id="irbook" />
 
-</SocraticStep>
+- **Term frequency (tf):** a document that mentions a query word more often is probably more about it.
+- **Inverse document frequency (idf):** a word that appears in few documents is more informative. With N documents and the term in df of them, the classic idf is `ln(N / df)`.
+
+<Term id="tf-idf">TF-IDF</Term> scores a document as the sum over query terms of tf × idf. Its weaknesses are that 20 mentions score twice as high as 10, and long documents win simply by containing more words.
+
+<Term id="bm25">BM25</Term> (Okapi BM25) fixes both and is the default in Lucene, Elasticsearch and OpenSearch. For each query term: <Src id="wiki-bm25" />
+
+```
+idf   = ln(1 + (N − df + 0.5) / (df + 0.5))
+K     = k1 × (1 − b + b × dl / avgdl)
+score = idf × tf × (k1 + 1) / (tf + K)
+```
+
+Here dl is the document's length in terms and avgdl the average. **k1** (default 1.2) controls saturation: as tf grows the score approaches idf × (k1 + 1) instead of growing forever. **b** (default 0.75) controls length normalisation: b = 0 ignores length, b = 1 fully normalises. Lucene drops the constant (k1 + 1) factor from the numerator since it does not change the ordering. <Src id="es-docs" />
+
+### Segments and merging
+
+Rewriting a giant sorted index for each new document would be hopeless, so Lucene-based engines write the index as many immutable **<Term id="index-segment">segments</Term>**, each a small complete inverted index. New documents are buffered in memory and flushed as a new segment; a search runs over every segment and merges the results. This is the same idea as an <Term id="lsm-tree">LSM tree</Term>; [storage engines](/modules/storage-engines) explains the merge path both share. <Src id="es-docs" />
+
+Immutability has consequences. A delete only marks the document in a per-segment bitmap; an update is a delete plus a new insert. A background **merge** process combines small segments into bigger ones and drops deleted documents for real, which keeps the segment count (and per-query overhead) low at the cost of disk I/O. Force-merging a read-only index down to one segment makes it fastest to search.
+
+### Shards, replicas and near-real-time
+
+Elasticsearch and OpenSearch split an index into **primary shards**, each a full Lucene index on some node, and keep **replica** copies of each. A document's shard is `hash(_routing) mod number_of_primary_shards`, where routing defaults to the document id. That is [mod-N hashing](/modules/consistent-hashing), which is why the primary count is fixed at index creation (the split and shrink APIs can change it by a whole factor, otherwise you reindex). Replica count can change any time. <Src id="es-docs" />
+
+A search is [scatter-gather](/modules/federation-sharding-denormalization): the coordinating node sends the query to one copy of every shard, each returns its top k ids and scores, and the coordinator merges them and fetches the winning documents. Replicas add both failover and read <Term id="throughput">throughput</Term>, since any copy can serve a query.
+
+Writes go to the primary, are appended to a **translog** (a <Term id="write-ahead-log">write-ahead log</Term>) for durability, and are forwarded to replicas. They become searchable only at the next **refresh**, which turns the in-memory buffer into a new searchable segment. The default `index.refresh_interval` is 1 second, which is why this is called <Term id="near-real-time-search">near-real-time</Term> search: a document is safe as soon as the write returns, but visible about a second later. <Src id="es-docs" />
 
 ## Worked example
 
-You are sizing and querying a multi-tenant **SaaS documentation search cluster** holding **200 million documents** (average 2 KB raw JSON each = **400 GB raw corpus**).
+A tutorial site has **N = 1,000** documents with an average length of **100 terms**. A user searches `rust tutorial`. After analysis both words survive unchanged. The term `rust` appears in **df = 100** documents and `tutorial` in **df = 10**. We score three documents with BM25 (k1 = 1.2, b = 0.75), keeping the (k1 + 1) = 2.2 factor so the numbers read naturally.
 
-**Step 1, size shards and RAM.** Inverted indexes, stored fields, and doc values typically compress to ~1.2× raw JSON size, giving roughly **480 GB** of primary index data. A widely used Lucene operational guideline keeps each shard between **20 GB and 50 GB** — large enough to amortize per-shard overhead, small enough to recover and rebalance quickly after a node crash.
+| Doc | Length (dl) | tf(rust) | tf(tutorial) |
+| --- | --- | --- | --- |
+| A | 100 | 3 | 1 |
+| B | 300 | 6 | 1 |
+| C | 50 | 0 | 2 |
 
-<Checkpoint
-	prompt="With 480 GB of primary index data and a target shard size of 40 GB per primary shard, how many primary shards should you allocate?"
-	answer={12}
-	unit="shards"
-	tolerance={0.05}
-	nudge="Divide total primary index size (480 GB) by the target size per shard (40 GB)."
-	explanation="`480 GB / 40 GB = 12` primary shards. With 1 replica per primary for high availability and read throughput, the cluster holds 24 shard copies (960 GB total disk)."
-/>
+**Step 1, candidates.** The query is an OR, so the engine unions the two lists: up to 110 candidates, though usually fewer since some documents contain both. Walking the 10-entry `tutorial` list first is cheap.
 
-**Step 2, trace a query and check deep-pagination cost.** A user queries `"idempotency key"` requesting page 1 (`from = 0, size = 10`):
+**Step 2, idf.**
+- rust: (1000 − 100 + 0.5) / (100 + 0.5) = 900.5 / 100.5 = 8.960; ln(1 + 8.960) = ln(9.960) = **2.299**.
+- tutorial: (1000 − 10 + 0.5) / (10 + 0.5) = 990.5 / 10.5 = 94.33; ln(95.33) = **4.557**.
 
-- **Query phase:** Coordinator fans out to 12 shards. Each shard returns 10 `(docId, score)` pairs → **120 lightweight entries** (~3 KB total over the network).
-- **Fetch phase:** Coordinator picks the global top 10 and fetches only 10 documents (~20 KB total). Total p50 <Term id="latency">latency</Term> is ~18 ms.
-- Now compare an unguarded crawler requesting `from = 5000, size = 20`: all 12 shards must each build and ship `5,020` scored entries = **60,240 entries** per single HTTP request! Replacing `from` with `search_after: [lastScore, lastDocId]` drops each shard's work right back to 20 entries.
+The rare word is worth about twice as much. (Plain TF-IDF's ln(N/df) gives 2.303 and 4.605, nearly the same here.)
 
-**Step 3, avoid over-sharding and tail latency.** Because every search hits all 12 shards, the query waits for the **slowest 1 of 12** shards (<Term id="tail-latency">tail latency</Term> amplification). If you mistakenly created 200 tiny 2.4 GB shards instead of 12 shards, every query would fan out 200 ways, burning CPU on 200 priority queues and multiplying the odds of hitting a GC pause or segment merge on one shard. Conversely, if each tenant only searches _its own_ documents, routing by `tenant_id` (`?routing=tenant_42`) narrows every search from 12 shards down to **1 shard**, cutting cluster CPU by 12×!
+**Step 3, length factor K = 1.2 × (0.25 + 0.75 × dl / 100).**
+- A: dl/avgdl = 1, K = 1.2 × 1.0 = **1.2**.
+- B: dl/avgdl = 3, K = 1.2 × (0.25 + 2.25) = **3.0**.
+- C: dl/avgdl = 0.5, K = 1.2 × (0.25 + 0.375) = **0.75**.
+
+**Step 4, per-term scores, idf × tf × 2.2 / (tf + K).**
+- A, rust: 3 × 2.2 / (3 + 1.2) = 6.6 / 4.2 = 1.571, × 2.299 = **3.61**. A, tutorial: 1 × 2.2 / 2.2 = 1.0, × 4.557 = **4.56**. Total **8.17**.
+- B, rust: 6 × 2.2 / (6 + 3.0) = 13.2 / 9 = 1.467, × 2.299 = **3.37**. B, tutorial: 2.2 / (1 + 3.0) = 0.55, × 4.557 = **2.51**. Total **5.88**.
+- C, rust: 0. C, tutorial: 2 × 2.2 / (2 + 0.75) = 4.4 / 2.75 = 1.6, × 4.557 = **7.29**. Total **7.29**.
+
+**Step 5, ranking: A (8.17), C (7.29), B (5.88).** B mentions rust twice as often as A, but it is three times as long, so its frequencies count for less, and saturation means the sixth mention adds little over the third. C never says "rust" yet beats B, because the rare word `tutorial` is dense in a short document. Under plain TF-IDF (tf × idf), B would score 6 × 2.303 + 4.605 = 18.42 against A's 3 × 2.303 + 4.605 = 11.51 and C's 9.21, and the long, padded document would win. That is exactly what BM25's saturation and length normalisation were designed to stop.
+
+**Step 6, at scale.** Now the index holds 50 million documents in 5 primary shards with 1 replica each, on 5 nodes. Each shard computes these scores with its own local statistics, returns its top 10, and the coordinator merges 50 candidates into the final 10. Local df values differ slightly between shards; with millions of documents per shard it barely matters, and the `dfs_query_then_fetch` search type gathers global statistics first when it does.
 
 ## In the real world
 
-- **Elasticsearch & OpenSearch (Apache Lucene).** The default full-text and log-analytics engine across industry. Each shard is an independent Lucene index with immutable segments, translog durability, BM25 scoring, and `search_after` + Point-in-Time cursors.
-- **GitHub Blackbird (code search).** Standard word tokenizers fail on source code (`camelCase`, `foo::bar`, regex). GitHub built a custom Rust inverted index over **trigrams (3-character n-grams)** sharded by repository so regex and substring code searches across hundreds of millions of repositories finish in milliseconds.
-- **Slack & LinkedIn search.** Slack routes workspace searches by `team_id` so a query only touches the shards belonging to that workspace instead of scattering across every customer. LinkedIn's Galene search engine uses early-terminated posting lists sorted by static quality score (recency/authority) so queries stop scanning once they have enough high-quality matches.
-- **Hybrid lexical + vector search (RAG & e-commerce).** Pure BM25 misses semantic synonyms (`"cheap laptop"` vs. `"budget notebook"`), while pure vector search (HNSW) misses exact SKU codes (`"ERR_504_GATEWAY"`). Modern search stacks run **BM25 inverted index + HNSW vector search in parallel** and fuse the two ranked lists using **Reciprocal Rank Fusion (RRF)**.
+- **Apache Lucene.** The library under Elasticsearch, OpenSearch and Solr. It implements segments, compressed posting lists, FST term dictionaries, skip lists and block-max WAND, and uses `BM25Similarity` as the default scorer. <Src id="es-docs" />
+- **Elasticsearch and OpenSearch.** Distributed Lucene with a REST API. Knobs a practitioner mentions: `number_of_shards` (fixed at creation, default 1 since Elasticsearch 7.0), `number_of_replicas` (default 1), `index.refresh_interval` (default `1s`; set it to `-1` or `30s` during bulk loads), per-field `analyzer` in the mapping, and the `similarity` setting to tune BM25's k1 and b. Shards of roughly 10 to 50 GB are the usual sizing guidance. <Src id="es-docs" />
+- **PostgreSQL full-text search.** `to_tsvector` and `to_tsquery` run an analyzer with dictionaries, and a GIN index (Generalized Inverted Index) stores posting lists. Ranking with `ts_rank` is simpler than BM25, but for a few million rows it avoids running a separate cluster and keeping it in sync.
+- **Twitter/X Earlybird.** Twitter's real-time tweet search kept in-memory inverted index segments optimised for appends so a tweet was searchable within seconds; see the [Twitter timeline case study](/modules/twitter-timeline).
 
 ## Trade-offs
 
-- **Search relevance & speed vs. write amplification and NRT lag.** Maintaining inverted indexes and merging immutable segments consumes significant CPU and disk I/O compared to an append-only log, and newly written documents are invisible until the next refresh (~1 s). Never use Elasticsearch as your primary system of record; keep Postgres/DynamoDB as the source of truth and sync asynchronously (e.g., via CDC / outbox).
-- **Shard count: too few vs. too many.** Too few giant shards (e.g. 200 GB each) make node recovery and rebalancing painfully slow and limit indexing parallelism; too many tiny shards waste JVM heap on per-segment metadata and inflate scatter-gather <Term id="tail-latency">tail latency</Term>. Aim for **20–50 GB per shard**.
-- **Local IDF vs. global IDF (`dfs_query_then_fetch`).** By default, each shard computes BM25 `IDF` from its _own_ local document statistics. With large, evenly distributed shards, local IDF matches global IDF closely; on tiny indexes or skewed routed shards, scores can drift across shards unless you pay an extra round trip (`dfs_query_then_fetch`) to gather global term frequencies first.
-- **Exact lexical search (BM25) vs. semantic vector search.** Inverted indexes give exact token/SKU/phrase matching with compact storage and predictable latency; dense vector indexes (HNSW) capture meaning across synonyms at higher RAM cost. Hybrid search combines both.
+- **Fast reads, costly writes.** Every write runs analysis and touches many posting lists; segments and merges turn that into sequential I/O, but indexing is still far more CPU-heavy than a row insert.
+- **Freshness versus throughput.** A shorter refresh interval makes documents visible sooner but creates many tiny segments and more merge work. Bulk loads go much faster with refresh turned off.
+- **Index size.** Positions enable phrase queries but can double the index. Fields you never phrase-search can index only document ids and frequencies.
+- **Recall versus precision.** Aggressive stemming and synonyms find more documents but also wrong ones (`universe` and `university` stem to the same root under Porter).
+- **A second system.** A search cluster is usually a derived copy of the primary database, so it is <Term id="eventual-consistency">eventually consistent</Term> with it, and you must build the pipeline (change data capture, an outbox, or dual writes) that keeps it in sync.
+- **Shard count is a one-way door.** Too few shards cap a growing index; too many waste memory and make every query scatter wider.
 
 ## Interview tips
 
-- **Always separate the source of truth from the search index.** State clearly that primary writes go to Postgres/MySQL/DynamoDB, and a CDC stream (Debezium/Kafka) or outbox worker indexes documents into Elasticsearch asynchronously — accepting ~1–2 s NRT lag.
-- **Explain Query-then-Fetch and `search_after`.** Walking through why shards return `(docId, score)` first and why `from + size` blows up on deep pagination immediately signals production search experience.
-- **Mention custom routing (`routing=tenant_id` or `user_id`)** whenever search is scoped to a single workspace, store, or user — turning an `N`-shard scatter-gather into a `1`-shard lookup.
-- **Bring up hybrid search (BM25 + vector + RRF)** when the prompt involves natural-language queries, recommendations, or semantic intent where exact keywords fall short.
+- When a design needs keyword search, say "inverted index" and sketch `term → [doc ids with positions]`, then name Elasticsearch or OpenSearch as the implementation.
+- Mention analysis briefly (lowercase, stop words, stemming) and that the same analyzer runs on the query.
+- Explain ranking with BM25 in one sentence: rare terms count more, repeated terms saturate, long documents are normalised.
+- Treat the search index as a derived store fed from the source of truth through a queue or change data capture, and say it is near-real-time.
+- Size it: documents × average size, number of shards, replicas for read throughput and failover.
 
 **Common mistakes:**
 
-- **Using `LIKE '%keyword%'` on Postgres for full-text search at scale** (or forgetting Postgres's built-in `tsvector` + GIN inverted index when the corpus is small enough to avoid standing up Elasticsearch!).
-- **Treating Elasticsearch as the primary database** instead of a rebuildable derived index.
-- **Creating hundreds of tiny shards** ("one index per user"), exhausting cluster state and JVM heap.
-- **Exposing raw `from` / `offset` pagination** to public APIs or bots without capping depth or using `search_after`.
+- Using the search engine as the primary database. It can lose acknowledged writes in some failure modes, its mappings (the per-field schema that fixes each field's type and analyzer, and that a document has to be reindexed to change) are hard to change, and it is built to be rebuilt from a source of truth.
+- Forgetting that primary shard count is fixed, then needing a full reindex when the index outgrows it.
+- Expecting read-after-write: a test that indexes a document and immediately searches for it fails intermittently until it forces a refresh.
+- Using different analyzers at index and query time, so stemmed terms never match.
+- Paginating deep with `from: 100000`, which forces every shard to return 100,010 hits; use `search_after` instead.
 
 ## Common follow-up questions
 
-### When should I use Postgres `tsvector` + GIN instead of standing up Elasticsearch?
+### How do you keep the search index in sync with the database?
 
-<FollowUpProbe>
+Write to the database first, then publish a change event through a [message queue](/modules/queues-and-back-pressure) or change data capture (for example Debezium reading the database log) to an indexer that updates the search cluster. Use the database row's version as the document version so out-of-order updates are ignored. Keep the ability to rebuild the whole index from the database, by reindexing into a new index and switching an alias to it; an alias is a stable name that points at one index, so the switch is a single atomic swap that readers never see mid-rebuild.
 
-If your dataset is modest (under a few million documents or tens of gigabytes), your queries are straightforward full-text + SQL filters, and you want transactional consistency without operating a second distributed cluster, Postgres `tsvector` with a **GIN (Generalized Inverted Index)** is dramatically simpler. Move to Elasticsearch/OpenSearch when you need horizontal sharding across terabytes, rich BM25 tuning, facets/aggregations at scale, fuzzy/phonetic analyzers, or dedicated search isolation so heavy queries cannot starve OLTP transactions.
+### How does autocomplete work?
 
-</FollowUpProbe>
+Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST (a finite-state transducer, the compact automaton the engine also uses for its term dictionary) of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke. The full design is in [typeahead](/modules/typeahead).
 
-### How do search engines handle typos ("fuzzy search") and autocomplete prefix matching?
+### How do you search tens of billions of documents?
 
-<FollowUpProbe>
+Shard by document (each shard holds full posting lists for its own documents) and scatter-gather, which keeps writes local and spreads load evenly. Partitioning by term instead puts each term's whole list on one node, which makes a multi-term query touch fewer nodes but turns popular terms into hot spots. Most systems shard by document, add replicas for query throughput, and tier old data onto cheaper nodes.
 
-For **typos (fuzzy search)**, Lucene builds a **Levenshtein automaton** over the in-memory FST term dictionary to find dictionary terms within edit distance 1 or 2 of the misspelled token — far faster than scanning every word. For **autocomplete / prefix search**, engines either index **edge n-grams** (`"redis"` → `"r"`, `"re"`, `"red"`, `"redi"`, `"redis"`) at write time so prefix lookups become O(1) exact posting-list hits, or use a dedicated completion FST/trie structure in RAM.
+### How does vector or semantic search relate to this?
 
-</FollowUpProbe>
-
-### How do you keep a search index consistent with the primary database when writes or deletes happen?
-
-<FollowUpProbe>
-
-Avoid dual-writing directly from application code (`db.save(); es.index();`), because a crash between the two calls leaves the index permanently out of sync. Instead, use **Change Data Capture (CDC)** (such as Debezium tailing the database WAL into Kafka) or the **transactional outbox pattern** so every committed insert, update, or delete is reliably streamed to an indexer worker that applies idempotent upserts (`docId` + monotonic `version` number to ignore out-of-order stale events). Always keep a batch re-indexing pipeline ready for schema or analyzer changes.
-
-</FollowUpProbe>
-
-### Why can BM25 scores disagree slightly across shards, and when does it matter?
-
-<FollowUpProbe>
-
-Each shard calculates `IDF` using only the documents stored on that shard. When documents are randomly hashed across shards and each shard holds hundreds of thousands of docs, the Law of Large Numbers makes every shard's term distribution virtually identical, so local IDF works great. It breaks down on very small indexes (e.g., 50 docs across 5 shards) or when custom routing clusters a specific vocabulary onto one shard; in those cases, either use 1 shard or enable `dfs_query_then_fetch` to compute global IDF in a pre-phase.
-
-</FollowUpProbe>
+Inverted indexes match exact terms, so they miss "laptop" for "notebook computer". Vector search embeds text as vectors and finds nearest neighbours with an approximate index such as HNSW, a graph in which each vector links to a handful of near neighbours so a query can hop greedily towards the closest ones instead of comparing against every document. Modern engines, including Elasticsearch and OpenSearch, run both and combine the rankings (hybrid search, often with *reciprocal rank fusion*, which scores a document as the sum of 1/(60 + its rank) from each ranking, so a result both rankers put high rises to the top), because BM25 is still hard to beat on exact names and codes.
 
 ## Go deeper
 
-- [Manning, Raghavan & Schütze: Introduction to Information Retrieval (Stanford)](https://nlp.stanford.edu/IR-book/): the classic free textbook covering inverted indexes, posting list compression, skip pointers, and BM25.
-- [Elasticsearch Guide: Near Real-Time Search & Segment Merging](https://www.elastic.co/guide/en/elasticsearch/reference/current/near-real-time.html): clear breakdown of the in-memory buffer, translog, refresh interval, and immutable Lucene segments.
-- [GitHub Engineering: The Technology Behind GitHub's New Code Search (Blackbird)](https://github.blog/engineering/architecture-optimization/the-technology-behind-githubs-new-code-search/): a great real-world deep dive into trigram inverted indexes and shard routing.
+- [Introduction to Information Retrieval (Manning, Raghavan, Schütze)](https://nlp.stanford.edu/IR-book/): free textbook; chapters 1 to 6 cover posting lists, intersection with skip pointers, compression and tf-idf scoring in depth.
+- [Elasticsearch: near real-time search](https://www.elastic.co/docs/manage-data/data-store/near-real-time-search): how refresh, segments and the translog fit together, from the official docs.
+- [Okapi BM25 (Wikipedia)](https://en.wikipedia.org/wiki/Okapi_BM25): the formula, its parameters and variants such as BM25F for multi-field documents.
+- [Lucene's handling of deleted documents (Elastic blog)](https://www.elastic.co/blog/lucenes-handling-of-deleted-documents): why segments are immutable and how merging reclaims space.

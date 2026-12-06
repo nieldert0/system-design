@@ -236,16 +236,16 @@ probes:
     type: choice
     prompt: 'Delivery zones are drawn as polygons. Which index fits "which zone contains this address"?'
     options:
-      - text: 'A geohash string column for each zone''s centre'
+      - text: "A geohash string column for each zone's centre"
         misconceptionTag: centroid-only
         followUp:
-          prompt: 'Does a zone''s centre tell you whether a point is inside its shape?'
+          prompt: "Does a zone's centre tell you whether a point is inside its shape?"
           options:
             - 'No, the shape matters'
             - 'Yes, the centre is enough'
           correct: 0
-      - text: 'An R-tree over the zones'' bounding boxes'
-      - text: 'A hash index on each zone''s name'
+      - text: "An R-tree over the zones' bounding boxes"
+      - text: "A hash index on each zone's name"
         misconceptionTag: name-index
         followUp:
           prompt: 'Does a name index know anything about location?'
@@ -304,9 +304,9 @@ probes:
       - text: 'The index stores places in random order'
         misconceptionTag: random-order
         followUp:
-          prompt: 'Is the problem order, or the cells'' shape?'
+          prompt: "Is the problem order, or the cells' shape?"
           options:
-            - 'The cells'' shape'
+            - "The cells' shape"
             - 'The order'
           correct: 0
       - text: 'Indexes often return places that do not exist'
@@ -486,4 +486,4 @@ capstone:
         - 'Return all candidates sorted by name'
         - 'Euclidean distance on raw degrees'
       correct: 0
-      explanation: 'Exact great-circle distance filters the cells'' overshoot.'
+      explanation: "Exact great-circle distance filters the cells' overshoot."

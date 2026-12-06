@@ -2,8 +2,6 @@
 slug: cache-strategies-and-eviction
 title: Cache strategies and eviction
 section: caching
-upgraded: true
-socratic: true
 readFirst:
   - where-to-cache
 sources:
@@ -21,6 +19,16 @@ sources:
     title: Wikipedia, Cache stampede
     url: https://en.wikipedia.org/wiki/Cache_stampede
     license: CC BY-SA 4.0
+    use: reworded
+  - id: redis-eviction
+    title: Key eviction, Redis
+    url: https://redis.io/docs/latest/develop/reference/eviction/
+    license: cited
+    use: reworded
+  - id: memcached-protocol
+    title: memcached protocol and LRU notes, memcached project
+    url: https://raw.githubusercontent.com/memcached/memcached/master/doc/protocol.txt
+    license: cited
     use: reworded
 quiz:
   - prompt: In cache-aside, who loads data into the cache on a miss?
@@ -84,9 +92,6 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CacheAsideFlow from '#lib/diagrams/CacheAsideFlow.svelte';
 	import WriteThroughBehindFlow from '#lib/diagrams/WriteThroughBehindFlow.svelte';
 	import LruFlow from '#lib/diagrams/LruFlow.svelte';
@@ -104,7 +109,7 @@ Here is the problem. Your database comfortably serves about 2,000 reads a second
 
 The answers to the first two are the **cache update strategy**: cache-aside, read-through, write-through, write-behind, or refresh-ahead. The answer to the third is the **eviction policy**: LRU, LFU, FIFO, or expiry by <Term id="ttl">TTL</Term>. Which update strategy fits depends on how often data is read compared with written and how much staleness you can tolerate. The eviction policy decides what share of reads the cache can actually answer, its <Term id="hit-ratio">hit ratio</Term>. <Src id="primer" /> <Src id="wiki-evict" />
 
-If you have not yet decided _where_ the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This module assumes an application-level cache such as Redis or Memcached.
+If you have not yet decided *where* the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This module assumes an application-level cache such as [Redis](/modules/key-value-store) or Memcached.
 
 ## How it works
 
@@ -123,8 +128,6 @@ Read-through is the same flow with the loading moved into a cache library or pro
 The application writes to the cache, and the cache synchronously writes to the database before acknowledging. Reads of just-written data are fast and never stale, because the cache always holds the latest value. Writes are slower because they pay for both stores, though users usually tolerate a slow save more than a slow page. Two drawbacks: a new node holds nothing until each key is written again, and most written data may never be read, which wastes memory unless you also set a TTL. <Src id="primer" />
 
 ### Write-behind (write-back)
-
->
 
 The application writes to the cache and gets an immediate acknowledgement; the cache flushes changes to the database later, often in batches. Writes are very fast and the database sees fewer, larger writes. The danger is that an acknowledged write lives only in cache memory until the flush, so a crash in that window loses it. It is also the most complex option to build and operate. <Src id="primer" />
 
@@ -152,31 +155,11 @@ Most real systems combine an expiry (every key has a TTL) with a replacement pol
 
 A product page service gets **10,000 reads a second**. The database (one primary plus replicas) handles about **2,000 reads a second** before latency climbs. A database read takes 50 ms, a cache read takes 1 ms. We use cache-aside with a 10-minute TTL and LRU eviction.
 
-<Checkpoint
-	prompt="Before reading Step 2: if the hit ratio drops from 95% to 80% at 10,000 reads/s, how many reads/s hit the database?"
-	answer={2000}
-	unit="reads/s"
-	tolerance={0.1}
-	nudge="The database sees the miss ratio (1 - hit ratio). At 80% hit ratio, what is 20% of 10,000?"
-	explanation="20% of 10,000 is 2,000 reads/s — a 4x jump from the 500/s baseline at 95% hit ratio."
-/>
-
 **Step 1, normal load.** At a 95% hit ratio, 9,500 reads/s come from the cache and 500 reads/s go to the database. The database runs at a quarter of its capacity. Average latency is 0.95 × 1 ms + 0.05 × (1 + 50 + 1) ms ≈ 3.5 ms.
 
-**Step 2, the cache is too small.** Marketing adds 5× more products, the working set no longer fits, and LRU keeps evicting entries before they are read twice. The hit ratio drops to 80%. The database now gets 20% of 10,000 = **2,000 reads/s**, exactly its limit. Notice that the hit ratio fell by 15 points but database load went up four times, because the database sees the _miss_ ratio (5% → 20%). This is why small hit-ratio changes matter so much. The fix is more cache memory, or only caching what is hot.
+**Step 2, the cache is too small.** Marketing adds 5× more products, the working set no longer fits, and LRU keeps evicting entries before they are read twice. The hit ratio drops to 80%. The database now gets 20% of 10,000 = **2,000 reads/s**, exactly its limit. Notice that the hit ratio fell by 15 points but database load went up four times, because the database sees the *miss* ratio (5% → 20%). This is why small hit-ratio changes matter so much. The fix is more cache memory, or only caching what is hot.
 
-**Step 3, a hot key expires.** One product is on the home page and gets **2,000 requests/s**. When its TTL runs out, the first request misses and starts a 50 ms database read.
-
-<Checkpoint
-	prompt="Estimate the stampede: during that 50 ms (0.05 s) reload window at 2,000 req/s, roughly how many identical queries hit the database with no lock?"
-	answer={100}
-	unit="queries"
-	tolerance={0.2}
-	nudge="Every request arriving while the first reload is still in flight also misses. Multiply 2,000 req/s by 0.05 s."
-	explanation="2,000 req/s × 0.05 s = 100 identical queries slamming the database at once."
-/>
-
-Every request that arrives during those 50 ms also misses, and that is about 2,000 × 0.05 = **100 identical queries** hitting the database at the same moment. This is the <Term id="thundering-herd">thundering herd</Term> (also called a cache stampede). With heavier queries or several hot keys expiring together, it can tip a healthy database over. <Src id="wiki-herd" />
+**Step 3, a hot key expires.** One product is on the home page and gets **2,000 requests/s**. When its TTL runs out, the first request misses and starts a 50 ms database read. Every request that arrives during those 50 ms also misses, and that is about 2,000 × 0.05 = **100 identical queries** hitting the database at the same moment. This is the <Term id="thundering-herd">thundering herd</Term> (also called a cache stampede). With heavier queries or several hot keys expiring together, it can tip a healthy database over. <Src id="wiki-herd" />
 
 Three fixes, which you can combine:
 
@@ -188,19 +171,19 @@ Three fixes, which you can combine:
 
 ## In the real world
 
-- **Redis.** Eviction is set by `maxmemory` (the memory cap) and `maxmemory-policy`. The default policy is `noeviction`, which rejects writes when memory is full, so a cache deployment must change it. Common choices are `allkeys-lru` (any key can be evicted), `volatile-lru` (only keys with a TTL), `allkeys-lfu`, and `volatile-ttl` (evict keys closest to expiry). Redis's LRU is approximate: it samples `maxmemory-samples` keys (default 5) and evicts the oldest of the sample, which saves memory and is close to true LRU.
-- **Memcached.** Uses LRU per slab class (memory is split into pools by item size), with a segmented LRU that keeps hot, warm, and cold lists so a burst of one-off reads cannot push out steadily used items. There is no persistence, so every restart is a cold cache.
-- **Facebook's memcache fleet.** Their 2013 paper describes _leases_: on a miss, memcache hands one client a token to refill the key and tells the others to wait briefly. That single mechanism fixes both thundering herds and stale sets from racing writers, and it is the production version of request coalescing.
-- **Caffeine (Java in-process cache).** Uses W-TinyLFU, which combines a small LRU window with a frequency sketch. Its benchmarks show higher hit ratios than plain LRU on most real traces, which is why it replaced Guava's cache in many services.
+- **Redis.** Eviction is set by `maxmemory` (the memory cap) and `maxmemory-policy`. The default policy is `noeviction`, which rejects writes when memory is full, so a cache deployment must change it. Common choices are `allkeys-lru` (any key can be evicted), `volatile-lru` (only keys with a TTL), `allkeys-lfu`, and `volatile-ttl` (evict keys closest to expiry). Redis's LRU is approximate: it samples `maxmemory-samples` keys (default 5) and evicts the oldest of the sample, which saves memory and is close to true LRU. <Src id="redis-eviction" />
+- **Memcached.** Uses LRU per slab class (memory is split into pools by item size), with a segmented LRU that keeps hot, warm, and cold lists so a burst of one-off reads cannot push out steadily used items. There is no persistence, so every restart is a cold cache. <Src id="memcached-protocol" />
+- **Facebook's memcache fleet.** Their 2013 paper describes *leases*: on a miss, memcache hands one client a token to refill the key and tells the others to wait briefly. That single mechanism fixes both thundering herds and stale sets from racing writers, and it is the production version of request coalescing.
+- **Caffeine (Java in-process cache).** Uses W-TinyLFU, which combines a small LRU window with a <Term id="count-min-sketch">frequency sketch</Term> (a compact estimate of how often each key is requested), one of the [probabilistic data structures](/modules/probabilistic-data-structures). Its benchmarks show higher hit ratios than plain LRU on most real traces, which is why it replaced Guava's cache in many services.
 
 ## Trade-offs
 
-| Strategy      | Reads                      | Writes                         | Staleness                    | Failure risk             |
-| ------------- | -------------------------- | ------------------------------ | ---------------------------- | ------------------------ |
-| Cache-aside   | Miss costs 3 trips         | Database only, then delete key | Up to TTL                    | Empty node after restart |
-| Write-through | Fast after first write     | Slower (both stores)           | None                         | Caches data nobody reads |
-| Write-behind  | Fast                       | Fastest                        | None in cache, database lags | Lost writes on crash     |
-| Refresh-ahead | Fast if prediction is good | n/a                            | Low                          | Wasted refreshes         |
+| Strategy | Reads | Writes | Staleness | Failure risk |
+| --- | --- | --- | --- | --- |
+| Cache-aside | Miss costs 3 trips | Database only, then delete key | Up to TTL | Empty node after restart |
+| Write-through | Fast after first write | Slower (both stores) | None | Caches data nobody reads |
+| Write-behind | Fast | Fastest | None in cache, database lags | Lost writes on crash |
+| Refresh-ahead | Fast if prediction is good | n/a | Low | Wasted refreshes |
 
 - **Hit ratio against memory cost.** A bigger cache raises the hit ratio, but with diminishing returns; past the working set, extra memory buys almost nothing.
 - **Freshness against load.** A short TTL keeps data fresh but sends more misses to the database; a long TTL does the opposite. Many teams pick a long TTL plus explicit delete-on-write.
@@ -208,7 +191,7 @@ Three fixes, which you can combine:
 ## Interview tips
 
 - Default to cache-aside with a TTL and LRU eviction, and justify anything else by the read/write mix.
-- On writes, say whether you update or delete the cache entry. Delete, because two writers that both _set_ the cache can finish in the wrong order and leave an old value cached until the TTL runs out. A delete just costs one extra miss.
+- On writes, say whether you update or delete the cache entry. Delete, because two writers that both *set* the cache can finish in the wrong order and leave an old value cached until the TTL runs out. A delete just costs one extra miss.
 - Bring up the thundering herd unprompted when a key is hot, and name request coalescing and TTL jitter as fixes.
 - Quote a hit ratio and translate it into database load, as in the worked example. It shows you understand why the cache exists.
 
@@ -223,43 +206,23 @@ Three fixes, which you can combine:
 
 ### How do you keep the cache consistent with the database?
 
-<FollowUpProbe>
-
 You usually do not make it perfectly consistent; you bound the staleness. Write the database first, then delete the cache key, and give every key a TTL as a safety net in case a delete is lost. If you need tighter guarantees, publish database changes (for example with change data capture from the database log) and have a consumer invalidate keys, so invalidation cannot be skipped by a code path that forgot.
-
-</FollowUpProbe>
 
 ### What if the cache goes down completely?
 
-<FollowUpProbe>
-
-The database takes the full read load, which may be several times what it can handle. Protect it with a circuit breaker or a <Term id="rate-limiting">rate limit</Term> in front of the database, serve stale data from a local in-process cache where acceptable, and run the cache as a replicated cluster so one node failure is not a full outage.
-
-</FollowUpProbe>
+The database takes the full read load, which may be several times what it can handle. Protect it with a [circuit breaker](/modules/handling-failure) or a <Term id="rate-limiting">rate limit</Term> in front of the database, serve stale data from a local in-process cache where acceptable, and run the cache as a replicated cluster so one node failure is not a full outage.
 
 ### LRU or LFU?
 
-<FollowUpProbe>
-
 LRU when popularity shifts quickly (news, feeds, sessions); LFU when a stable set of items stays popular for a long time (product catalogue, configuration). Modern caches such as Caffeine and Redis's `allkeys-lfu` decay old counts so LFU can still adapt.
-
-</FollowUpProbe>
 
 ### How do you cache a key that is too hot for one cache node?
 
-<FollowUpProbe>
-
 Replicate it: store copies under `product:42#1` to `product:42#8` and have readers pick one at random, or keep a tiny in-process cache on each web server for the top few keys. Both spread load that would otherwise land on a single node.
-
-</FollowUpProbe>
 
 ### Should you cache negative results?
 
-<FollowUpProbe>
-
 Yes, briefly. If a key does not exist in the database, cache a "not found" marker with a short TTL, otherwise every request for that missing key goes to the database. This also blunts attackers who request random keys on purpose.
-
-</FollowUpProbe>
 
 ## Go deeper
 

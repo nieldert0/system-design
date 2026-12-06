@@ -2,7 +2,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import { resolve } from '$app/paths';
 	import { studyPlan } from '#lib/study-plan.js';
-	import { findModule, socraticReady, written } from '#lib/content.js';
+	import { findModule, socraticReady } from '#lib/content.js';
 	import { progress } from '#lib/progress-state.svelte.js';
 	import { mastery } from '#lib/mastery-state.svelte.js';
 	import { renderBar } from '#lib/mastery.js';
@@ -97,11 +97,7 @@
 			<li class="flex min-h-10 items-center gap-3 border-b border-ink-5 py-2 text-sm [border-bottom-width:0.5px]">
 				<span class="w-6 shrink-0 text-xs text-ink-11 font-mono tabular-nums">{i + 1}</span>
 				<span class="flex-1">
-					{#if written.has(slug)}
-						<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug })}>{mod.title}</a>
-					{:else}
-						<span class="text-ink-11">{mod.title} <span class="text-xs">· coming soon</span></span>
-					{/if}
+					<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug })}>{mod.title}</a>
 					<span class="block text-xs text-ink-11">{mod.sectionTitle}</span>
 				</span>
 				{#if pct !== null && !done}

@@ -41,7 +41,7 @@ diagnostic:
       - 'Bigger app servers with faster network cards'
       - 'Pre-signed URLs so clients upload to the bucket'
       - 'Compress every video on the app server first'
-      - 'Give clients the bucket''s permanent access keys'
+      - "Give clients the bucket's permanent access keys"
     correct: 1
   - id: diag-3
     difficulty: standard
@@ -220,13 +220,13 @@ probes:
           correct: 0
     correct: 1
     devilsAdvocate:
-      prompt: 'Why not just give the mobile app the bucket''s access keys?'
+      prompt: "Why not just give the mobile app the bucket's access keys?"
       options:
         - 'Anyone who unpacks the app gets full access'
         - 'It is fine if the app code is obfuscated'
       correct: 0
       explanation: 'Credentials shipped to clients can be extracted. A signed URL grants one operation, on one key, for minutes.'
-    microExplanation: 'Choose the key on the server and keep expiries to minutes. Otherwise anyone holding the URL can overwrite other users'' files for days.'
+    microExplanation: "Choose the key on the server and keep expiries to minutes. Otherwise anyone holding the URL can overwrite other users' files for days."
     referenceAnchor: how-it-works
 
   - id: up-2
@@ -263,7 +263,7 @@ probes:
     angle: connect
     difficulty: standard
     type: choice
-    prompt: 'How should the read pattern decide an object''s storage class?'
+    prompt: "How should the read pattern decide an object's storage class?"
     options:
       - text: 'Larger objects always belong in the coldest class'
         misconceptionTag: size-decides
@@ -455,7 +455,8 @@ teachIt:
 capstone:
   title: 'Store uploads for a video-sharing app'
   scenario: 'Users upload short videos averaging 50 MB, 400,000 a day. Today they go through your API servers onto local disks, which fill up and fail on every deploy.'
-  subskills: [storage-model, direct-uploads, durability, sizing, classes-lifecycle]
+  subskills:
+    [storage-model, direct-uploads, durability, sizing, classes-lifecycle]
   stages:
     - type: choice
       prompt: 'Where should the videos and their metadata live?'

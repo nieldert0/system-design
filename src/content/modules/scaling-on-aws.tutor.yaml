@@ -40,7 +40,7 @@ diagnostic:
     options:
       - 'The load balancer strips session cookies'
       - 'TLS ends at the load balancer, not the server'
-      - 'Sessions live in each server''s local memory'
+      - "Sessions live in each server's local memory"
       - 'The servers sit in different Availability Zones'
     correct: 2
   - id: diag-3
@@ -220,7 +220,7 @@ probes:
       - text: 'Every server becomes interchangeable, so none loses users'
     correct: 2
     devilsAdvocate:
-      prompt: 'Doesn''t a single Redis node just become the new single point of failure for logins?'
+      prompt: "Doesn't a single Redis node just become the new single point of failure for logins?"
       options:
         - 'Yes, unless Redis is replicated across AZs with failover'
         - 'No, because sessions can be rebuilt from the database'
@@ -234,7 +234,7 @@ probes:
     angle: predict
     difficulty: standard
     type: choice
-    prompt: 'Sessions are in Redis, but users upload profile photos to the web server''s local disk. Autoscaling adds 3 servers. What do users see?'
+    prompt: "Sessions are in Redis, but users upload profile photos to the web server's local disk. Autoscaling adds 3 servers. What do users see?"
     options:
       - text: 'Photos load on some requests and 404 on others'
       - text: 'Everything works, since sessions are external'
@@ -242,7 +242,7 @@ probes:
         followUp:
           prompt: 'Is a session the only state a server holds? Where does the photo file live?'
           options:
-            - 'On one server''s disk'
+            - "On one server's disk"
             - 'In Redis with the session'
           correct: 0
       - text: 'The load balancer syncs the files between servers'
@@ -455,7 +455,14 @@ teachIt:
 capstone:
   title: 'Grow a photo-sharing app from 50k to 5M users'
   scenario: 'Your photo-sharing app runs on one EC2 instance with a local Postgres database and serves uploaded photos from local disk. It has 50,000 users and is about to be featured on national TV.'
-  subskills: [bottleneck-ladder, stateless-tier, read-scaling, elasticity-and-writes, capacity-math]
+  subskills:
+    [
+      bottleneck-ladder,
+      stateless-tier,
+      read-scaling,
+      elasticity-and-writes,
+      capacity-math,
+    ]
   stages:
     - type: choice
       prompt: 'Before adding more web servers, what must change?'
@@ -486,4 +493,4 @@ capstone:
         - 'Shard the photos table by user'
         - 'Replicas, plus pin writers briefly'
       correct: 2
-      explanation: 'A cache and read replicas scale reads; pinning a writer''s reads to the primary for a few seconds restores read-your-own-writes without giving up replicas.'
+      explanation: "A cache and read replicas scale reads; pinning a writer's reads to the primary for a few seconds restores read-your-own-writes without giving up replicas."

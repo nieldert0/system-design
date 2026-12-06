@@ -2,262 +2,214 @@
 slug: event-driven-architecture
 title: Event-driven architecture
 section: architecture
-upgraded: true
-socratic: true
 readFirst:
   - pub-sub-and-event-streaming
-  - queues-and-back-pressure
-  - handling-failure
+  - monolith-vs-microservices
 sources:
   - id: fowler-eda
     title: Martin Fowler, What do you mean by "Event-Driven"?
     url: https://martinfowler.com/articles/201701-event-driven.html
     license: All rights reserved
     use: reworded
-  - id: richardson-outbox
-    title: Chris Richardson, Microservices Pattern — Transactional Outbox
-    url: https://microservices.io/patterns/data/transactional-outbox.html
+  - id: fowler-es
+    title: Martin Fowler, Event Sourcing
+    url: https://martinfowler.com/eaaDev/EventSourcing.html
     license: All rights reserved
     use: reworded
-  - id: kleppmann-logs
-    title: Jay Kreps, The Log — What every software engineer should know about real-time data's unifying abstraction
-    url: https://engineering.linkedin.com/distributed-systems/log-what-every-software-engineer-should-know-about-real-time-datas-unifying-abstraction
+  - id: fowler-cqrs
+    title: Martin Fowler, CQRS
+    url: https://martinfowler.com/bliki/CQRS.html
     license: All rights reserved
+    use: reworded
+  - id: ms-saga
+    title: Microsoft Azure Architecture Center, Saga distributed transactions pattern
+    url: https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/saga/saga
+    license: CC BY 4.0
     use: reworded
 quiz:
-  - prompt: What is the core architectural difference between synchronous request/response (REST/gRPC) and event-driven architecture (EDA)?
+  - prompt: What is the difference between an event and a command?
     options:
-      - EDA replaces TCP with UDP
-      - In EDA, producers emit immutable facts about what happened to a broker without knowing who consumes them, decoupling services in time and availability
-      - EDA guarantees zero latency
-      - EDA eliminates the need for databases
+      - There is none
+      - An event states a fact that already happened and has any number of listeners; a command asks one specific receiver to do something and can be rejected
+      - Commands are asynchronous and events are synchronous
+      - Events always carry the full entity
     correct: 1
-    explanation: Producers publish domain events (facts) to a broker; consumers subscribe independently, removing temporal coupling and cascading synchronous failures.
-  - prompt: Why is naive dual-writing (`db.save(order); broker.publish(event);`) a classic bug in event-driven systems?
+    explanation: OrderPlaced is a fact; ChargeCard is a request addressed to one service.
+  - prompt: In choreography, who decides what happens after an order is placed?
     options:
-      - Brokers reject JSON payloads
-      - If the process crashes or the network fails after the DB commit and before the publish, the database and downstream consumers silently diverge forever
-      - SQL databases cannot run alongside Kafka
-      - Dual-writing doubles encryption overhead
+      - A central orchestrator
+      - Each service, by reacting to the events it subscribes to
+      - The database
+      - The API gateway
     correct: 1
-    explanation: Without a single atomic boundary (like the transactional outbox pattern), crashes between the DB commit and broker publish lose events.
-  - prompt: How does Event-Carried State Transfer (ECST) differ from lightweight Event Notification?
+    explanation: There is no central coordinator; the flow emerges from subscriptions.
+  - prompt: What does event sourcing store as the source of truth?
     options:
-      - ECST carries the relevant entity fields inside the event payload so consumers can update local read copies without calling back to the producer; Event Notification carries only an ID and requires a callback lookup
-      - ECST uses email instead of Kafka
-      - Event Notification always uses 2PC
-      - They are identical terms
-    correct: 0
-    explanation: ECST removes runtime read coupling back to the producer at the cost of larger events and eventual consistency across local copies.
-  - prompt: What is the role of a Dead-Letter Queue (DLQ) in an event-driven consumer?
-    options:
-      - To delete all events older than 1 minute
-      - To isolate poison-pill events that repeatedly fail processing after retries so they do not block healthy messages in the partition and can be inspected and replayed later
-      - To sort events alphabetically
-      - To replace consumer idempotency
+      - The latest state of each entity
+      - The full ordered sequence of events for each entity, from which current state is derived
+      - Only snapshots
+      - Logs for debugging
     correct: 1
-    explanation: Without a DLQ, one unparseable or buggy message can stall a consumer partition indefinitely.
-  - prompt: When should you prefer **orchestration** over pure **choreography** for a multi-step business workflow?
+    explanation: State is a fold over the events; snapshots are an optimisation.
+  - prompt: In the worked example, an account has 20,000 events and a snapshot every 500 events. How many events must be replayed to load it?
     options:
-      - Never — choreography is always better
-      - When the workflow has complex branching, strict ordering, timeouts, or compensating rollbacks across 4+ services where tracking state across scattered event hops becomes opaque
-      - Only when there is 1 service
-      - Only when using GraphQL
+      - 20,000
+      - At most 499, after loading the latest snapshot
+      - 500 snapshots
+      - None
     correct: 1
-    explanation: Choreography shines for simple fan-out (notifications, analytics); orchestration shines for complex stateful workflows like checkout or onboarding.
+    explanation: Load the snapshot at event 20,000 (or the last multiple of 500) and apply only the events after it.
+  - prompt: The read model lags the write side by 800 ms. A user places an order and the "my orders" page does not show it. What is a reasonable fix?
+    options:
+      - Make every read go through event replay
+      - Return the new order's ID from the command and have the client show it optimistically or read that one order from the write side until the projection catches up
+      - Remove CQRS
+      - Make projections synchronous across all services
+    correct: 1
+    explanation: Read-your-writes is solved locally for the user who wrote; everyone else tolerates the lag.
+  - prompt: The saga has five steps and the business wants one place to see which step each order is on and to change the order of steps. Which style fits?
+    options:
+      - Choreography
+      - Orchestration, with a coordinator that tracks each order's state
+      - Two-phase commit
+      - Polling
+    correct: 1
+    explanation: Orchestration centralises the flow, which helps visibility and change once the flow grows.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
-	import EventDrivenOutboxFlow from '#lib/diagrams/EventDrivenOutboxFlow.svelte';
+	import EventChoreographyFlow from '#lib/diagrams/EventChoreographyFlow.svelte';
 </script>
 
-In a synchronous <Term id="microservices">microservices</Term> chain, `Order Service` calls `Inventory`, then `Billing`, then `Email`, then `Analytics`, then `Loyalty`. If `Email` slows down or crashes, checkout hangs — and every time a new downstream team wants to react to an order, `Order Service` has to change its code and take on a new runtime dependency. **Event-driven architecture (EDA)** flips that dependency: services emit immutable facts (_"Order #42 was placed"_) to an event broker, and downstream consumers subscribe and react independently.
+In an event-driven architecture, services announce facts ("an order was placed") and other services react, instead of calling each other directly. That decouples teams and makes it easy to add new reactions, but it moves complexity into ordering, duplicates, eventual consistency, and seeing what the system actually did.
 
 ## What it is
 
-**Event-driven architecture** is a system style where state changes are broadcast as immutable **events** (past-tense facts like `OrderPlaced`, `PaymentCaptured`, `UserAddressChanged`) over a <Term id="pub-sub">pub/sub</Term> broker or event log (Kafka, RabbitMQ, Amazon EventBridge, NATS). Producers never know — or wait for — who is listening.
+Here is the problem. An order service calls payments, then inventory, then shipping, then email, each over HTTP. Checkout latency is the sum of four calls. If email is down, the order fails even though email does not matter for the order. When the loyalty team wants to award points, they have to get the order team to add a fifth call. Every new feature is a change to the busiest service, and a slow downstream service slows checkout.
 
-Martin Fowler highlights four distinct patterns that teams often lump together under the single label "event-driven": <Src id="fowler-eda" />
+**Event-driven architecture** turns this around. The order service records the order and publishes an **event**, **OrderPlaced**, to a broker such as Kafka or SNS. Payments, inventory, shipping, email, and loyalty each subscribe and react on their own time. The order service no longer knows who they are. <Src id="fowler-eda" />
 
-1. **Event Notification:** The producer emits a tiny signal (`{ "event": "OrderPlaced", "orderId": "ord_42" }`). Interested consumers call back to the producer's API if they need full details. Simple and secure, but creates read-back load spikes on the producer.
-2. **Event-Carried State Transfer (ECST):** The event includes the data consumers need (`orderId`, `items`, `customerEmail`, `totalCents`). Consumers maintain their own local read-only projection so they keep working even if the producer is temporarily offline — trading producer coupling for <Term id="eventual-consistency">eventual consistency</Term> and larger payloads.
-3. **Event Sourcing:** Instead of storing only the latest row (`balance = $120`), the **append-only sequence of events itself** (`+$200`, `-$80`) _is_ the source of truth, and current state is computed by replaying events (with periodic snapshots). Ideal for financial ledgers and audit trails; overkill for ordinary CRUD.
-4. **CQRS (Command Query Responsibility Segregation):** Separating the write model (optimized for validation and invariants) from one or more read models (denormalized views in Postgres, Redis, or Elasticsearch updated asynchronously from events).
+The phrase covers several different patterns, and mixing them up is the most common source of confusion. Martin Fowler lists four: <Src id="fowler-eda" />
 
-Notice that you do **not** need Event Sourcing to build a great event-driven architecture! Most production systems use **Event Notification** or **Event-Carried State Transfer** backed by ordinary relational databases plus the transactional outbox pattern.
+1. **Event notification.** The event says something happened and carries little data ("order 7731 placed"); receivers call back if they need more.
+2. **Event-carried state transfer.** The event carries the data receivers need (items, address, total), so they never call back and can keep their own copy.
+3. **<Term id="event-sourcing">Event sourcing</Term>.** The events are the database: the stored history of events is the source of truth, and current state is computed from it.
+4. **<Term id="cqrs">CQRS</Term>.** Separate models for writes and reads, often fed by events.
+
+This module builds on [pub/sub and event streaming](/modules/pub-sub-and-event-streaming), which covers the broker side: topics, partitions, consumer groups, and replay.
 
 ## How it works
 
-### Solving the dual-write problem with the Transactional Outbox
+### Events versus commands
 
-The single most common production bug in event-driven systems is **naive dual-writing**:
+An **event** is a fact in the past tense: OrderPlaced, PaymentCaptured, StockReserved. It cannot be rejected, because it already happened, and the publisher does not care who listens. A **command** is a request in the imperative: ChargeCard, ReserveStock. It is addressed to one receiver, which may refuse it. <Src id="fowler-eda" />
 
-```text
-1. INSERT INTO orders (...) VALUES (...)   -- commits to Postgres
-2. kafka.publish("OrderPlaced", payload)   -- process crashes or network blips here!
-```
+The distinction matters because it decides the direction of coupling. If the order service publishes "SendConfirmationEmail", it is still deciding what email does, just over a queue. If it publishes "OrderPlaced", the email team decides what to do. Use commands where one service genuinely tells another to act, and events where you are announcing.
 
-Because Postgres and Kafka do not share a single atomic <Term id="transaction">transaction</Term>, a crash between step 1 and step 2 leaves a **ghost order**: the customer's order exists in the database, but Inventory, Billing, and Email never hear about it. Flipping the order (`kafka.publish` first, then `INSERT`) is even worse: if Postgres rolls back, downstream services ship an order that does not exist!
+### Choreography and orchestration
 
-The **Transactional Outbox pattern** fixes this cleanly without slow two-phase commit: <Src id="richardson-outbox" />
+Many business flows span several services, such as charge the card, reserve stock, then book a courier. Each step has its own database, so there is no single transaction across them. The usual answer is a <Term id="saga">saga</Term>: a sequence of local transactions, where each failure triggers **compensating** steps that undo earlier work (refund the card) rather than a rollback. There are two ways to coordinate one. <Src id="ms-saga" />
 
-1. Inside **one local ACID database transaction**, the producer writes the business row (`orders`) AND inserts an event record into an `outbox` table (`event_id`, `aggregate_id`, `event_type`, `payload`, `created_at`). Either both commit or neither does.
-2. A background **CDC connector** (e.g., Debezium reading the database WAL) or a polling relay reads committed `outbox` rows and publishes them to the event broker, marking them published.
-3. Because the relay can crash _after_ publishing to Kafka and _before_ recording its checkpoint, delivery is **at-least-once** — meaning every consumer **must be idempotent**, tracking processed `event_id`s in a `processed_events` table (or using natural idempotency like `UPSERT`).
+- **<Term id="choreography">Choreography</Term>.** No coordinator. Each service listens for events and publishes its own. Payments hears OrderPlaced and publishes PaymentCaptured; inventory hears PaymentCaptured and publishes StockReserved. Easy to start and fully decoupled, but the flow lives nowhere: to know what happens after OrderPlaced you must read every subscriber.
+- **<Term id="orchestration">Orchestration</Term>.** A coordinator (a service or a workflow engine) holds the state of each order and sends commands: "payments, charge", then "inventory, reserve". Each service replies with an event. The flow is in one place, easy to change and to monitor, at the cost of a central component that knows every step.
 
-<EventDrivenOutboxFlow />
+A common rule of thumb: choreography for two or three steps, orchestration once a flow has many steps, branches, or timeouts.
 
-### Idempotent consumers, ordering, and Dead-Letter Queues (DLQs)
+<EventChoreographyFlow />
 
-Once an event lands on the broker, three operational realities immediately show up:
+The diagram shows those stages: the order service appends OrderPlaced without calling anyone, payments and inventory each react on the broker, a rejection drives a compensating refund, and a projection folds the same events into a read model. That last step is CQRS, which the next section explains; the choreography part is the middle of the diagram.
 
-- **Duplicate delivery:** Network timeouts and consumer rebalances guarantee you _will_ see the same event twice. Consumers wrap their business mutation and an `INSERT INTO processed_events (event_id)` (with a `UNIQUE` constraint) inside **one local DB transaction** — the exact mirror image of the outbox! If a duplicate arrives, the unique constraint rejects it cleanly (like an <Term id="idempotency-key">idempotency key</Term>).
-- **Per-entity ordering:** Brokers like Kafka only preserve strict ordering **within a single partition**, never across partitions. Always set the partition key to the entity ID (e.g., `order_id` or `account_id`) so `OrderPlaced` always arrives before `OrderCancelled` for the same order.
-- **Poison pills and DLQs:** Suppose a malformed event triggers a `NullPointerException` in `Email Service`. Retrying forever blocks every healthy order behind it in that partition! Instead, consumers retry transient errors (with exponential backoff), and after `N` failed attempts, route the unprocessable event + stack trace to a **Dead-Letter Queue (DLQ)**, alert on-call, and advance the offset so healthy traffic flows uninterrupted.
+### Event sourcing
 
-<SocraticStep
-label="Catch the hidden coupling in choreography"
-prompt="A team builds an 8-step e-commerce fulfillment pipeline using pure **choreography** (each service listens to the previous service's event and emits the next event, with no central coordinator). Six months later, product asks: 'When payment succeeds but shipping label generation times out after 5 minutes, automatically refund the user and show the exact stuck step in our admin UI.' Why is pure choreography painful here?"
-options={[
-'Business workflow state is scattered across 8 independent services with no single owner for cross-step timeouts, retries, or compensating rollbacks — a central **orchestrator** (e.g., Temporal or a Saga coordinator) makes the flow explicit and observable',
-'Event brokers cannot deliver events to more than 3 services',
-'Choreography requires synchronous HTTP calls between every step'
-]}
-correct={0}
-nudge="Where would you put a 5-minute timeout timer that spans `PaymentCaptured` -> `LabelCreated` when no single service owns the end-to-end workflow?"
-devilsAdvocate={{
-		prompt: 'If orchestration is so clear for complex workflows, why not orchestrate EVERY downstream reaction (including analytics, audit logging, and marketing emails)?',
-		options: [
-			'Because coupling the core checkout orchestrator to every secondary side-effect forces you to modify and redeploy checkout every time Analytics or Marketing adds a new listener; use orchestration for the core stateful saga and choreography (pub/sub fan-out) for independent side-effects',
-			'Because orchestrators cannot call more than 2 services'
-		],
-		correct: 0,
-		note: 'Best-in-class systems hybridize: orchestrate core bounded workflows, and emit domain events for decoupled cross-domain fan-out.'
-	}}
->
+In a normal database, an account row says "balance: 120". In an event-sourced system, the account is stored as its events: Opened, Deposited 100, Deposited 50, Withdrew 30. The balance, 120, is computed by replaying them in order. Events are appended and never updated. <Src id="fowler-es" />
 
-**Choreography** ("every service reacts to events") excels at loose fan-out: sending emails, updating search indexes, feeding analytics. **Orchestration** ("a workflow engine commands steps and tracks state") excels when a multi-step business process needs timeouts, branching, compensating rollbacks, and instant visibility into _"where is Order #42 stuck right now?"_.
+This gives you a perfect audit log, the ability to answer "what was the balance on 3 March?", and the ability to build new views from history later. The costs: loading an entity means replaying its events, so long-lived entities need periodic **snapshots** (store the computed state every N events and replay only the tail), and the event schema can never really change, because old events stay forever and code must still read them.
 
-</SocraticStep>
+Writes need a check to stay consistent. Each append says which version it expects ("append Withdrew 30 if this account is at version 4"), and the store rejects it if someone else appended version 5 first. This is optimistic concurrency, the same idea as compare-and-set.
 
-### Schema evolution and contracts
+### CQRS
 
-When 12 independent teams consume `OrderPlaced`, renaming `total_cents` to `amount` breaks production silently across the company. Mature event-driven organizations treat event schemas as **public APIs**:
+Command Query Responsibility Segregation means using one model for writes (validate the command, append events or update normalised tables) and separate models for reads, shaped for each screen. <Src id="fowler-cqrs" />
 
-- **Schema Registry (Protobuf / Avro / JSON Schema):** Enforces **backward compatibility** (new consumers can read old events from the log) and **forward compatibility** (old consumers ignore new optional fields).
-- **Additive changes only:** Add new optional fields; never rename, delete, or change the type of an existing field in place. For breaking changes, publish a new versioned event type (`OrderPlacedV2`) and run dual-publishing during migration.
+**Projections** read the event stream and update read models: a denormalised "my orders" table, a [search index](/modules/search-and-inverted-indexes), a monthly totals table. Each can live in whatever store suits it. Because projections run after the write, read models are [eventually consistent](/modules/consistency-patterns): there is a gap, usually milliseconds to seconds, before a write is visible on the read side. A projection that has a bug can be fixed and rebuilt from offset 0, the first record in the log.
 
-<SocraticStep
-label="Predict the outbox + CDC failure mode"
-prompt="Your Order Service uses the Transactional Outbox pattern with a Debezium CDC relay publishing to Kafka. The Kafka cluster suffers a 2-minute outage while Postgres stays healthy. What happens to customer checkouts during those 2 minutes, and what happens when Kafka recovers?"
-options={[
-'Checkouts still commit cleanly to Postgres (saving both the order and the outbox row); when Kafka recovers, Debezium resumes from its last WAL offset and drains the 2-minute backlog to consumers with zero lost events',
-'All checkouts fail immediately because Kafka is down',
-'Postgres deletes the uncommitted outbox rows after 30 seconds'
-]}
-correct={0}
-nudge="Trace where the checkout HTTP request actually writes. Does the synchronous checkout path talk to Kafka directly, or only to Postgres?"
->
+CQRS does not require event sourcing, and event sourcing does not strictly require CQRS, but they are often paired, since an event log is hard to query directly.
 
-Because the synchronous checkout path only writes to local Postgres, a broker outage does **not** take down order intake! The outbox acts as a durable buffer; once the broker recovers, the relay catches up from its saved offset (as long as consumers handle the burst with proper <Term id="back-pressure">back pressure</Term>).
+### Publishing reliably
 
-</SocraticStep>
+A service that writes to its database and then publishes to Kafka can crash between the two, leaving the order saved but the event lost. The fix is the <Term id="transactional-outbox">transactional outbox</Term>: write the event into an outbox table in the same database transaction, and let a relay, or a *change data capture* (CDC) tool that reads the database's own change log, publish each row afterwards. Consumers then get each event at least once, so every handler must be idempotent, for example by recording processed event IDs in the same transaction as its own update. [Distributed transactions](/modules/distributed-transactions) compares the outbox with sagas and two-phase commit as ways to keep services consistent.
 
 ## Worked example
 
-You are designing an event-driven **E-Commerce Order Pipeline** handling **2,000 orders/second** at peak flash-sale traffic (normal baseline: 200 orders/sec). Each `OrderPlaced` event is **1.5 KB** (ECST payload) and is consumed independently by **4 consumer groups**: Inventory, Billing, Search/Analytics, and Notifications.
+A shop runs checkout as a choreographed saga across three services: orders, payments, and inventory. Peak load is **1,000 orders per second**.
 
-**Step 1, estimate broker ingress and egress bandwidth.**
+**Step 1, the happy path.** The order service writes the order (status PENDING) and an outbox row in one transaction, about 5 ms. The relay publishes OrderPlaced to Kafka within about 100 ms. Payments charges the card through the card network, about 300 ms, and publishes PaymentCaptured. Inventory reserves stock, about 20 ms, and publishes StockReserved. The order service hears it and marks the order CONFIRMED. End to end that is roughly 0.5 seconds, but checkout itself returns after the first 5 ms with "order received". In the call-chain version, the user waited for all of it, and any one service being down failed the order.
 
-- **Ingress (producer -> broker):** `2,000 events/s × 1.5 KB = 3 MB/s` (trivial for a single Kafka broker, which handles hundreds of MB/s).
-- **Egress (broker -> 4 consumer groups):** `4 × 3 MB/s = 12 MB/s` (plus replication factor 3 internally = `6 MB/s` intra-cluster).
+**Step 2, a failure.** For 2% of orders, inventory finds the item out of stock, so 20 orders per second. It publishes StockRejected. Payments has already captured the money, so it must compensate: it listens for StockRejected and issues a refund, then publishes PaymentRefunded. The order service marks the order CANCELLED. There is a window of about a second when money was taken for an order that will be cancelled; the business has to accept that or reserve stock before charging (reorder the saga).
 
-**Step 2, size Kafka partitions for consumer parallelism.** Suppose the slowest consumer (`Notifications`, calling external email/push APIs) takes **25 ms** per event per worker thread, meaning one single consumer instance processes `1,000 ms / 25 ms = 40 events/sec`. Because Kafka assigns at most **one consumer instance per partition** within a consumer group, your partition count sets the hard ceiling on horizontal parallelism.
+**Step 3, a duplicate.** Inventory crashes after reserving stock but before committing its Kafka offset. On restart it reads PaymentCaptured for order 7731 again. Because it stored "processed event e-889" in the same transaction as the reservation, it sees the duplicate and skips it. Without that, it would reserve two units.
 
-<Checkpoint
-	prompt="If each Notifications consumer instance processes 40 events/sec and must keep up with 2,000 events/sec peak traffic without building lag, what is the minimum number of topic partitions needed?"
-	answer={50}
-	unit="partitions"
-	tolerance={0.05}
-	nudge="Divide peak throughput (2,000 events/sec) by per-consumer throughput (40 events/sec)."
-	explanation="`2,000 / 40 = 50` partitions (in practice, round up to 64 partitions to leave headroom for growth and uneven key skew)."
-/>
+**Step 4, event sourcing the wallet.** Customers also have a store-credit wallet, event sourced. A heavy user's wallet has **20,000 events**. Replaying them at, say, 1 µs each takes 20 ms, too slow on every request. With a snapshot every 500 events, loading means reading one snapshot and at most 499 events, under 1 ms.
 
-**Step 3, trace partition keys, idempotency, and DLQ.**
+**Step 5, the read side.** The "my orders" page reads from a projection in a separate database. Its lag is normally **about 800 ms**. A user who places an order and immediately opens the page would not see it. The fix is local: the checkout response includes the order ID, and the client shows it as "processing" until the projection includes it. Other users never notice the lag.
 
-- **Partition key:** `order_id` (or `customer_id` if per-customer ordering matters) — ensuring `OrderPlaced`, `OrderPaid`, and `OrderCancelled` for the same order always land on the same partition in strict order.
-- **Outbox throughput:** `2,000 inserts/s` into Postgres `outbox` alongside `orders`. Debezium streams the WAL in ~20 ms end-to-end without running expensive `SELECT ... FOR UPDATE` polling queries against Postgres.
-- **Poison-pill isolation:** If one malformed notification payload fails 3 retries (1 s, 4 s, 16 s backoff), the consumer publishes it to `orders.notifications.dlq` with the error stack trace and commits the offset, keeping all other 1,999 orders/sec moving on time.
+**Step 6, visibility.** Support asks "why is order 7731 stuck?". With choreography, the answer is spread across three services' logs. Tagging every event with the order ID and a trace ID, and using [distributed tracing](/modules/observability), makes the flow searchable. When the flow grows to six steps with timeouts ("cancel if the courier is not booked in 30 minutes"), the team moves to an orchestrator that records each order's step in one table.
 
 ## In the real world
 
-- **LinkedIn & Apache Kafka.** LinkedIn created Kafka specifically to replace an unmaintainable tangle of point-to-point ETL and RPC pipelines with a single immutable distributed event log feeding search indexing, newsfeed updates, metrics, and Hadoop analytics independently. <Src id="kleppmann-logs" />
-- **Stripe & Webhook / Ledger Events.** Stripe models every payment lifecycle step (`payment_intent.succeeded`, `charge.dispute.created`) as immutable, strongly typed, idempotent events with unique `evt_...` IDs, automatic retries with exponential backoff, and out-of-order safety so merchants can build resilient billing workflows.
-- **Uber (Cadence / Temporal) & Hybrid EDA.** Uber learned firsthand that pure choreography across dozens of trip-lifecycle microservices became impossible to debug when edge-case timeouts occurred. They built Cadence (now open-source **Temporal**) to **orchestrate** durable stateful workflows while still using Kafka for asynchronous analytics, pricing signals, and cross-domain event fan-out.
-- **Debezium + Transactional Outbox.** Widely adopted across fintech and e-commerce stacks (Shopify, Nubank, Grab) to bridge ACID PostgreSQL/MySQL transactions with Kafka streams without dual-write data loss.
+- **Kafka with the outbox via Debezium.** A common stack: services write outbox rows, Debezium reads the database's change log and publishes to Kafka topics, and consumers are idempotent by event ID.
+- **Temporal and AWS Step Functions.** Workflow engines for orchestration. Temporal keeps a durable history of each workflow and replays it to rebuild state after a crash; Step Functions defines the flow as a state machine with built-in retries and timeouts per step.
+- **EventStoreDB (now Kurrent).** A database built for event sourcing, with a stream per entity and an expected-version check on every append for optimistic concurrency.
+- **Amazon EventBridge.** A managed event bus with rules that route events by their content to targets, and a schema registry; good for choreography across AWS services and SaaS sources.
 
 ## Trade-offs
 
-- **Temporal decoupling & extensibility vs. eventual consistency & debugging complexity.** Adding a 5th consumer (say, Fraud Detection) requires zero changes to `Order Service`, and a slow consumer cannot crash checkout. The price is <Term id="eventual-consistency">eventual consistency</Term> (users may briefly see stale views) and harder end-to-end debugging unless you propagate correlation/trace IDs (<Term id="distributed-tracing">distributed tracing</Term>) inside every event header.
-- **Event Notification vs. Event-Carried State Transfer (ECST).** Thin notifications keep payloads tiny and avoid stale copied data, but force every consumer to hammer the producer's API on bursts. Fat ECST events give consumers autonomy and resilience during producer outages, at the cost of larger messages, schema governance, and local stale copies.
-- **Choreography vs. Orchestration.** Choreography avoids a central coordinator and keeps simple fan-out ultra-loose; orchestration prevents "distributed pinball" when multi-step workflows need timeouts, ordering, and compensating rollbacks.
-- **Polling Outbox vs. WAL-based CDC (Debezium).** Polling is dead simple to deploy (just a cron/worker querying `WHERE published = false`) but adds DB read load and polling latency; CDC tails the database WAL with sub-50 ms latency and near-zero query overhead, at the cost of operating Kafka Connect + Debezium.
+- **Decoupling against visibility.** Adding a consumer is free, but the end-to-end flow is no longer in any one place. Tracing and event catalogues become mandatory.
+- **Availability against consistency.** Checkout succeeds while downstream services are down, but the system is eventually consistent and needs compensations instead of rollbacks.
+- **Event sourcing gives history, and costs simplicity.** Audits and time travel are free; schema changes, snapshots, and GDPR deletion (you cannot delete an event, so you encrypt personal data and delete the key) are hard.
+- **CQRS gives fast reads, and costs lag.** Each read model is tuned for its screen, at the cost of replication lag and more moving parts.
 
 ## Interview tips
 
-- **Always name the Dual-Write Problem and the Transactional Outbox** the moment a service needs to update a database AND emit an event — interviewers actively look for this.
-- **State "at-least-once delivery + idempotent consumers" as your default.** Explain _how_ idempotency works in practice (`processed_events` unique `event_id` in the same local DB transaction, or monotonic version checks).
-- **Clarify Choreography vs. Orchestration** explicitly: use orchestration (Saga/Temporal) for complex stateful workflows with rollbacks, and choreography (pub/sub) for decoupled side-effects (emails, search indexing, analytics).
-- **Mention Schema Registry + Dead-Letter Queues + Distributed Tracing (`trace_id` in event headers)** to show you know how to operate EDA safely in production.
+- Use events when one action triggers several independent reactions or when you need resilience to slow downstream services. Use plain calls when the caller needs the answer to continue.
+- Name your events in the past tense and say whether they carry state.
+- When a flow spans services, say "saga", and say whether it is choreographed or orchestrated, and why.
+- Always mention the outbox for publishing and idempotent consumers for receiving.
 
 **Common mistakes:**
 
-- **Calling `db.save()` and `kafka.send()` sequentially** and assuming both always succeed together.
-- **Assuming Kafka gives global ordering across all partitions** instead of per-partition ordering keyed by entity ID.
-- **Retrying a poison-pill event infinitely in place**, halting the entire partition for every other user.
-- **Using full Event Sourcing everywhere** when a standard relational table + Transactional Outbox gives 95% of the benefit with 10% of the complexity.
+- Calling a command an event ("SendEmail" on a topic) and recreating the coupling.
+- Using event sourcing for a whole system when only one area (money, inventory) needs history.
+- Forgetting the compensating step for each saga step that has a side effect.
+- Ignoring read-your-writes: the user who just wrote sees stale read models.
 
 ## Common follow-up questions
 
-### How do you debug or trace a single user request that hops across 6 asynchronous services?
+### How do you keep events in order?
 
-<FollowUpProbe>
+Only where it matters, which is usually per entity. Key the topic by order ID or account ID so all events for one entity go to one partition in order. Global order across entities is rarely needed and very expensive.
 
-Propagate a **W3C Trace Context (`traceparent` / `correlation_id`)** inside the **headers** of every emitted event (not just HTTP headers). When each consumer pulls a message from Kafka or RabbitMQ, it extracts the `trace_id`, starts a child span in OpenTelemetry/Jaeger/Datadog, and forwards the same `trace_id` on any downstream events it emits. That stitches synchronous API calls and asynchronous queue hops into one unified end-to-end flame graph.
+### How do you change an event's schema?
 
-</FollowUpProbe>
+Treat events as a public API. Add optional fields only, never change the meaning of an existing field, and use a schema registry to reject incompatible changes. For a breaking change, publish a new event version alongside the old one until all consumers move. Event-sourced systems also use **upcasters** that convert old stored events to the new shape when they are read.
 
-### Can you get "exactly-once" processing in an event-driven architecture?
+### How do you delete personal data from an event-sourced system?
 
-<FollowUpProbe>
+You do not rewrite events. Store personal fields encrypted with a key per user, and delete the key on a deletion request ("crypto-shredding"). The events stay, but the personal data in them is unreadable.
 
-Across network boundaries and external side effects (like sending an email or charging a card), true end-to-end exactly-once _delivery_ is impossible due to crash/timeout ambiguity. Instead, production systems achieve **effectively-once processing** by combining **at-least-once delivery** (Transactional Outbox + broker acks) with **idempotent consumers** (deduplicating `event_id` atomically in the consumer's database, or passing deterministic idempotency keys to external APIs like Stripe). Kafka's own "exactly-once semantics" (EOS) only applies inside Kafka-to-Kafka stream pipelines.
+### Choreography or orchestration for a 7-step onboarding flow?
 
-</FollowUpProbe>
+Orchestration. With seven steps, branches, and timeouts, choreography spreads the logic across seven services and makes it hard to answer "where is this user stuck?". An orchestrator holds each instance's state, retries each step, and runs compensations in order.
 
-### What if events arrive out of order (e.g. `UserUpdated v2` arrives before `UserUpdated v1`)?
+### Is event-driven the same as asynchronous messaging?
 
-<FollowUpProbe>
-
-First, partition by entity ID (`user_id`) so the broker delivers events for the same entity in strict order on a single partition. Second, as defense-in-depth (for replays, multi-region merges, or broker migrations), stamp every event with a **monotonic entity version or timestamp** and apply a conditional upsert on the consumer (`UPDATE users_view SET ... WHERE user_id = ? AND version < ?`), silently discarding any stale older event.
-
-</FollowUpProbe>
-
-### How do you safely replay events from a Dead-Letter Queue (DLQ) without corrupting newer state?
-
-<FollowUpProbe>
-
-Never blindly dump DLQ messages back onto the main topic! First inspect the failure reason, deploy the consumer bug fix (or patch the malformed payload), and ensure the consumer enforces **idempotency** (`processed_events`) AND **version/staleness checks** (so a 3-hour-old replayed `AddressUpdated v4` cannot overwrite a newer `AddressUpdated v5` that already succeeded). Then drain the DLQ at a rate-limited pace through a replay worker while monitoring error rates.
-
-</FollowUpProbe>
+No. You can send commands asynchronously through a queue, which is messaging but not event-driven. Event-driven means the publisher announces facts and does not decide who reacts.
 
 ## Go deeper
 
-- [Martin Fowler: What do you mean by "Event-Driven"?](https://martinfowler.com/articles/201701-event-driven.html): the clearest taxonomy separating Event Notification, Event-Carried State Transfer, Event Sourcing, and CQRS.
-- [Chris Richardson: Pattern — Transactional Outbox](https://microservices.io/patterns/data/transactional-outbox.html): concise reference on eliminating dual-write bugs via local ACID outbox tables and CDC/polling relays.
-- [Jay Kreps: The Log — What every software engineer should know about real-time data's unifying abstraction](https://engineering.linkedin.com/distributed-systems/log-what-every-software-engineer-should-know-about-real-time-datas-unifying-abstraction): foundational essay on append-only event logs and decoupled data architectures.
+- [Martin Fowler, What do you mean by "Event-Driven"?](https://martinfowler.com/articles/201701-event-driven.html): the four patterns that hide behind the phrase and when each fits.
+- [Microsoft, Saga pattern](https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/saga/saga): choreography and orchestration compared, with compensating transactions.
+- [Martin Fowler, Event Sourcing](https://martinfowler.com/eaaDev/EventSourcing.html): the original description, with snapshots and replay.
+- [Microservices.io, Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): why publishing after a commit is unsafe and how the outbox fixes it.

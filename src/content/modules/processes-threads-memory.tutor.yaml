@@ -4,7 +4,7 @@ subskills:
   - id: proc-vs-thread
     title: Processes vs threads
     sectionAnchor: how-it-works
-    intro: 'Processes have their own memory and fail alone; threads share one process''s memory, so they are cheaper but need locks and share its fate. fork uses copy-on-write, and green threads multiplex many tasks onto few OS threads.'
+    intro: "Processes have their own memory and fail alone; threads share one process's memory, so they are cheaper but need locks and share its fate. fork uses copy-on-write, and green threads multiplex many tasks onto few OS threads."
   - id: scheduling
     title: Scheduling and context switches
     sectionAnchor: how-it-works
@@ -12,7 +12,7 @@ subskills:
   - id: memory
     title: Virtual memory, swap and OOM
     sectionAnchor: how-it-works
-    intro: 'RSS is what is really in RAM. Running short causes swapping, which makes a server slow with idle CPU; running out triggers the OOM killer, which kills a process with no chance to log, including at a container''s limit.'
+    intro: "RSS is what is really in RAM. Running short causes swapping, which makes a server slow with idle CPU; running out triggers the OOM killer, which kills a process with no chance to log, including at a container's limit."
   - id: concurrency-models
     title: Concurrency models
     sectionAnchor: how-it-works
@@ -20,7 +20,7 @@ subskills:
   - id: capacity
     title: Sizing a server
     sectionAnchor: worked-example
-    intro: 'Concurrency is rate × latency (Little''s law). CPU need is rate × CPU time per request. Memory is concurrency slots × memory per slot. Choose the model that fits all three.'
+    intro: "Concurrency is rate × latency (Little's law). CPU need is rate × CPU time per request. Memory is concurrency slots × memory per slot. Choose the model that fits all three."
 
 diagnostic:
   - id: diag-1
@@ -41,7 +41,7 @@ diagnostic:
       - 'Extra threads only add context switches'
       - 'Threads cannot run on more than one core'
       - 'The OS limits each job to 8 threads'
-      - 'Each thread doubles the job''s memory'
+      - "Each thread doubles the job's memory"
     correct: 0
   - id: diag-3
     difficulty: standard
@@ -108,7 +108,7 @@ probes:
     type: choice
     prompt: 'Spot the flaw: "Our threads all do `count = count + 1` on a shared counter. Since they share memory, no lock is needed."'
     options:
-      - text: 'Threads cannot read each other''s variables at all'
+      - text: "Threads cannot read each other's variables at all"
         misconceptionTag: no-sharing
         followUp:
           prompt: 'Do threads in one process share its memory?'
@@ -398,7 +398,7 @@ teachIt:
         - '"Threads share memory, so a crash in one usually takes down the whole process."'
         - '"Threads have separate memory, so a crash in one never affects the others."'
       correct: 1
-      explanation: 'Threads share their process''s memory; only processes are isolated.'
+      explanation: "Threads share their process's memory; only processes are isolated."
   scheduling:
     prompt: 'Explain how the OS shares cores between threads and why more threads is not always faster.'
     rubric:
@@ -450,7 +450,7 @@ teachIt:
         - '"Concurrency is requests per second; latency does not matter."'
         - '"Concurrency is requests per second times seconds per request."'
       correct: 0
-      explanation: 'Little''s law: slower requests mean more of them in flight at once.'
+      explanation: "Little's law: slower requests mean more of them in flight at once."
 
 capstone:
   title: 'Size the workers for an image-tagging API'

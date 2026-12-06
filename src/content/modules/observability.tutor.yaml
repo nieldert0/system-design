@@ -124,7 +124,7 @@ probes:
             - 'Yes, all from one request'
             - 'No, each is unique'
           correct: 0
-      - text: 'So a slow trace leads to that request''s logs'
+      - text: "So a slow trace leads to that request's logs"
     correct: 2
     microExplanation: 'The trace ID is the join key between signals: from a slow span you can pull up exactly the log lines that request wrote, across every service.'
     referenceAnchor: how-it-works
@@ -158,7 +158,7 @@ probes:
     devilsAdvocate:
       prompt: 'The worker processes a batch of 100 messages from 100 requests. Should its span join one trace?'
       options:
-        - 'Yes, pick the first message''s trace for it'
+        - "Yes, pick the first message's trace for it"
         - 'No; link it to all 100 traces instead'
       correct: 1
       explanation: 'A batch belongs to many traces. OpenTelemetry span links let one span point at several parent contexts.'
@@ -180,7 +180,7 @@ probes:
             - 'One operation'
             - 'A whole day'
           correct: 0
-      - text: 'One operation''s timing and attributes'
+      - text: "One operation's timing and attributes"
       - text: 'The CPU and memory use of one server'
         misconceptionTag: span-host
         followUp:
@@ -455,7 +455,8 @@ teachIt:
 capstone:
   title: 'Set up observability for a checkout platform'
   scenario: 'Checkout spans 6 services and a queue that sends receipts. It serves 200 million requests a month. Users report occasional hangs, but dashboards look green.'
-  subskills: [three-signals, tracing-and-propagation, percentiles, slos-and-burn-rate]
+  subskills:
+    [three-signals, tracing-and-propagation, percentiles, slos-and-burn-rate]
   stages:
     - type: choice
       prompt: 'Dashboards show average latency 70 ms. What do you check first?'

@@ -2,8 +2,6 @@
 slug: approach-a-design-interview
 title: How to approach a design interview
 section: start-here
-upgraded: true
-socratic: true
 readFirst: []
 sources:
   - id: primer
@@ -54,7 +52,7 @@ quiz:
     explanation: Every component should be added to fix a bottleneck the numbers expose. With 100 reads per write and popular links, the read path is that bottleneck.
   - prompt: The interviewer asks "why not just use a cache?" What makes a strong answer?
     options:
-      - 'Caches are always good.'
+      - "Caches are always good."
       - Name what the cache improves, what it costs, and when you'd add it
       - Refuse to change the design
       - Add three more caches
@@ -73,17 +71,12 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import InterviewGrowsFlow from '#lib/diagrams/InterviewGrowsFlow.svelte';
 </script>
 
 A design interview is a conversation you lead. Work through four steps: scope the problem, sketch a high-level design, go deep on the core parts, then scale it. Every box you draw should be there because a number or a requirement put it there.
 
 ## What it is
-
->
 
 Here is the failure this module is about. A candidate hears "design a URL shortener", says "sure", and draws a load balancer, Kafka, three databases and a cache in the first two minutes. Twenty minutes later the interviewer asks how many links a day it stores, and the candidate does not know, so nobody can tell whether any of those boxes were needed. The design might even be fine, but it reads as memorised, and the interviewer has learned nothing about how the candidate thinks.
 
@@ -115,7 +108,7 @@ Questions that usually change the design:
 - How many users, and how many requests per second at peak?
 - How much data is stored, and for how long?
 - What is the read to write ratio?
-- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere?
+- How fresh must reads be? Is it acceptable for a new link to take a second to work everywhere? (See [consistency patterns](/modules/consistency-patterns).)
 - What are the inputs and outputs of the system?
 
 Write the answers where the interviewer can see them. They are the numbers you will design against, and you will refer back to them in step 4. Then turn them into a quick estimate: requests per second, storage per year, network bandwidth. [Back-of-the-envelope numbers](/modules/back-of-the-envelope) covers the method.
@@ -124,19 +117,19 @@ Scope out explicitly what you will not cover ("I'll skip analytics and user acco
 
 ### Step 2: Create a high-level design
 
-Sketch the main components and the connections between them, and justify each one. <Src id="primer" /> The first sketch is usually small: clients, a <Term id="load-balancer">load balancer</Term>, a few application servers and a database. Make it work end to end first: trace one write and one read through it, say what each box does with the request, and name the API calls (`POST /links`, `GET /{code}`).
+Sketch the main components and the connections between them, and justify each one. <Src id="primer" /> The first sketch is usually small: clients, an application server and a database. Make it work end to end first: trace one write and one read through it, say what each box does with the request, and name the API calls (`POST /links`, `GET /{code}`).
 
 The goal of this step is a design that is correct for the requirements, not one that is already big. If the estimate says 50 requests per second, one server and one database may genuinely be the right answer, and saying so shows judgement.
 
 ### Step 3: Design the core components
 
-Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering; for a feed it would be how the timeline is assembled.
+Go into detail on the parts that make this system different from every other system. <Src id="primer" /> For a URL shortener that means how the short code is generated (a counter encoded in <Term id="base62">base62</Term>, or a hash of the URL), how collisions are avoided, what the table looks like, and how a code is looked up on redirect. For a chat app it would be message delivery and ordering, which [designing a chat system](/modules/chat-system) goes into; for a feed it would be how the timeline is assembled.
 
 Let the interviewer steer here. If they ask about one component, go deep on it, then come back to the structure.
 
 ### Step 4: Scale the design
 
-Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of stateless servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path.
+Find the bottlenecks, given the constraints from step 1, and address them. <Src id="primer" /> Walk the request path and ask, for each box, what breaks first at the target load. The usual tools are <Term id="horizontal-scaling">horizontal scaling</Term> of <Term id="stateless">stateless</Term> servers behind a load balancer, a <Term id="cache">cache</Term> in front of hot reads, <Term id="replication">replication</Term> for read capacity and availability, database <Term id="sharding">sharding</Term> once one database cannot hold the data or the writes, and a <Term id="message-queue">message queue</Term> to move slow work off the request path, with the caching choices themselves laid out in [where to cache](/modules/where-to-cache).
 
 For each one, say which bottleneck it fixes and what it costs. Everything is a trade-off. <Src id="primer" /> [Performance vs scalability](/modules/performance-vs-scalability) explains how to tell a slow request from a system that cannot take more load, which is the first question of this step, and [Latency vs throughput](/modules/latency-vs-throughput) gives you the vocabulary to state targets.
 
@@ -149,15 +142,6 @@ For a 45-minute interview, a workable split is about 5 to 10 minutes on step 1, 
 ## Worked example
 
 Here is the URL shortener run through the four steps with real numbers, as a candidate might say it.
-
-<Checkpoint
-	prompt="Before reading Step 1's math: 100M new links/month (~2.5M seconds/month) with a 100:1 read-to-write ratio. Roughly how many redirects/s is the average read rate?"
-	answer={4000}
-	unit="reads/s"
-	tolerance={0.2}
-	nudge="First divide 100M by 2.5M to get writes/s (40/s). Now multiply by 100 reads per write."
-	explanation="100M / 2.5M ≈ 40 writes/s; × 100 reads per write ≈ 4,000 reads/s average (~20,000/s peak) — proving reads dominate."
-/>
 
 **Step 1, requirements (7 minutes).** The candidate asks and the interviewer answers:
 
@@ -180,7 +164,7 @@ The candidate says the conclusion out loud: "Writes are small. Reads dominate, 1
 
 **Step 3, core components (12 minutes).** The candidate picks a counter-based code: each app server reserves a block of 1,000 IDs from the database at a time and encodes each ID in base62, so codes never collide and servers do not need to coordinate per request. The table is `links(code PRIMARY KEY, long_url, created_at, expires_at)`, and the redirect is a single primary-key lookup. The interviewer asks about 301 vs 302: a 301 (permanent) is cached by browsers, which cuts load but hides repeat visits from any future analytics; the candidate picks 302 (temporary) to keep the option open and notes the cost.
 
-**Step 4, scale (12 minutes).** At 20,000 redirects per second at peak, one database doing primary-key reads at maybe 5,000 per second is the bottleneck. The candidate adds a cache: if 20% of links get 80% of traffic, caching recent and popular codes in memory gives a <Term id="hit-ratio">hit ratio</Term> around 90%, so the database sees about 2,000 reads per second. Read replicas cover the rest and survive a node loss. Writes, at 200 per second, need no sharding; 3 TB over five years fits on one primary with replicas, and the candidate mentions sharding by code as the next step if growth is ten times higher. Last, the candidate names what fails first next: "If the cache cluster goes down, the database sees all 20,000 reads, so I'd run the cache replicated and rate-limit cache misses."
+**Step 4, scale (12 minutes).** At 20,000 redirects per second at peak, one database doing primary-key reads at maybe 5,000 per second is the bottleneck. The candidate adds a cache: if 20% of links get 80% of traffic, caching those popular codes plus the most recent ones gives a <Term id="hit-ratio">hit ratio</Term> around 90%, so the database sees about 2,000 reads per second. Read replicas cover the rest and survive a node loss. Writes, at 200 per second, need no sharding; 3 TB over five years fits on one primary with replicas, and the candidate mentions sharding by code as the next step if growth is ten times higher. Last, the candidate names what fails first next: "If the cache cluster goes down, the database sees all 20,000 reads, so I'd run the cache replicated and rate-limit cache misses."
 
 The whole design came from the numbers in step 1. That is what the interviewer wanted to see. [The URL shortener case study](/modules/url-shortener) goes much deeper on the same problem.
 
@@ -219,35 +203,19 @@ The whole design came from the numbers in step 1. That is what the interviewer w
 
 ### What if the interviewer gives you no numbers?
 
-<FollowUpProbe>
-
 Propose them and ask for confirmation: "I'll assume 10 million daily users and 10 actions each, so about 1,000 requests per second, peaking at 5,000. Does that sound right?" An interviewer who wanted different numbers will say so. Never design without any scale at all.
-
-</FollowUpProbe>
 
 ### How do you handle a part of the design you don't know well?
 
-<FollowUpProbe>
-
 Say so briefly, reason from first principles, and describe the properties you need rather than a product name: "I need a store with fast key lookups and replication; something like DynamoDB or Cassandra would fit, but the key point is a partitioned key-value store." Interviewers value honest reasoning far more than confident guessing.
-
-</FollowUpProbe>
 
 ### The interviewer changes a requirement halfway. What now?
 
-<FollowUpProbe>
-
 Treat it as a gift: it is a scaling or trade-off question in disguise. Restate the new requirement, say which part of your design it breaks, and change only that part. "If links must work in all regions within 100 ms, a single-region database no longer works, so I'd replicate reads to each region and accept a short delay before new links work everywhere."
-
-</FollowUpProbe>
 
 ### How do you know when to stop going deep?
 
-<FollowUpProbe>
-
 When you have explained how the component meets its requirement and named its main trade-off, stop and offer a choice: "I can go deeper on ID generation, or move on to scaling. Which is more useful?" That keeps the interviewer in control of depth and you in control of the clock.
-
-</FollowUpProbe>
 
 ## Go deeper
 

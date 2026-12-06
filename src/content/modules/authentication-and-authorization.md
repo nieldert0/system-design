@@ -2,8 +2,6 @@
 slug: authentication-and-authorization
 title: Authentication and authorization
 section: security
-upgraded: true
-socratic: true
 readFirst:
   - security-basics
   - http-https-tls
@@ -63,285 +61,238 @@ sources:
     url: https://en.wikipedia.org/wiki/Role-based_access_control
     license: CC BY-SA 4.0
     use: reworded
+  - id: rfc9700
+    title: RFC 9700, Best Current Practice for OAuth 2.0 Security
+    url: https://datatracker.ietf.org/doc/html/rfc9700
+    license: IETF Trust
+    use: reworded
+  - id: aws-cognito-tokens
+    title: "Amazon Cognito user pool token lifetimes"
+    url: https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-with-identity-providers.html
+    license: cited
+    use: reworded
+
+  - id: keycloak-admin
+    title: "Keycloak Documentation, Server Administration Guide"
+    url: https://www.keycloak.org/docs/latest/server_admin/
+    license: cited
+    use: reworded
+  - id: google-oidc
+    title: "Google Identity, OpenID Connect"
+    url: https://developers.google.com/identity/openid-connect/openid-connect
+    license: cited
+    use: reworded
+  - id: zanzibar-paper
+    title: "Google Research, Zanzibar: Google’s Consistent, Global Authorization System"
+    url: https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/
+    license: cited
+    use: reworded
 quiz:
   - prompt: What is the difference between authentication and authorization?
     options:
-      - Authentication checks who you are; authorization checks what you may do
-      - Authentication is for APIs; authorization is for websites
-      - Authorization always comes first
-      - They are the same
-    correct: 0
-    explanation: Prove identity first, then check permissions on each action.
-  - prompt: With server-side sessions, what does the browser hold?
-    options:
-      - The whole user record
-      - Nothing
-      - The user's password
-      - A random session ID in a cookie; the data lives on the server
-    correct: 3
-    explanation: The server looks the ID up in a session store, often Redis.
+      - Authentication runs on every request; authorization runs once at login
+      - Authentication proves identity; authorization decides what that identity may do
+      - Authentication is for services; authorization is only for people
+      - They are the same step, just named differently
+    correct: 1
+    explanation: Prove identity first, then check permissions. Authentication happens once at login (or per request via a token); authorization happens on every action against a specific object.
   - prompt: Why can any service verify a JWT without calling the auth server?
     options:
       - JWTs never expire
       - JWTs are encrypted with the user's password
-      - The token is signed, so a service with the key can check it was not changed
+      - The token is signed, so a service with the public key can check who issued it and that it was not changed
       - Every service stores every token
     correct: 2
     explanation: The signature proves who issued it; the claims say who the user is and when it expires.
-  - prompt: What is the main weakness of long-lived JWTs?
-    options:
-      - They are too small
-      - They are hard to revoke before they expire
-      - They cannot hold a user ID
-      - They only work in Java
-    correct: 1
-    explanation: Use short-lived access tokens plus refresh tokens, or a deny list.
-  - prompt: What is OAuth 2.0 for?
-    options:
-      - Letting a user grant an app limited access to their data on another service without sharing their password
-      - Encrypting disks
-      - Load balancing
-      - Hashing passwords
-    correct: 0
-    explanation: OAuth is about delegated authorization; OpenID Connect adds login on top.
   - prompt: What does OpenID Connect add to OAuth 2.0?
     options:
-      - Rate limiting
-      - A database
-      - Payment processing
+      - A shared session cookie between apps
+      - Stronger encryption of the access token
+      - Rate limits on the token endpoint
       - An ID token that tells the app who the user is
     correct: 3
-    explanation: OIDC is an identity layer, used for "Sign in with ..." buttons.
+    explanation: OAuth delegates access; OIDC adds an identity layer on top. The ID token is the JWT that says who logged in and when, which is what "Sign in with ..." buttons use.
   - prompt: In role-based access control, permissions are attached to...
     options:
-      - Each HTTP request individually
-      - Database tables only
+      - Each individual object, one rule at a time
+      - Database tables, as table grants
       - Roles, and users are given roles
-      - IP addresses
+      - IP address ranges
     correct: 2
-    explanation: e.g. an "editor" role can publish; users get the role instead of each permission.
+    explanation: For example, an "editor" role can publish; users get the role instead of each permission, which makes it easy to audit who can do what.
+  - prompt: "In the worked example, access tokens live 15 minutes. An admin disables a user at 10:00 whose token was issued at 9:58. Without a deny list, until when can that token still call APIs?"
+    options:
+      - Not at all, it stops at 10:00
+      - Until 10:13, when the token's exp passes
+      - Until the refresh token expires in 30 days
+      - Forever
+    correct: 1
+    explanation: Services check the signature and exp locally, so a revoked user keeps access until exp. The refresh will fail, but the current token works for up to 13 more minutes.
+  - prompt: An app asks for read-only access to a user's calendar. Why does OAuth issue a scoped access token rather than have the app store the user's password and read whatever it likes?
+    options:
+      - Access tokens are shorter than passwords
+      - A scope limits the app to the permission the user granted, so a compromised app cannot read mail or delete events
+      - Passwords cannot be sent over TLS
+      - Scopes make the token expire sooner
+    correct: 1
+    explanation: Delegated access with a narrow scope bounds the blast radius; the user can revoke that grant without changing their password or affecting other apps.
+  - prompt: "GET /invoices/1043 returns another customer's invoice to any logged-in user. Which control is missing?"
+    options:
+      - Authentication at the gateway
+      - An object-level authorization check that invoice 1043 belongs to the caller
+      - TLS
+      - A longer JWT expiry
+    correct: 1
+    explanation: The caller is authenticated, but nobody checked that they own this object. This is the classic broken access control bug.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import OAuthCodeFlow from '#lib/diagrams/OAuthCodeFlow.svelte';
 	import TokenAuthFlow from '#lib/diagrams/TokenAuthFlow.svelte';
 </script>
 
-Almost every production system must answer two distinct security questions on every request: **who is calling**, and **what are they allowed to do**? Blurring those two steps — or choosing the wrong session, token, or delegation model — is behind some of the most expensive data breaches on the web.
+Almost every system needs to know who is calling and what they are allowed to do. Those are two separate questions, answered at different places, and mixing them up is behind the most common security bug on the web.
 
 ## What it is
 
-**<Term id="authentication">Authentication</Term>** (**authn**) proves who a user or service is, using one or more factors: something you know (password), something you have (hardware security key, passkey, TOTP authenticator, client <Term id="tls">TLS</Term> certificate), or something you are (biometrics). **<Term id="authorization">Authorization</Term>** (**authz**) decides what that authenticated identity is permitted to read, create, modify, or delete. <Src id="wiki-authn" />
+Here is the problem. HTTP is <Term id="stateless">stateless</Term>: each request arrives on its own, with nothing to say it comes from the person who logged in a minute ago. Sending the password on every request would work but would spread it everywhere. And knowing *who* someone is still does not tell you whether they may read invoice 1043. Plenty of real breaches came from APIs that checked that a user was logged in, but never checked that the object they asked for was theirs.
 
-Authentication always happens **first**; authorization is then enforced on **every single action** and **every specific resource** (applying the principle of <Term id="least-privilege">least privilege</Term>). Knowing that a caller is Alice (`user_id = 42`) tells you nothing about whether Alice is allowed to view invoice `#9081`.
+So there are two jobs:
+
+- **<Term id="authentication">Authentication</Term>** (authn) proves who a user or service is: a password, a one-time code, a passkey, a certificate. It happens once at login and produces something the client can present later, either a session ID or a token. <Src id="wiki-authn" />
+- **<Term id="authorization">Authorization</Term>** (authz) decides whether that identity may do this action on this object. It happens on **every** request.
+
+On the wire, the two failures have different HTTP status codes. A missing, invalid or expired credential gets **401 Unauthorized** (despite the name, it means "not authenticated"). A valid identity without permission gets **403 Forbidden**. <Src id="mdn-401" /> <Src id="mdn-403" />
 
 ## How it works
 
-### Stateful server-side sessions
+### Sessions
 
-In a traditional browser application, after a user logs in, the server generates a cryptographically random, high-entropy **session ID** (at least 128 bits), saves the session payload (`user_id`, roles, login timestamp, expiry) in a fast server-side store such as Redis or a database, and sends only the opaque ID to the browser inside a `Set-Cookie` header. <Src id="owasp-session" />
+After login, the server creates a session record (user ID, expiry, perhaps roles), stores it in memory, a database or Redis, and sends the browser a long random session ID in a cookie. Each request carries the cookie, and the server looks the session up. <Src id="owasp-session" />
 
-On every subsequent <Term id="http">HTTP</Term> request, the browser automatically attaches the cookie, and the server looks up the session ID in Redis. Hardening that cookie is mandatory:
+Set the cookie `Secure` (HTTPS only), `HttpOnly` (JavaScript cannot read it, so <Term id="xss">XSS</Term> cannot steal it) and `SameSite=Lax` or `Strict` (the browser does not send it on most cross-site requests, which blocks <Term id="csrf">CSRF</Term>). Issue a fresh ID at login so an attacker cannot plant a known one, and expire idle sessions. Logout and revocation are easy: delete the record.
 
-- **`Secure`**: transmit only over HTTPS.
-- **`HttpOnly`**: block JavaScript (`document.cookie`) from reading the cookie, neutralizing token theft via <Term id="xss">XSS</Term>.
-- **`SameSite=Lax` (or `Strict`)**: block cross-site requests from attaching the cookie, defending against CSRF.
-- **Session rotation**: always mint a fresh session ID upon login or privilege escalation to prevent session fixation. <Src id="owasp-session" />
+The cost is a lookup on every request, which is why the session store is usually Redis (see [Where to cache](/modules/where-to-cache)) rather than the main database.
 
-Because the server owns the session state, **revocation is instant**: deleting the key in Redis immediately logs out a compromised device or a terminated employee.
+### Tokens (JWT)
 
-### Stateless tokens (JWT) and refresh rotation
+A **<Term id="jwt">JSON Web Token</Term>** is a compact, signed JSON object in three base64url parts (base64 that is safe to put in a URL or header), `header.payload.signature`. The payload holds claims such as the user ID (`sub`), the issuer (`iss`), the intended audience (`aud`) and the expiry (`exp`). <Src id="wiki-jwt" />
 
-A **<Term id="jwt">JSON Web Token</Term>** (JWT) flips the model: instead of storing session state on the server, the auth server puts claims — such as subject (`sub`), issuer (`iss`), audience (`aud`), scopes/roles, and expiration (`exp`) — inside a compact, signed string with three Base64URL-encoded parts: `header.payload.signature`. <Src id="wiki-jwt" />
+Signed with an asymmetric algorithm such as RS256 or ES256, the auth server holds the private key and publishes the public keys at a <Term id="jwks">JWKS</Term> URL. Any service can fetch and cache those keys once, then verify a token's signature and claims locally in microseconds, with no network call. That is why JWTs suit APIs and <Term id="microservices">microservices</Term>. The payload is only encoded, not encrypted, so anyone holding the token can read it; keep secrets out.
 
-Because the token is signed (ideally with an asymmetric key pair such as **RS256** or **ES256** so the auth server holds the private key while every downstream service caches the public keys via a `/.well-known/jwks.json` endpoint), any API or service in a <Term id="microservices">microservices</Term> fleet can verify authenticity and expiry **locally in microseconds** with zero database lookup. <Src id="wiki-jwt" />
+The catch is revocation. A JWT stays valid until `exp`, whatever happens on the server. The usual answer is a short-lived **access token** (5 to 15 minutes) plus a longer-lived <Term id="refresh-token">refresh token</Term> that the auth server checks, and can revoke, each time the client asks for a new access token. <Src id="owasp-jwt" />
 
-Two critical rules apply to JWTs:
-
-1. **Signed is NOT encrypted.** Anyone who intercepts a JWT can Base64-decode its payload in one line of code. Never place passwords, SSNs, or internal secrets inside JWT claims.
-2. **Short-lived access tokens + revocable refresh tokens.** Because a stateless JWT remains valid until `exp` passes, you cannot "delete" it from a central store without reintroducing a lookup. Production systems therefore issue **short-lived access tokens** (typically 5–15 minutes) paired with **long-lived, opaque refresh tokens** stored hashed in the auth database. When the access token expires, the client calls `/token/refresh`; if the user was banned or logged out, the auth server refuses to mint a new access token. <Src id="owasp-jwt" /> Using **refresh token rotation** (issuing a brand-new refresh token on every use and revoking the entire token family if an old token is ever replayed) detects stolen refresh tokens immediately.
-
-In a typical API call, the client sends the token in the `Authorization: Bearer eyJhbGci...` header. The API validates the signature, `iss`, `aud`, and `exp`, then checks permissions. A missing, malformed, or expired credential returns **401 Unauthorized** (meaning _unauthenticated_); a valid identity lacking permission for the target resource returns **403 Forbidden**. <Src id="mdn-401" /> <Src id="mdn-403" />
+In a typical token flow, the client logs in at the auth server and gets back a signed, short-lived access token. It sends that token with every API call as `Authorization: Bearer <token>`; whoever holds the token is treated as the user, which is why it must stay secret. The API checks the signature, `iss`, `aud` and `exp`, and then whether this user may perform this action. <Src id="wiki-jwt" />
 
 <TokenAuthFlow />
 
-<SocraticStep
-label="Design safe token revocation"
-prompt="Your mobile banking API issues stateless JWT access tokens with a 30-day expiration (`exp`) so users stay logged in for a month without hitting the auth server. A user reports their phone stolen and clicks 'Log out of all devices' on the web. Why does this design fail, and how do you fix it?"
-options={[
-'Because stateless JWTs stay valid until `exp` passes (30 days!), the thief keeps full API access for a month; fix it by using **short-lived access tokens (5–15 min)** plus **revocable refresh tokens** (and optionally a small Redis deny-list of revoked `jti` IDs for immediate high-risk kill switches)',
-'Simply tell the stolen phone to delete the JWT from local storage',
-'Encrypt the JWT payload with AES so it revokes itself automatically'
-]}
-correct={0}
-nudge="The API verifies JWTs locally using only the signature and `exp` timestamp — it does not call the auth server. If `exp` is 30 days away, how long can the thief keep using that token?"
-devilsAdvocate={{
-		prompt: 'If you keep a Redis deny-list of revoked JWT `jti` IDs and check Redis on every single API request, did you just reinvent server-side sessions?',
-		options: [
-			'Mostly yes for the lookup cost — though a deny-list only stores recently revoked tokens for up to 5–15 minutes (tiny memory footprint, easily cached locally or checked only on high-risk endpoints like wire transfers)',
-			'No, checking Redis on every request is completely stateless'
-		],
-		correct: 0,
-		note: 'Always weigh the complexity: if you need instant global revocation on every single endpoint of a single-domain web app, Redis sessions are simpler than JWT + deny-list.'
-	}}
->
+### OAuth 2.0
 
-Long-lived stateless JWTs are a classic security footgun. Keep access token lifetimes short (5–15 minutes), store revocable refresh tokens server-side with rotation, and reserve a short-TTL deny-list (`jti` or `user_id` + `revoked_before` timestamp) for high-stakes actions where even a 5-minute window is unacceptable. <Src id="owasp-jwt" />
+**<Term id="oauth">OAuth 2.0</Term>** solves a different problem: letting a user grant an app limited access to their data on another service without giving that app their password. A scheduling app wants to read your Google Calendar; you approve it at Google, and the app receives a token that can only read calendars. In the authorization code flow: <Src id="wiki-oauth" />
 
-</SocraticStep>
-
-### Delegated access: OAuth 2.0, PKCE, and OpenID Connect
-
-**<Term id="oauth">OAuth 2.0</Term>** solves a different problem: **delegated authorization** — letting a user grant a third-party app limited access to their data on another service (for example, letting Calendly read your Google Calendar) without ever handing over their password. <Src id="wiki-oauth" />
-
-In the standard **Authorization Code Flow**:
-
-1. The app redirects the user's browser to the authorization server with its `client_id`, `redirect_uri`, requested `scope` (e.g. `read:calendar`), and a random `state` token (to prevent CSRF).
-2. The user authenticates at the authorization server and approves the requested scopes.
-3. The authorization server redirects back to `redirect_uri` with a short-lived, single-use **authorization code**.
-4. The app's back end exchanges that code — over a direct server-to-server TLS call authenticated with its `client_secret` — for an **access token** (and optionally a refresh token).
-5. The app calls the resource API using the access token.
+1. The app redirects the user to the authorization server.
+2. The user logs in there and approves the requested scopes, such as `read:calendar`.
+3. The server redirects back to the app with a short-lived, single-use code.
+4. The app's back end swaps the code for an access token (and often a refresh token).
+5. The app calls the API with the access token.
 
 <OAuthCodeFlow />
 
-Mobile apps and single-page web apps (SPAs) are **public clients**: they cannot safely hide a `client_secret` inside shipped JavaScript or an app binary. They therefore use **PKCE** (Proof Key for Code Exchange): before redirecting, the client generates a random `code_verifier`, hashes it into a `code_challenge`, and sends the hash in step 1. In step 4, it sends the raw `code_verifier`. Even if malware intercepts the authorization code in the redirect URL, it cannot exchange it without the verifier. <Src id="wiki-oauth" />
+Mobile and single-page apps cannot keep a client secret, so they add <Term id="pkce">PKCE</Term>: the app sends a hash of a random value in step 1 and the value itself in step 4, so a code intercepted on the way back is useless to anyone else. Current guidance recommends PKCE for every client and forbids the old implicit flow, which returned tokens in the URL. <Src id="rfc9700" />
 
-**OpenID Connect (OIDC)** is a thin identity layer built directly on top of OAuth 2.0. When the app requests the `openid` scope, the authorization server returns an **ID token** (a signed JWT containing `sub`, `email`, `name`, `iss`, and `aud`) alongside the access token. OAuth 2.0 answers _"what may this app access?"_; OIDC answers _"who is this user?"_ — powering "Sign in with Google/Apple" and enterprise single sign-on (SSO). <Src id="wiki-oidc" />
+### OpenID Connect
 
-### Authorization models: RBAC, ABAC, and ReBAC
+**<Term id="oidc">OpenID Connect</Term>** is an identity layer on top of OAuth 2.0. Along with the access token, the app receives an **ID token**, a JWT saying who the user is and when they logged in. That is what powers "Sign in with Google" and company single sign-on: the app outsources authentication to an identity provider and only has to validate the ID token. <Src id="wiki-oidc" />
 
-Once identity is verified, how do you decide whether the action is allowed?
+### Authorization models
 
-- **<Term id="rbac">Role-Based Access Control (RBAC)</Term>** attaches permissions to roles (`viewer`, `editor`, `admin`) and assigns roles to users. It is easy to audit and covers 80% of business apps cleanly. <Src id="wiki-rbac" />
-- **Attribute-Based Access Control (ABAC)** evaluates policies over attributes of the user, resource, action, and environment — for example, _"allow `edit` if `user.department == doc.department` AND `request.ip in corporate_vpn` AND `doc.status != 'locked'`"_. <Src id="wiki-abac" />
-- **Relationship-Based Access Control (ReBAC)** models permissions as a graph of relationships (`user:alice` is `editor` of `folder:Q4`, which is `parent` of `doc:budget`), popularized by Google Zanzibar for fine-grained sharing in Google Docs, GitHub, and Notion.
+- **<Term id="rbac">Role-based access control</Term>**: permissions belong to roles (viewer, editor, admin), and users are given roles. Simple to reason about and audit. <Src id="wiki-rbac" />
+- **<Term id="abac">Attribute-based access control</Term>**: rules over attributes of the user, the object and the context, such as "owners can edit their own documents" or "support staff can read accounts in their region during work hours". More expressive, harder to audit. <Src id="wiki-abac" />
+- **Relationship-based**: permissions follow a graph of relationships ("Alice is an editor of folder X, and document Y is in X"), as in Google Docs sharing.
 
-<SocraticStep
-label="Catch Broken Object Level Authorization (BOLA)"
-prompt="Your API verifies the caller's JWT at the API gateway and checks that `role == 'customer'`. Then the handler for `GET /api/invoices/9081` runs `SELECT * FROM invoices WHERE id = 9081` and returns the row. Alice (`user_id = 42`, role `customer`) changes the URL from `/invoices/4201` to `/invoices/9081` and sees Bob's invoice. What went wrong?"
-options={[
-'The API checked coarse role (`customer`) but never verified **object-level ownership** (`WHERE id = $1 AND owner_id = $2`) — classic Broken Object Level Authorization (BOLA / IDOR)',
-'The JWT was not encrypted with AES',
-'The API should have returned 401 instead of 200'
-]}
-correct={0}
-nudge="Alice IS authenticated and DOES have the `customer` role. What specific check was missing between Alice's `sub` claim and invoice `9081`?"
-devilsAdvocate={{
-		prompt: 'Would switching invoice IDs from sequential integers (`9081`) to random UUIDs fix this vulnerability by itself?',
-		options: [
-			'No — UUIDs make guessing harder (defense in depth), but if a UUID leaks in logs, URLs, or shared links, the missing server-side ownership check still exposes Bob\'s data',
-			'Yes — UUIDs completely replace server-side authorization checks'
-		],
-		correct: 0,
-		note: 'Never rely on obscure IDs for security; always enforce ownership/relationship checks in the service layer on every request.'
-	}}
->
-
-**Broken Access Control** (including BOLA/IDOR) is the **#1 risk in the OWASP Top 10**. <Src id="owasp-top10" /> Coarse authentication and role checks at the gateway are never enough — every service endpoint must verify that the authenticated caller is authorized to act on that **specific object ID**.
-
-</SocraticStep>
+Whatever the model, the check has to be against the **specific object**: not "may this user read invoices?" but "may this user read invoice 1043?" Broken access control is number one in the OWASP Top 10. <Src id="owasp-top10" />
 
 ## Worked example
 
-Suppose you are sizing the auth layer for a SaaS platform with **10 million monthly active users**, **2 million daily active users**, and **50,000 API requests/second** across 12 microservices behind an API gateway (<Term id="reverse-proxy">reverse proxy</Term>).
+An API platform serves **20,000 requests a second** across **40 services** behind an [API gateway](/modules/reverse-proxies-api-gateways). Users log in about **50 times a second**. Let us compare sessions and JWTs and then replay a revocation.
 
-**Step 1, compare Redis session lookups vs. local JWT verification.**
-- With **Redis sessions**, every API request triggers 1 Redis lookup: **50,000 QPS** to the session cluster. If each session record is ~500 bytes and 2 million users are active simultaneously, memory is `2,000,000 × 500 B ≈ 1 GB` — easily fitting in a replicated Redis cluster, though every request adds ~0.5–1 ms of network hop and makes Redis a Tier-0 availability dependency.
-- With **asymmetric JWTs (ES256) + JWKS caching**, the API gateway and services cache the auth server's public key (<Term id="cache">cache</Term> <Term id="ttl">TTL</Term> ~1 hour) and verify signatures locally in ~0.05 ms with **0 QPS** to the auth server on normal API calls.
+**Option 1, a central session store.** Every request needs a session lookup. At 20,000 a second and about 0.5 ms per Redis round trip, the store handles 20,000 lookups a second, which one Redis primary with replicas can do: a single Redis instance serves well over 100,000 simple operations a second, so this uses about a fifth of one instance, and the replicas exist for failover and to spread reads rather than for throughput. But every request in all 40 services now depends on that store: if it is slow, everything is slow, and if it is down, every user is logged out at once. Revocation is instant: delete the key.
 
-**Step 2, size the refresh-token endpoint traffic.** Suppose access tokens expire every **15 minutes** (`900 seconds`) and **900,000 users** are actively using the app during peak hour, refreshing once every 15 minutes.
+**Option 2, JWTs verified locally.** The auth service issues an access token with a **15-minute** `exp` and a **30-day** refresh token. Each client refreshes about every 15 minutes, so with 300,000 active users the auth service sees 300,000 / 900 s ≈ **333 refreshes a second**, plus 50 logins. That is the only traffic it gets. The other 20,000 requests a second are verified in each service with the cached JWKS public key, at a few tens of microseconds each. The auth service handles about 2% of the load it would in option 1 and is no longer on the hot path.
 
-<Checkpoint
-	prompt="If 900,000 concurrent active users each refresh their 15-minute (900-second) access token once every 900 seconds uniformly, what is the average request rate (in requests per second) hitting your `/token/refresh` endpoint?"
-	answer={1000}
-	unit="RPS"
-	tolerance={0.05}
-	nudge="Divide the number of active users (900,000) by the token lifetime in seconds (900 s)."
-	explanation="`900,000 / 900 s = 1,000 RPS`! That is 50× lower than the 50,000 RPS API load, making it trivial for the auth server to validate and rotate refresh tokens in Postgres/Redis while keeping every revoked user locked out within at most 15 minutes."
-/>
+**The revocation replay.** At 9:58 a user's laptop is stolen with the app open; its access token was issued at 9:58 and expires at 10:13. At 10:00 an admin disables the account.
 
-**Step 3, layer authn at the edge and authz in each service.**
-1. The **API gateway** terminates TLS, applies <Term id="rate-limiting">rate limiting</Term> (strictly throttling `/login` and `/token/refresh` to block credential stuffing), verifies the JWT signature and `exp`, and forwards signed internal identity headers (or the verified JWT) to downstream services.
-2. Each **downstream microservice** (e.g., `BillingService`) reads `sub` and `tenant_id` from the verified token and enforces object-level authorization (`WHERE invoice_id = $1 AND tenant_id = $2`).
-3. For **service-to-service** calls inside the cluster, services authenticate to each other using **mTLS** (mutual TLS with short-lived SPIFFE/SPIRE certificates) or OAuth 2.0 `client_credentials` tokens so a compromised pod cannot impersonate another service.
+- The refresh token is revoked in the auth database, so at 10:13 the next refresh fails and the session ends.
+- But from 10:00 to 10:13, every service still accepts the access token, because nothing they check has changed. That is a **13-minute window**.
+
+To close it, the auth service adds the token's ID (the `jti` claim) to a **deny list** and pushes it to services, or services check a small Redis set. The list only needs to hold revoked tokens until their `exp`: if 100 accounts are revoked per day, that is about 100 × (15 / 1,440) ≈ **1 entry** at any moment, tiny enough to keep in memory everywhere. This is the usual compromise: stateless verification for the 99.99% case, a small stateful check for the rare revocation.
+
+**The authorization check.** Finally, `GET /invoices/1043` arrives with a valid token for user 77. Authentication passed at the gateway. The invoice service must still load invoice 1043 and check `invoice.owner_id == 77` (or that user 77 has a role on that customer account) before returning it, and return 404 or 403 otherwise. Skipping that line is the bug in the opening section.
 
 ## In the real world
 
-- **Auth0, Okta, Cognito, and Clerk (Managed Identity Providers).** Most engineering teams avoid rolling their own password hashing, MFA, OAuth/OIDC flows, and breach detection. Delegating authentication to a battle-tested identity provider eliminates subtle crypto bugs (like JWT `alg: none` bypasses or timing attacks) while letting engineers focus on domain authorization.
-- **Google Zanzibar (ReBAC at planet scale).** Google built Zanzibar to serve billions of fine-grained ACL checks per second across Google Drive, YouTube, Calendar, and Cloud. Its graph-based tuple model (`doc:123#viewer@user:alice`) inspired open-source systems like **SpiceDB**, **OpenFGA**, and **Ory Keto**.
-- **GitHub and Stripe (Fine-grained tokens + scoped OAuth).** Both platforms evolved from broad API keys to **fine-grained, short-lived, least-privilege tokens** scoped to specific repositories or resources, paired with webhook signature verification and automatic secret scanning to revoke leaked keys within seconds.
-- **Slack and B2B SaaS (BFF pattern for SPAs).** To avoid storing OAuth access tokens in browser `localStorage` (where any XSS bug steals them), many modern web apps use the **Backend-for-Frontend (BFF)** pattern: the browser holds only a `Secure`, `HttpOnly`, `SameSite` session cookie to the BFF, while the BFF securely stores OAuth/JWT tokens server-side and attaches them to downstream API calls.
+- **Keycloak** (open-source identity provider). Defaults to a **5-minute** access token lifespan and a **30-minute** SSO session idle timeout; both are per-realm settings. It supports OIDC, SAML (an older XML-based single sign-on standard common in enterprises), RBAC and fine-grained authorization policies. <Src id="keycloak-admin" />
+- **Amazon Cognito.** User pools issue ID, access and refresh tokens. Access and ID tokens default to **1 hour** (configurable from 5 minutes to 1 day) and refresh tokens to **30 days**; refresh-token rotation can be turned on so each refresh returns a new refresh token. <Src id="aws-cognito-tokens" />
+- **Google Sign-In (OIDC).** ID tokens expire after **1 hour**, and Google publishes its signing keys at a JWKS URL that it rotates regularly, so relying apps must re-fetch keys by key ID (`kid`) rather than hard-coding them. <Src id="google-oidc" />
+- **Google Zanzibar.** Google's relationship-based authorization service behind Drive, YouTube and Calendar. It stores relationship tuples such as "user:alice is editor of doc:42", answers checks with low latency at very large scale, and inspired open-source systems such as SpiceDB and OpenFGA. <Src id="zanzibar-paper" />
 
 ## Trade-offs
 
-| Dimension          | Server-side sessions (Redis)    | Stateless JWTs + refresh tokens           |
-| ------------------ | ------------------------------- | ----------------------------------------- |
-| Where state lives  | Server (Redis / DB)             | Access token is stateless; refresh in DB  |
-| Per-request verify | Network lookup (~0.5–1 ms)      | Local crypto signature check (~0.05 ms)   |
-| Revocation         | Instant (delete session key)    | Delayed until `exp` (5–15 min) or deny-list |
-| Payload size       | Tiny opaque cookie (~32 bytes)  | Larger (~300–1,000+ bytes per request)    |
-| Cross-service use  | Hard across separate domains    | Native across APIs, mobile, microservices |
-| Best fit           | Classic browser web apps / BFF  | Mobile apps, public APIs, microservices   |
+| | Sessions | JWTs |
+| --- | --- | --- |
+| State | On the server (session store) | In the token |
+| Verify | Lookup per request | Check signature locally |
+| Revoke | Delete the session | Hard; wait for expiry or keep a deny list |
+| Size | Small cookie (about 32 bytes of ID) | Often 500 bytes to 1 KB, sent on every request |
+| Failure mode | Session store down logs everyone out | Auth server down only blocks logins and refreshes |
+| Best for | Browser apps on one domain | APIs, mobile, many services |
 
-- **Don't build your own crypto or auth protocol.** Use proven libraries and standards (Argon2id/bcrypt for passwords, OIDC/OAuth 2.0 with PKCE, well-audited JWT libraries that enforce an explicit algorithm allow-list).
-- **Never store tokens in `localStorage` for sensitive web apps.** Any third-party script or XSS vulnerability can exfiltrate `localStorage`. Prefer `HttpOnly`, `Secure`, `SameSite` cookies (via sessions or the BFF pattern).
-- **Split authn from authz cleanly.** Centralize authentication at the gateway/IdP, but keep object-level authorization close to the data in each service. <Src id="owasp-top10" />
+- **Short access tokens** narrow the revocation window but raise refresh traffic; longer ones do the opposite.
+- **RBAC is easy to audit but coarse**; ABAC and relationship models express "owner can edit" naturally but are harder to reason about and test.
+- **Don't build your own auth** if you can avoid it; use a proven identity provider or library and spend your effort on authorization, which is specific to your product.
 
 ## Interview tips
 
-- **Define authn vs. authz in one crisp sentence** at the start: authn proves identity (gateway/IdP), authz checks permissions on every action and specific object (service layer).
-- **Pick the right mechanism for the client:** Redis-backed `HttpOnly` sessions (or BFF) for a classic web app; short-lived asymmetric JWTs (5–15 min) + rotating refresh tokens for mobile apps and microservices — and **always explain how revocation works**.
-- **Distinguish OAuth 2.0 from OIDC** cleanly: OAuth 2.0 is delegated authorization (access tokens + scopes, plus PKCE for public clients); OIDC adds authentication on top (ID token for "Sign in with...").
-- **Proactively mention defense in depth:** `401` vs. `403`, rate limiting `/login` against brute force, object-level ownership checks (preventing BOLA/IDOR), and mTLS or `client_credentials` for service-to-service auth.
+- Separate the two words clearly: authentication at the gateway, authorization in each service, against the specific object.
+- Pick sessions in Redis for a classic web app, or short-lived JWTs plus refresh tokens for APIs and microservices, and always say how you revoke.
+- Use OAuth 2.0 for "let this app access my data", and OIDC for "sign in with ...". Mention PKCE for mobile and single-page apps.
+- Mention RBAC for permissions, and rate limit the login endpoint (see [Rate limiting](/modules/rate-limiting)).
 
 **Common mistakes:**
 
-- **Issuing 30-day stateless JWTs** with no revocation strategy.
-- **Putting sensitive PII or secrets in a JWT payload** assuming signing means encryption.
-- **Using OAuth 2.0 alone for login** instead of OpenID Connect (confusing an access token with proof of identity).
-- **Forgetting object-level authorization** (checking `role == 'user'` but never checking whether the user owns the requested record).
+- **Checking authentication but not object ownership**, so any logged-in user can read `/invoices/1043` by changing the number. This is called an <Term id="idor">insecure direct object reference</Term>.
+- **Long-lived JWTs with no revocation plan**, such as 30-day access tokens, so a stolen token works for a month.
+- **Trusting a JWT without checking everything**: accepting `alg: none`, not pinning the expected algorithm, or skipping the `aud` check so a token minted for another service is accepted.
+- **Storing tokens in localStorage**, where any [XSS](/modules/security-basics) bug can read them; an `HttpOnly` cookie cannot be read by scripts.
+- **Using OAuth access tokens as proof of identity.** An access token says what an app may do, not who logged in; use the OIDC ID token for that.
 
 ## Common follow-up questions
 
-### Why shouldn't you store a JWT in browser `localStorage`?
+### How do you log a user out everywhere?
 
-<FollowUpProbe>
+With sessions, delete all of that user's session records; keep a per-user index so you can find them. With JWTs, revoke every refresh token for the user and add a "tokens issued before" timestamp for that user that services check against the token's `iat` (issued at) claim, or add the live tokens' IDs to the deny list. Either way, the current access tokens die within their short lifetime at most.
 
-`localStorage` is readable by any JavaScript running on the page. If your site suffers a single <Term id="xss">XSS</Term> vulnerability — or loads a compromised npm package or analytics script — an attacker can run `localStorage.getItem('token')` and exfiltrate the user's credential silently. Storing a session ID (or token via a Backend-for-Frontend) inside an **`HttpOnly`, `Secure`, `SameSite=Lax` cookie** makes the credential invisible to JavaScript while protecting against CSRF.
+### Where should a browser app keep its tokens?
 
-</FollowUpProbe>
+Prefer an `HttpOnly`, `Secure`, `SameSite` cookie, so scripts cannot read it. Many teams use a "backend for frontend": the browser holds only a session cookie to its own server, and that server holds the OAuth tokens and attaches them to API calls. localStorage is convenient but readable by any injected script.
 
-### Why do public clients (SPAs and mobile apps) need PKCE in OAuth 2.0?
+### How does authorization work across microservices?
 
-<FollowUpProbe>
+The gateway authenticates and forwards a verified identity, usually the JWT itself, to downstream services. Each service enforces authorization for its own objects, because only it knows who owns invoice 1043. Shared rules can live in a policy engine (such as Open Policy Agent) or a central authorization service (Zanzibar-style), but the call to it still happens inside the service that owns the data.
 
-A server-side web app can safely store a `client_secret` on its back end to prove its identity when swapping the authorization code for an access token. A mobile app or SPA cannot keep a secret — anyone can decompile the binary or inspect the JS bundle. **PKCE** replaces that static secret with a dynamic per-login secret: the app generates a random `code_verifier`, sends its SHA-256 hash (`code_challenge`) in the initial redirect, and proves possession of the original `code_verifier` during the token swap. Even if a malicious app intercepts the redirect code, it cannot redeem it.
+### How do you rotate JWT signing keys?
 
-</FollowUpProbe>
+Give each key an ID (`kid`) and publish both old and new public keys in the JWKS. Start signing with the new key; tokens signed with the old one keep verifying until they expire, which is at most one access-token lifetime. Then remove the old key. Services fetch the JWKS on an unknown `kid`, so no deploy is needed.
 
-### When should you choose asymmetric (RS256/ES256) vs. symmetric (HS256) signing for JWTs?
+### How do you add multi-factor authentication?
 
-<FollowUpProbe>
-
-With **HS256** (symmetric HMAC), the exact same shared secret both _signs_ and _verifies_ tokens. If 20 microservices share that secret to verify tokens, a compromise in **any** single service lets an attacker forge valid admin tokens for the entire platform! With **RS256 or ES256** (asymmetric public-key cryptography), **only** the auth server holds the private signing key; every other service fetches the public key from `/.well-known/jwks.json` to verify signatures and can never mint tokens. Use HS256 only when the exact same single service both issues and verifies the token.
-
-</FollowUpProbe>
-
-### How do microservices authenticate to each other when there is no end user?
-
-<FollowUpProbe>
-
-Machine-to-machine (M2M) calls use either **mutual TLS (mTLS)** — where both client and server present short-lived X.509 certificates automatically rotated by a service mesh or SPIFFE/SPIRE — or the **OAuth 2.0 Client Credentials flow**, where Service A authenticates to the auth server with its own credentials and receives a short-lived, narrowly scoped access token (`scope: write:ledger`) to call Service B. Both enforce least privilege without relying on fragile static API keys.
-
-</FollowUpProbe>
+After the password check, require a second factor before issuing the session or token: a time-based code from an authenticator app, a push approval, or a passkey (WebAuthn), which is phishing-resistant because the browser only signs challenges for the real domain. Record which factors were used (OIDC's `amr` claim) so sensitive actions, such as changing the payout bank account, can demand a recent second factor.
 
 ## Go deeper
 
-- [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html): authoritative checklist on session ID entropy, cookie flags (`Secure`, `HttpOnly`, `SameSite`), rotation, and expiration.
-- [RFC 9700: Best Current Practice for OAuth 2.0 Security](https://datatracker.ietf.org/doc/html/rfc9700): the up-to-date IETF security guide covering PKCE, exact redirect URI matching, and why the legacy Implicit flow is deprecated.
-- [Google Research: Zanzibar — Google's Consistent, Global Authorization System (USENIX ATC 2019)](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/): how Google models and serves billions of fine-grained relationship-based permission checks per second.
+- [RFC 9700, OAuth 2.0 Security Best Current Practice](https://datatracker.ietf.org/doc/html/rfc9700): the current rules for OAuth, including PKCE everywhere, no implicit flow, and refresh-token rotation.
+- [RFC 8725, JSON Web Token Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725): the known JWT attacks (algorithm confusion, missing audience checks) and how to validate tokens safely.
+- [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html): session ID length, cookie attributes, timeouts and fixation defences.
+- [Zanzibar: Google's Consistent, Global Authorization System](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/): how Google models permissions as relationship tuples and answers checks at scale.

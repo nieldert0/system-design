@@ -2,8 +2,6 @@
 slug: docker
 title: Docker
 section: devops
-upgraded: true
-socratic: true
 readFirst:
   - processes-threads-memory
   - files-permissions-shell
@@ -28,309 +26,220 @@ sources:
     url: https://kubernetes.io/docs/concepts/containers/images/
     license: CC BY 4.0
     use: reworded
-  - id: docker-multistage
-    title: Docker Documentation, Multi-stage builds
-    url: https://docs.docker.com/build/building/multi-stage/
-    license: Apache 2.0
+  - id: firecracker
+    title: "Firecracker: lightweight virtualisation for serverless applications"
+    url: https://firecracker-microvm.github.io/
+    license: cited
+    use: reworded
+
+  - id: docker-engine
+    title: "Docker Docs, Docker Engine"
+    url: https://docs.docker.com/engine/
+    license: cited
+    use: reworded
+  - id: docker-buildkit
+    title: "Docker Docs, BuildKit"
+    url: https://docs.docker.com/build/buildkit/
+    license: cited
+    use: reworded
+  - id: aws-ecr-mutability
+    title: "Amazon ECR User Guide, Image tag mutability"
+    url: https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html
+    license: cited
     use: reworded
 quiz:
-  - prompt: What is a Linux container under the hood?
+  - prompt: What is a container?
     options:
-      - A hardware-emulated virtual machine booting its own guest kernel
-      - An isolated process sharing the host kernel, scoped by Linux namespaces and bounded by cgroups
-      - A compressed database snapshot
-      - A dedicated physical server blade
-    correct: 1
-    explanation: Containers are ordinary OS processes isolated by kernel namespaces (visibility) and cgroups (resource quotas), with no guest kernel.
-  - prompt: What is the difference between a container image and a container?
-    options:
-      - They are identical terms for a running process
-      - An image is an immutable, layered read-only package; a container is a live running instance with a thin writable layer on top
-      - A container is stored in a registry while an image executes on CPU
-      - Images only contain source code without libraries
-    correct: 1
-    explanation: One read-only image can launch many isolated containers, each adding its own ephemeral writable layer.
-  - prompt: Why should a Dockerfile copy dependency manifests and install packages before copying application source code?
-    options:
-      - Docker requires that order to compile binaries
-      - It encrypts the dependency layer
-      - Layer caching reuses the unchanged dependency layer across code-only edits instead of reinstalling packages on every build
-      - It reduces container memory usage at runtime
+      - A package format that a registry stores and a server unpacks
+      - A full virtual machine with its own kernel that boots on a hypervisor
+      - An isolated process that shares the host's kernel but has its own filesystem, network and process view
+      - A physical server partitioned into fixed slices of disk and memory
     correct: 2
-    explanation: Changing any Dockerfile step invalidates that layer and every layer after it, so frequently changing files belong near the bottom.
-  - prompt: Why does running `RUN rm -rf /tmp/huge-installer` in a separate, later Dockerfile instruction fail to shrink the final image size?
+    explanation: Containers use kernel features (namespaces and cgroups) instead of emulating hardware, so they start in about the time the app takes rather than booting an OS.
+  - prompt: What is the difference between an image and a container?
     options:
-      - '`rm` is disabled inside Docker builds'
-      - Earlier image layers are immutable; a later layer only records a whiteout marker hiding the file while the bytes remain in the previous layer
-      - Docker automatically restores deleted files
-      - Only base images can delete files
+      - They are exactly the same bytes at rest and at run time
+      - An image is the read-only package; a container is a running instance of it
+      - A container is what you push to a registry; an image is what runs on a server
+      - An image holds live state; a container is that image written back to disk
     correct: 1
-    explanation: To keep build artifacts out of the final image, clean up inside the same `RUN` layer or copy only final binaries in a multi-stage build.
-  - prompt: Where should a containerized service store data that must survive container restarts or deployments?
+    explanation: Like a class and an object, one image can start many containers, and each container gets its own writable layer on top.
+  - prompt: Which Linux feature stops a container from using more than 512 MB of memory?
     options:
-      - Inside `/app/data` in the container's writable layer
-      - In a mounted volume or an external datastore such as a database or object storage
-      - Inside the container image itself
+      - Namespaces
+      - Image layers
+      - cgroups
+      - The registry
+    correct: 2
+    explanation: Namespaces limit what a process can see; cgroups limit how much it can use. Going over a memory limit gets the process OOM-killed.
+  - prompt: In the worked example, a deploy changes only application code. Why does each node download about 6 MB instead of the whole 180 MB image?
+    options:
+      - The registry compresses images to 6 MB
+      - Nodes already hold the unchanged base and dependency layers, so they pull only the new code layer
+      - Docker skips the download and builds on the node
+      - The image is streamed lazily on first request
+    correct: 1
+    explanation: Layers are addressed by content hash, so a node only fetches layers it does not have. Ordering the Dockerfile so code is copied last keeps that layer small.
+  - prompt: Why order a Dockerfile so dependencies are installed before the app code is copied?
+    options:
+      - It encrypts the image
+      - It is required syntax
+      - Layers are cached, so changing code does not reinstall dependencies on every build
+      - It makes the image run faster
+    correct: 2
+    explanation: A change only rebuilds its layer and the ones after it.
+  - prompt: Production pulls shop/api:latest. Yesterday's deploy and today's restart run different code. What is the fix?
+    options:
+      - Restart less often
+      - Deploy by an immutable version tag or, better, by digest (sha256), so every pull gets the same bytes
+      - Use a bigger registry
+      - Rebuild the image on each server
+    correct: 1
+    explanation: Tags such as latest can be moved to a new image at any time; a digest names exact content.
+  - prompt: A container exits with code 137 a few minutes after start, under load. What is the most likely cause?
+    options:
+      - A syntax error in the Dockerfile
+      - The registry is down
+      - The kernel killed it for exceeding its cgroup memory limit (137 = 128 + SIGKILL)
+      - The image tag is wrong
+    correct: 2
+    explanation: Raise the limit or fix the memory use; for runtimes like the JVM, also make sure the heap size respects the container limit.
+  - prompt: Where should a container keep data that must survive a restart?
+    options:
+      - In its own writable layer
+      - In a volume or an external store such as a database or object storage
       - In environment variables
+      - In the image
     correct: 1
-    explanation: Containers are ephemeral; their writable layer is destroyed when the container is removed.
-  - prompt: What happens when a container exceeds its cgroup memory limit vs. its CPU limit?
-    options:
-      - Both limits immediately kill the container with exit code 137
-      - Exceeding CPU throttles the process (slower latency), whereas exceeding memory triggers the kernel OOM killer (exit code 137)
-      - Both limits are soft hints that the kernel ignores
-      - Exceeding memory throttles disk reads instead of killing the process
-    correct: 1
-    explanation: CPU is compressible (the kernel throttles scheduling), while memory is incompressible (hitting the hard limit triggers OOMKill).
-  - prompt: Why do production deployments avoid deploying the `:latest` image tag?
-    options:
-      - Registries charge extra for `:latest`
-      - '`:latest` is a mutable pointer that can resolve to different bits on different servers, breaking reproducibility and safe rollbacks'
-      - Kubernetes cannot pull `:latest`
-      - '`:latest` disables layer caching'
-    correct: 1
-    explanation: Pinning immutable version tags or SHA-256 digests ensures every server runs the exact same audited artifact.
+    explanation: Containers are disposable; their writable layer is lost when they are removed.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import DockerFlow from '#lib/diagrams/DockerFlow.svelte';
 </script>
 
-Shipping software used to fail on environmental drift: an app worked on a developer's laptop with Python 3.12 and OpenSSL 3, then crashed in production on an older Linux host with mismatched shared libraries. **Docker** and containers solve this by packaging an application together with its exact runtime, libraries, and filesystem layout into one immutable artifact that starts in milliseconds.
+Containers package an app with everything it needs, so it runs the same on a laptop, in [CI](/modules/ci-cd-and-deployment) and in production. They are how almost every modern service is shipped, so an interviewer expects you to know what they are, what they cost, and where they break.
 
 ## What it is
 
-A **<Term id="container">container</Term>** is not a miniature virtual machine. Under the hood, it is an ordinary operating-system <Term id="process">process</Term> running directly on the host's kernel, isolated by two Linux kernel mechanisms: **namespaces** (which restrict what the process can *see*) and **cgroups** (control groups, which restrict how much CPU, memory, and I/O the process can *use*). This model is called **OS-level virtualization**. <Src id="wiki-os-virt" />
+Here is the problem. Your service works on your laptop with Python 3.12 and a particular version of OpenSSL. The production server has Python 3.9 and a different OpenSSL, a teammate's laptop has something else again, and a second app on the same server needs a conflicting library version. "Works on my machine" is not a deployment plan. The classic fix was one virtual machine per app, but a VM boots a whole guest operating system, takes tens of seconds to start and gigabytes of disk, and you fit only a handful on a host.
 
-**Docker** is the toolchain and ecosystem that made Linux containers practical to build, ship, and run everywhere. <Src id="wiki-docker" /> Its image format and runtime interface were later standardized under the **Open Container Initiative (OCI)**, so images built with Docker run identically on other OCI runtimes such as `containerd` and `CRI-O`.
+A **<Term id="container">container</Term>** solves this more cheaply. It is an ordinary Linux process that the kernel isolates: it shares the host's kernel, but it gets its own filesystem, its own network interfaces, and its own view of other processes, so to the app inside it looks like a machine of its own. This is called OS-level virtualization. Two kernel features do the work. **<Term id="linux-namespace">Namespaces</Term>** control what the process can *see* (its own process IDs, mount points, network stack, host name), and **<Term id="cgroup">cgroups</Term>** control how much it can *use* (CPU, memory, disk I/O). <Src id="wiki-os-virt" />
 
-It is essential to separate two concepts:
+**Docker** is the tool that made containers easy to build, share and run, starting in 2013. <Src id="wiki-docker" /> Its key idea is the **<Term id="container-image">container image</Term>**: a read-only package holding the app, its libraries, its runtime and its default settings. A container is a running instance of an image, in the way an object is an instance of a class. Because the image carries everything above the kernel, the same image behaves the same on any Linux host. <Src id="k8s-containers" />
 
-- A **<Term id="container-image">container image</Term>** is an immutable, read-only package containing the application binary or code, runtime, system libraries, and default startup configuration. <Src id="k8s-containers" />
-- A **container** is a live, running instance created from an image, with a thin writable filesystem layer mounted on top and its own isolated process and network view. <Src id="k8s-containers" />
-
-Because containers share the host kernel instead of booting a full guest operating system, they start in fractions of a second and pack dozens of services onto a single server.
+Containers are a building block for the rest of this section: [Kubernetes](/modules/kubernetes) runs them across a cluster, and [CI/CD](/modules/ci-cd-and-deployment) builds and ships them.
 
 ## How it works
 
-### Kernel isolation: namespaces, cgroups, and OverlayFS
+### Building an image
 
-When you run `docker run`, the container runtime asks the Linux kernel to launch your process inside a fresh set of isolation boundaries rather than booting a hypervisor: <Src id="wiki-os-virt" />
+A **Dockerfile** lists the steps to build an image: start from a base image (for example `python:3.12-slim`), copy files in, install dependencies, and set the command to run. Each instruction that touches the filesystem produces an **<Term id="image-layer">image layer</Term>**, a snapshot of the files that step added or changed; settings-only instructions such as `ENV` or `CMD` just change metadata. Layers stack: the final image is the base layer plus each change on top. <Src id="wiki-docker" />
 
-- **Namespaces (visibility):** Each container gets its own `PID` namespace (so its main process thinks it is PID 1 and cannot see or signal host processes), `mnt` namespace (its own root filesystem `/` view), `net` namespace (its own virtual network interface, IP address, and port space), `uts` namespace (its own hostname), `ipc` namespace (isolated shared memory), and optionally a `user` namespace (mapping UIDs inside the container to unprivileged host UIDs).
-- **cgroups (resource quotas):** Control groups enforce hard ceilings on RAM (`--memory`), CPU time (`--cpus`), block I/O, and process count (`--pids-limit`). One runaway container cannot starve its neighbors on the same host. If a container exceeds its CPU quota, the kernel **throttles** it; if it exceeds its memory limit, the kernel's **OOM killer** terminates it immediately with exit code `137` (`128 + SIGKILL`).
-- **OverlayFS (union filesystem):** Container images are stored as a stack of read-only layers (`lowerdir`). When a container starts, the runtime mounts one thin, ephemeral read-write layer (`upperdir`) on top and merges them into a single unified directory tree. If the container modifies a file from a read-only image layer, OverlayFS performs **copy-on-write (copy-up)**, copying that file into the writable layer before applying the edit. The underlying image layers stay untouched and can be shared in memory and on disk by ten containers running from the same image.
+Layers are identified by a hash of their content, which gives two useful properties. First, **build caching**: when you rebuild, Docker reuses every layer whose instruction and inputs have not changed, and only reruns from the first changed step onward. Second, **sharing**: ten images built from the same base store that base once on disk, and a server that already has a layer never downloads it again.
 
-### Images, layer caching, and multi-stage builds
+That is why Dockerfiles copy the dependency list (`requirements.txt`, `package.json`) and install dependencies *before* copying the rest of the source. Code changes on every commit; dependencies change rarely. Put the stable layers first and most builds reuse them.
 
-A **Dockerfile** is a declarative recipe for building an image. Each filesystem-modifying instruction (`FROM`, `COPY`, `RUN`) produces a new immutable **layer** identified by a cryptographic SHA-256 digest. <Src id="wiki-docker" />
+A **<Term id="multi-stage-build">multi-stage build</Term>** goes further: one stage has compilers and build tools and produces the binary or bundle, and a final, small stage copies in only that output. The compilers never ship.
 
-During a rebuild, Docker checks its build cache from top to bottom. If a layer's instruction and input files have not changed, Docker reuses the cached layer in milliseconds. The moment **any** layer changes, Docker must rebuild that layer **and every layer after it**. That single rule drives two fundamental Dockerfile best practices:
+### Shipping an image
 
-1. **Order from least-frequently changed to most-frequently changed:** Copy `package.json` and lockfiles first, run `npm ci`, and copy application source files *last*. Code edits then reuse the heavy dependency layer instead of re-downloading hundreds of megabytes on every commit.
-2. **Use multi-stage builds:** Compilers, SDKs, headers, and build caches are huge and widen the security attack surface. A multi-stage Dockerfile compiles the application in a full SDK stage (`builder`), then copies *only* the final binary or production bundle into a minimal runtime image (`alpine` or `distroless`). <Src id="docker-multistage" />
+Images are named and tagged, as in `shop/api:1.4.2`, and stored in a **<Term id="container-registry">container registry</Term>** such as Docker Hub, Amazon ECR or GitHub Container Registry. Any machine with access can pull an image by name and run it. <Src id="k8s-images" />
 
-```dockerfile
-# Stage 1: build with full toolchain (discarded from final image)
-FROM node:20 AS builder
-WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY src ./src
-RUN npm run build
+A tag is a movable label: someone can push a new image as `1.4.2` or, more often, as `latest`. The exact bytes are named by the **<Term id="image-digest">image digest</Term>**, a SHA-256 hash such as `shop/api@sha256:9f86d0...`. Deploying by digest, or at least by a tag your registry refuses to overwrite, guarantees every server runs the same code. <Src id="k8s-images" />
 
-# Stage 2: minimal production runtime
-FROM node:20-alpine
-WORKDIR /app
-RUN addgroup -S app && adduser -S app -G app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-COPY --from=builder /app/dist ./dist
-USER app
-CMD ["node", "dist/server.js"]
-```
-
-<SocraticStep
-	label="Reason through image layers"
-	prompt="A team's Dockerfile has `COPY . .` on line 3 and `RUN npm ci` on line 4. Every time an engineer edits a single comment in `src/index.ts`, CI spends 4 minutes reinstalling all npm packages. Why does this happen, and what fixes it?"
-	options={[
-		"Changing any file in `COPY . .` changes that layer's digest, which invalidates the cache for `RUN npm ci` and every layer below it; copy `package*.json` and run `npm ci` before `COPY . .`",
-		'Docker never caches `RUN` instructions, only `COPY` instructions',
-		'Alpine Linux disables the Docker build cache by default'
-	]}
-	correct={0}
-	nudge="Docker walks the Dockerfile top-down. Once an instruction's inputs change, can Docker trust the cached result of any instruction that comes *after* it?"
-	devilsAdvocate={{
-		prompt: 'Suppose a single-stage Dockerfile downloads a 300 MB compiler tarball in `RUN curl ...` and then deletes it in the NEXT instruction `RUN rm -rf /tmp/compiler`. Does the final pushed image shrink by 300 MB?',
-		options: [
-			'No — each `RUN` creates an immutable layer, so the second layer only writes a whiteout marker hiding the file while the 300 MB still lives in the earlier layer; clean up in the same `RUN` or use a multi-stage build',
-			'Yes — deleting a file in a later `RUN` instruction rewrites and compacts all earlier layers'
-		],
-		correct: 0,
-		note: 'Immutable layers never shrink retroactively. Combine download + extract + cleanup into one `RUN`, or drop build tools altogether via multi-stage builds.'
-	}}
->
-
-Because image layers are immutable and content-addressed, ordering dependencies before volatile source code keeps rebuilds fast, and multi-stage builds keep compilers, secrets, and temporary files completely out of the shipped image. <Src id="docker-multistage" />
-
-</SocraticStep>
-
-### Registries, tags vs. digests, and the build-push-pull-run lifecycle
-
-Built images are named, tagged (`shop/api:1.4.2`), and pushed to a **container registry** such as Docker Hub, Amazon ECR, Google Artifact Registry, or GitHub Container Registry. <Src id="k8s-images" /> A registry stores image **manifests** (JSON lists of layer digests and config) alongside the compressed layer blobs.
-
-Because layers are content-addressed, registries and servers deduplicate them automatically: if a server already holds the base OS and dependency layers from `shop/api:1.4.1`, pulling `shop/api:1.4.2` downloads *only* the small newly built application layer. <Src id="wiki-docker" />
+The lifecycle is: `docker build` an image, `docker push` it to a registry, `docker pull` it on a server, and `docker run` a container from it.
 
 <DockerFlow />
 
-A subtle production hazard is **tag mutability**. Tags like `:latest` or `:prod` are just mutable pointers that can be overwritten by a newer push. If server A pulls `:latest` at 10:00 and autoscaler server B pulls `:latest` at 10:05 after a push, your fleet silently runs two different versions of the code, and rolling back to `:latest` is meaningless. Production pipelines therefore pin **immutable release tags** (such as the Git commit SHA) or **SHA-256 digests** (`shop/api@sha256:9f86d0...`), guaranteeing bit-for-bit identical deployments across every host. <Src id="k8s-images" />
+### Running a container
 
-### Ephemeral storage, networking, and PID 1 shutdown
+When a container starts, the runtime creates its namespaces and cgroup, stacks the image layers read-only, adds a thin **writable layer** on top for any files the app writes, and starts the process. No guest OS boots, so startup is roughly the time your app itself takes to start, often well under a second.
 
-**Containers are disposable.** Everything a process writes inside its root filesystem lands in the container's thin OverlayFS writable layer and disappears permanently when the container is removed. <Src id="k8s-containers" /> Production containers stay <Term id="stateless">stateless</Term>:
+Limits come from cgroups. `docker run --memory 512m --cpus 1.5` caps the container at 512 MB of RAM and one and a half CPU cores. If the process goes over its memory limit, the kernel's out-of-memory killer ends it, an **<Term id="oom-kill">OOM kill</Term>**, and the container exits with code 137. CPU over its limit is not killed, only slowed (throttled).
 
-- **Configuration and secrets** are injected at startup via environment variables or mounted read-only secret files — never baked into the image.
-- **Persistent data** lives outside the container in a **Docker volume** (for local databases or stateful workloads) or in external managed services such as relational databases, caches, and <Term id="object-storage">object storage</Term>.
-- **Logs** are written to `stdout` and `stderr` so the host runtime or log collector ships them off-box instead of filling the container's writable layer.
+### Containers are disposable
 
-For **networking**, Docker attaches each container's network namespace to a virtual Ethernet (`veth`) pair bridged to the host (`docker0` or a user-defined bridge). User-defined bridges include embedded DNS so containers reach each other by service name (for example `postgres:5432`), while external traffic enters through explicit port mappings (`-p 8080:80`).
-
-Finally, watch **PID 1 signal handling**. When you stop or redeploy a container, the runtime sends `SIGTERM` to PID 1 and waits a grace period (default 10 seconds) before sending `SIGKILL`. Writing `CMD node server.js` (shell form) runs `/bin/sh -c "node server.js"`, making `/bin/sh` PID 1 — which typically ignores `SIGTERM` and fails to forward it to Node, causing every deploy to stall for 10 seconds and drop in-flight requests. Writing exec form (`CMD ["node", "dist/server.js"]`) makes your app PID 1 directly so it can drain open connections cleanly.
-
-<SocraticStep
-	label="Spot the persistence and privilege traps"
-	prompt="A service runs in Docker as default `root` (UID 0) and saves user-uploaded invoices to `/app/uploads` inside the container filesystem. During a routine blue-green deploy, the old container is stopped and removed, and a new container starts from the updated image. What happens to the invoices?"
-	options={[
-		'All invoices written to `/app/uploads` are permanently lost because they lived in the old container writable layer — persistent files belong in external object storage (S3) or a mounted volume',
-		'Docker automatically migrates `/app/uploads` from the old container to the new container',
-		'The invoices are saved back into the container image in the registry'
-	]}
-	correct={0}
-	nudge="Where do writes to `/app/uploads` land when no volume is mounted, and what happens to that layer when the container is removed?"
-	devilsAdvocate={{
-		prompt: 'Why is running as `root` (UID 0) inside a container still dangerous if the container has its own namespaces?',
-		options: [
-			'Because without user-namespace remapping, UID 0 inside the container is UID 0 on the shared host kernel — if an attacker escapes via a kernel bug or a misconfigured host mount, they gain host root; always run as a non-root `USER` following least privilege',
-			'Because `root` cannot open TCP ports above 1024 inside a container'
-		],
-		correct: 0,
-		note: 'Follow least privilege: create a dedicated non-root `USER`, mount the root filesystem read-only where possible, and drop unnecessary Linux capabilities.'
-	}}
->
-
-Keeping containers stateless, externalizing uploads and database state, and running as an unprivileged user (<Term id="least-privilege">least privilege</Term>) turn container restarts from scary data-loss events into routine, automated operations. <Src id="k8s-containers" />
-
-</SocraticStep>
+Anything written to the writable layer is lost when the container is removed, and in production containers are removed all the time: on every deploy, on every crash, when a host is drained. So persistent data goes in a **volume** (a directory mounted from the host or from network storage) or, more commonly, in an external store such as a database or [object storage](/modules/object-storage). Configuration and secrets come in through environment variables or mounted files, so one image runs unchanged in staging and production. A container that keeps no state of its own is <Term id="stateless">stateless</Term>, and stateless containers can be replaced, copied and moved freely. <Src id="k8s-containers" />
 
 ## Worked example
 
-You operate a 100-server fleet running an API service in Docker. Initially, the team uses a naive single-stage Dockerfile (`FROM node:20`, `COPY . .`, `RUN npm install`) that produces a **1,500 MB** image. Every code edit invalidates the `COPY . .` layer and forces a rebuild of the 400 MB dependency + source layers.
+A team runs a Node.js API on **50 servers**, each with a 1 Gbit/s network link (about 100 MB/s in practice). They deploy about **10 times a day**.
 
-You refactor it into the two-stage `node:20-alpine` Dockerfile shown earlier. The resulting **180 MB** image consists of three clean layers:
+**Step 1, the naive image.** The Dockerfile starts `FROM node:22` (about 1.1 GB, because it includes compilers and a full Debian userland), runs `COPY . .` and then `npm install`. The final image is **1.3 GB**. Because the source is copied before dependencies are installed, every code change invalidates the `npm install` layer, so every build reinstalls 200 MB of packages (about 90 s in CI) and produces new layers for both code and dependencies.
 
-| Layer | Contents | Size | Changes when |
-| --- | --- | ---: | --- |
-| Layer 1 | Base OS + Node 20 Alpine runtime | 120 MB | Monthly security patch |
-| Layer 2 | Production `node_modules` | 50 MB | Weekly dependency update |
-| Layer 3 | Compiled `dist/` app bundle | 10 MB | Every code deploy |
+On deploy, each server pulls the changed layers, about 210 MB, in roughly 2 s at full link speed, but 50 servers pulling at once means the registry serves 50 × 210 MB = **10.5 GB per deploy**, or about 105 GB a day. A brand-new server, added during a traffic spike, must pull the full 1.3 GB before it can serve: around 13 s of download, plus decompression, before the app even starts.
 
-**Step 1, calculate rolling-deploy registry bandwidth.** All 100 servers are already running release `v1.4.1`, so Layers 1 and 2 are already cached on every host's disk. You ship a code-only bugfix `v1.4.2` that changes only Layer 3 (10 MB).
+**Step 2, reorder the layers.** Copy `package.json` and `package-lock.json` first, run `npm ci`, then copy the source. Now a code-only change rebuilds only the last layer, about **6 MB**. CI build time drops from about 90 s to about 10 s. Each deploy moves 50 × 6 MB = **300 MB** instead of 10.5 GB, a 35× cut.
 
-<Checkpoint
-	prompt="When all 100 servers pull `v1.4.2` from the registry (with Layers 1 and 2 already cached locally), how many total megabytes (MB) does the registry transmit across the fleet?"
-	answer={1000}
-	unit="MB"
-	tolerance={0.05}
-	nudge="Each server already has Layers 1 (120 MB) and 2 (50 MB) cached by digest, so each server pulls only Layer 3 (10 MB). Multiply by 100 servers."
-	explanation="`100 servers × 10 MB = 1,000 MB` (1 GB) total — down from `100 × 400 MB = 40,000 MB` (40 GB) with the old naive layer ordering, a 40× reduction in deploy bandwidth."
-/>
+**Step 3, multi-stage and a slim base.** The build stage uses `node:22` to compile TypeScript and install production dependencies; the final stage starts from `node:22-slim` (about 200 MB) and copies only `dist/` and `node_modules`. The image is now about **180 MB**. A fresh server pulls it in under 2 s, which matters when [autoscaling](/modules/kubernetes) adds servers mid-spike. The final image also has no compilers for an attacker to use, though slim images still ship npm and apt; a distroless base such as `gcr.io/distroless/nodejs22-debian12` removes the package managers and the shell as well.
 
-**Step 2, compare cold-start autoscaling latency.** During a flash sale, your autoscaler launches brand-new servers with empty local caches and 100 MB/s pull throughput:
+**Step 4, a memory limit.** Each container runs with `--memory 512m`. Under a load test, one container exits with code 137 every few minutes. That is an OOM kill: the app's heap grows past 512 MB. The runtime's heap ceiling was never matched to the container's limit, so the fix is to set `--max-old-space-size=384` (leaving headroom for buffers and native memory) or raise the limit. Without the limit, the same leak would have slowly starved the other containers on the host instead of failing loudly in one.
 
-- **Old 1,500 MB image:** `1,500 MB / 100 MB/s = 15 seconds` just to download (plus 10–15 s to decompress and unpack thousands of dev-dependency files) — roughly **25–30 seconds** before the app even starts booting.
-- **New 180 MB multi-stage image:** `180 MB / 100 MB/s = 1.8 seconds` to download and ~1–2 s to unpack — ready to serve traffic in under **4 seconds**, nearly an order of magnitude faster.
-
-**Step 3, size host density and cgroup memory limits.** Each production container has a 220 MiB steady-state heap and a cgroup hard limit of `--memory=512m` (leaving headroom for GC spikes and page cache). On a 16 GiB host reserving 2 GiB for the OS and container runtime, you can safely schedule `14 GiB / 0.5 GiB = 28` containers per host. If one container leaks memory past 512 MiB, the kernel OOMKills *only* that container (exit code `137`), leaving the other 27 containers untouched.
+Result: deploys are 35× lighter on the network, builds are 9× faster, and failures are contained to the container that caused them.
 
 ## In the real world
 
-- **Build once, promote everywhere in <Term id="ci-cd">CI/CD</Term>.** Mature engineering teams build one immutable OCI image per Git commit in CI, scan its layers for CVEs, push it to Amazon ECR, Google Artifact Registry, or GHCR, and deploy that exact SHA-256 digest through dev, staging, and production — changing only runtime environment config.
-- **From Docker to <Term id="kubernetes">Kubernetes</Term>.** Docker Engine excels at building images and running containers on a single host. Across fleets of tens or thousands of machines, orchestrators like Kubernetes (running `containerd` under the hood) handle scheduling, <Term id="horizontal-scaling">horizontal scaling</Term>, self-healing restarts, and service networking for containerized <Term id="microservices">microservices</Term>. <Src id="k8s-containers" />
-- **MicroVMs and sandboxed runtimes for untrusted workloads.** Multi-tenant platforms like AWS Lambda, AWS Fargate, and Fly.io accept standard Docker/OCI images but execute them inside **Firecracker** microVMs (or **gVisor** user-space kernels on GKE Sandbox) so each tenant gets a dedicated kernel without sacrificing sub-second startup.
-- **Local development parity with Docker Compose.** Teams define their app, Postgres, Redis, and message broker in a `compose.yaml` file so any engineer can spin up an identical local stack with one command instead of manually installing conflicting OS packages.
+- **Docker Engine, containerd and runc.** `docker` is a client; the Docker daemon hands containers to **containerd**, which manages images and lifecycles, and containerd calls **runc** to set up namespaces and cgroups and start the process. Kubernetes talks to containerd or CRI-O directly through its Container Runtime Interface, and dropped its built-in Docker support (dockershim) in version 1.24. Images are portable across all of them because they follow the OCI (Open Container Initiative) image format. <Src id="docker-engine" />
+- **BuildKit.** Docker's default builder since Docker 23. It runs independent stages in parallel, supports cache mounts (`RUN --mount=type=cache,target=/root/.npm`) so package downloads survive across builds, and can export the layer cache to a registry so CI machines share it. <Src id="docker-buildkit" />
+- **Amazon ECR.** A managed registry with **tag immutability** (refuse to overwrite an existing tag), **lifecycle policies** (for example keep the last 30 images and expire untagged ones after 14 days, since registries otherwise grow forever), and image scanning for known vulnerabilities. <Src id="aws-ecr-mutability" />
+- **gVisor and Firecracker.** For untrusted code, a shared kernel is too much exposure. Google's **gVisor** puts a user-space kernel between the container and the host, and AWS's **Firecracker** runs each workload in a tiny virtual machine that boots in about 125 ms. AWS Lambda and Fargate use Firecracker, so customers get container-like speed with VM-like isolation. <Src id="firecracker" />
 
 ## Trade-offs
 
-| Dimension | Container | Virtual machine | MicroVM (e.g., Firecracker) |
-| --- | --- | --- | --- |
-| Isolation boundary | Process-level (namespaces + cgroups) | Hardware-virtualized hypervisor | Lightweight hypervisor per workload |
-| Kernel | Shared host kernel | Full guest OS kernel per VM | Minimal dedicated kernel per microVM |
-| Startup time | Tens to hundreds of milliseconds | Tens of seconds to minutes | ~125 ms to ~1 second |
-| Artifact footprint | Tens to hundreds of MB | Gigabytes | Tens to hundreds of MB (OCI image) |
-| Host density | Very high (dozens to hundreds/host) | Moderate | High |
+| | Container | Virtual machine |
+| --- | --- | --- |
+| Isolation | Process-level, shared kernel | Full, own kernel |
+| Start time | Under a second to seconds | Tens of seconds to minutes |
+| Size | MBs to hundreds of MBs | GBs |
+| Density | Dozens to hundreds per host | A handful to dozens per host |
 
-- **Speed and density vs. shared-kernel blast radius.** Containers avoid guest OS overhead, but a Linux kernel privilege-escalation vulnerability can compromise every container on the host. Untrusted or multi-tenant code should run inside VMs, microVMs, or sandboxed runtimes. <Src id="wiki-os-virt" />
-- **Minimal runtime images (`distroless`/`scratch`) vs. debugging ergonomics.** Stripping out `bash`, `curl`, and package managers shrinks images and removes tools attackers rely on, but means you cannot `docker exec` into a shell to debug — you attach an ephemeral debug container instead.
-- **Disposable stateless simplicity vs. stateful database complexity.** Containers shine for stateless web and worker tiers; running stateful databases in containers requires careful volume management, backup automation, and storage-class tuning, which is why many teams still prefer managed databases.
-- **Single-host Docker vs. orchestration overhead.** Running `docker compose` on one VM is dead simple for small apps, but provides no cross-host failover or rolling zero-downtime upgrades — once you need multi-host high availability, you pay the operational cost of an orchestrator like Kubernetes. <Src id="k8s-containers" />
+- **Weaker isolation than VMs.** Every container on a host shares one kernel, so a kernel bug or a container running as root with extra privileges can reach its neighbours. Untrusted code runs in VMs or sandboxed runtimes such as gVisor. <Src id="wiki-os-virt" />
+- **Image size against convenience.** Full base images include shells and debugging tools; slim or distroless images are smaller and safer but harder to debug in place.
+- **Many containers need orchestration.** Placement, restarts, scaling and networking across many hosts is what [Kubernetes](/modules/kubernetes) is for. <Src id="k8s-containers" />
 
 ## Interview tips
 
-- **Lead with the pipeline:** "Each service is packaged as a minimal multi-stage OCI image, built once in CI, pinned by commit SHA or digest, pushed to a registry, and deployed identically across environments."
-- **Know the kernel primitives:** Mentioning **namespaces** (isolation of visibility), **cgroups** (resource limits and OOMKill vs. CPU throttling), and **OverlayFS** (copy-on-write layers) immediately separates deep understanding from buzzword familiarity.
-- **Keep containers stateless:** Explicitly route uploads to object storage, sessions to Redis, and records to managed databases so any container can be killed and replaced freely.
-- **Call out the security boundary:** If the interviewer asks about running untrusted user code (like an online code judge or serverless function), explicitly note that standard containers share the host kernel and recommend **Firecracker microVMs** or **gVisor**.
+- Say "each service ships as a container image, built once in CI, pushed to a registry, and deployed by digest".
+- Keep containers stateless; put state in databases, caches and object storage.
+- Know the difference between image and container, and between container and VM, and say which kernel features (namespaces, cgroups) make containers work.
+- When an interviewer asks how a new server joins quickly, mention small images and layer caching.
 
 **Common mistakes:**
 
-- **Calling a container a "lightweight VM"** — containers have no guest kernel or hypervisor; they are isolated processes on the host kernel.
-- **Deploying `:latest` in production** — breaks reproducibility and makes rollbacks unpredictable.
-- **Storing user uploads or SQLite files inside the container's writable layer** — silently wipes data on every redeploy.
-- **Putting `COPY . .` before dependency installation** — busts the layer cache on every code edit and bloats CI and deploy times.
-- **Running as `root` with shell-form `CMD`** — widens security blast radius and causes slow, unclean `SIGKILL` shutdowns.
+- Deploying `:latest`. The tag moves, so two servers, or one server before and after a restart, can run different code, and rollback has nothing fixed to return to.
+- Copying the whole source before installing dependencies, which throws away the layer cache on every commit.
+- Writing data that matters to the container's filesystem and losing it on the next deploy.
+- Running containers without memory limits, so one leaking process starves everything on the host.
+- Baking [secrets](/modules/security-basics) into the image. Anyone who can pull the image can read every layer, including files a later step deleted.
 
 ## Common follow-up questions
 
-### Why does running `rm -rf` on a large temporary file in a later `RUN` instruction not reduce the final Docker image size?
+### How is a container different from a virtual machine?
 
-<FollowUpProbe>
+A VM emulates hardware and runs its own kernel on a hypervisor, so it is strongly isolated but heavy: gigabytes of disk and tens of seconds to boot. A container is a process on the host kernel, fenced off with namespaces and cgroups, so it is light and starts in about the time the app takes, but every container shares one kernel and so one set of kernel bugs. In practice clouds run containers inside VMs: the VM separates customers, containers separate services.
 
-Each `RUN` instruction commits an immutable read-only layer. When a subsequent `RUN rm -rf` deletes a file from an earlier layer, OverlayFS cannot edit that earlier layer — it writes a small **whiteout** marker in the new layer that hides the file at runtime, while the original bytes still sit in the earlier layer and still get pushed and pulled. To exclude temporary files, chain download, build, and `rm -rf` inside the *same* `RUN` instruction, or use a **multi-stage build** so only final artifacts enter the runtime stage.
+### How do you make images small and builds fast?
 
-</FollowUpProbe>
+Use a slim or distroless base, a multi-stage build so build tools stay out of the final image, a `.dockerignore` so `node_modules`, `.git` and test data are not sent to the builder, and order the Dockerfile from least to most frequently changing. In CI, share the layer cache between runners (BuildKit can push it to the registry).
 
-### What happens when a container exceeds its cgroup memory limit, and how does that differ from CPU limits?
+### How should a containerised app handle configuration and secrets?
 
-<FollowUpProbe>
+Build one image and inject the differences at run time: environment variables for plain settings, and secrets from a secret manager (AWS Secrets Manager, Vault, Kubernetes Secrets) mounted as files or variables. Never put them in the Dockerfile or the image, because image layers are readable by anyone who can pull the image.
 
-CPU is a **compressible** resource: if a container hits its `--cpus` quota, the Linux Completely Fair Scheduler simply throttles the process until the next scheduling period, raising request latency without crashing it. Memory is **incompressible**: if a container's RSS + non-reclaimable memory hits its cgroup `--memory` ceiling, the kernel invokes the **OOM killer** and terminates the process immediately with `SIGKILL` (exit code `137`), leaving neighboring containers on the host unaffected.
+### What happens when a container runs out of memory?
 
-</FollowUpProbe>
+If it exceeds its cgroup memory limit, the kernel kills the process and the container exits with code 137. An orchestrator restarts it, but if the cause is a leak or a heap sized for the whole machine, it will crash again. Fix it by sizing the runtime's heap to the limit (the JVM does this with `-XX:MaxRAMPercentage`) and leaving headroom for non-heap memory.
 
-### Why do platforms like AWS Lambda and multi-tenant CI runners wrap containers in microVMs (Firecracker) or gVisor?
+### Should a database run in a container?
 
-<FollowUpProbe>
-
-Standard Docker containers share a single host Linux kernel across every container on the machine. While namespaces, cgroups, and `seccomp` filter most system calls, any zero-day kernel vulnerability can allow an attacker running untrusted code to escape the container and compromise neighboring tenants. **Firecracker** microVMs give each workload its own minimal kernel and hardware-virtualized KVM boundary while booting in ~125 ms, and **gVisor** intercepts syscalls in a user-space kernel — giving container-like UX with strong multi-tenant isolation.
-
-</FollowUpProbe>
-
-### How does Docker run Linux containers on macOS or Windows if containers share the host kernel?
-
-<FollowUpProbe>
-
-Linux containers require a Linux kernel, which macOS (XNU) and Windows (NT) do not natively have. Tools like Docker Desktop, Colima, and OrbStack transparently boot a lightweight **Linux virtual machine** in the background (or use WSL 2 on Windows) and run the Docker daemon inside that Linux VM. Your `docker` CLI on macOS/Windows talks to that VM over a socket, which is why bind-mounting huge source trees from the host filesystem into a container on macOS incurs extra VM filesystem translation overhead compared to native Linux.
-
-</FollowUpProbe>
+It can, with its data on a volume that outlives the container, and many teams do this for development and testing. In production, the hard parts of a database are replication, backups and failover, not packaging, so most teams use a managed database service and keep containers for stateless services.
 
 ## Go deeper
 
-- [Docker Documentation: Multi-stage builds](https://docs.docker.com/build/building/multi-stage/): official guide to separating build toolchains from minimal production runtime images.
-- [Docker Documentation: About storage drivers (OverlayFS)](https://docs.docker.com/engine/storage/drivers/): visual walkthrough of read-only lower layers, copy-on-write, and the ephemeral container writable layer.
-- [Kubernetes Documentation: Containers & Images](https://kubernetes.io/docs/concepts/containers/): how OCI images, registries, digests, and container runtimes fit into production clusters.
-- [AWS Firecracker Design Overview](https://firecracker-microvm.github.io/): how microVMs combine OCI container workflows with hardware-virtualized kernel isolation for multi-tenant workloads.
+- [Docker building best practices](https://docs.docker.com/build/building/best-practices/): layer ordering, `.dockerignore`, pinning base images by digest, and keeping images small.
+- [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/): how to separate build and runtime stages, with examples.
+- [Linux namespaces(7) man page](https://man7.org/linux/man-pages/man7/namespaces.7.html): every namespace type the kernel provides and what each one isolates.
+- [What is gVisor?](https://gvisor.dev/docs/): why a shared kernel is a security boundary problem and how a user-space kernel narrows it.

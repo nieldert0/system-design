@@ -24,7 +24,7 @@
 			steps: [
 				{ caption: 'Redirect: a visitor opens the short link, and the server looks the key up in the cache first.', moves: [{ from: 'client', to: 'api' }, { from: 'api', to: 'cache' }] },
 				{ caption: 'On a cache hit, the long URL comes straight back from memory.', moves: [{ from: 'cache', to: 'api', label: 'hit' }] },
-				{ caption: 'The server replies 301 with the long URL in the Location header, and the browser follows it.', moves: [{ from: 'api', to: 'client', label: '301' }] }
+				{ caption: 'The server replies 302 with the long URL in the Location header, and the browser follows it without caching the code.', moves: [{ from: 'api', to: 'client', label: '302' }] }
 			]
 		},
 		{
@@ -32,7 +32,7 @@
 			name: 'Follow a link: a cache miss',
 			steps: [
 				{ caption: 'On a cache miss, the server reads the database and fills the cache for next time.', moves: [{ from: 'cache', to: 'db', fail: true, label: 'miss' }, { from: 'db', to: 'cache' }] },
-				{ caption: 'The server replies 301 with the long URL in the Location header, and the browser follows it.', moves: [{ from: 'api', to: 'client', label: '301' }] }
+				{ caption: 'The server replies 302 with the long URL in the Location header, and the browser follows it without caching the code.', moves: [{ from: 'api', to: 'client', label: '302' }] }
 			]
 		}
 	];

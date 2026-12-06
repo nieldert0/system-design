@@ -2,8 +2,6 @@
 slug: reverse-proxies-api-gateways
 title: Reverse proxies and API gateways
 section: edge
-upgraded: true
-socratic: true
 readFirst:
   - load-balancers
 sources:
@@ -17,275 +15,195 @@ sources:
     url: https://en.wikipedia.org/wiki/API_management
     license: CC BY-SA 4.0
     use: reworded
-  - id: ms-gateway
-    title: Microsoft Azure Architecture Center, API gateways
-    url: https://learn.microsoft.com/en-us/azure/architecture/microservices/design/gateway
-    license: CC BY 4.0
+  - id: nginx-proxy-module
+    title: Module ngx_http_proxy_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_proxy_module.html
+    license: cited
     use: reworded
-  - id: nginx-rp
-    title: NGINX Documentation, NGINX Reverse Proxy
-    url: https://docs.nginx.com/nginx/admin-guide/web-server/reverse-proxy/
-    license: All rights reserved
+  - id: envoy-circuit-breaker
+    title: Circuit breakers, Envoy proxy
+    url: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/cluster/v3/circuit_breaker.proto
+    license: cited
+    use: reworded
+  - id: aws-apigw-limits
+    title: Quotas for configuring and running a REST API, Amazon API Gateway
+    url: https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html
+    license: cited
     use: reworded
 quiz:
-  - prompt: What is the core job of a reverse proxy?
+  - prompt: Is a reverse proxy useful with only one backend server?
     options:
-      - Hiding outbound client identities from external websites
-      - Sitting in front of internal servers as a single public front door, forwarding client requests to backends and returning their responses
-      - Storing relational database tables
-      - Resolving domain names into IP addresses
+      - No, it needs several backend servers to be useful at all
+      - "Yes: for TLS termination, caching, compression, static files, and hiding the backend"
+      - Only as a way to speed up database query traffic
+      - Only when the traffic is carried over UDP instead of TCP
     correct: 1
-    explanation: A reverse proxy represents your backend servers to clients, shielding internal topology while handling edge concerns.
-  - prompt: Why can a reverse proxy still be valuable even when you have only ONE application server?
+    explanation: Load balancing needs several servers; the other reverse proxy jobs help even with one.
+  - prompt: What does an API gateway typically add on top of a reverse proxy?
     options:
-      - It cannot — reverse proxies require at least three servers
-      - It provides TLS termination, response compression, caching, static-asset serving, header sanitization, and hides the backend's IP and stack details
-      - It automatically shards your database
-      - It replaces TCP with UDP
+      - Extra disk storage that the services share between them
+      - API concerns such as authentication, rate limiting, and routing to many services
+      - DNS resolution that replaces the need for any load balancer
+      - Database sharding across the services it sits in front of
     correct: 1
-    explanation: Load balancers only pay off with multiple replicas, whereas a reverse proxy delivers security, TLS, caching, and compression even in front of a single server.
-  - prompt: What does an API gateway add on top of a general-purpose reverse proxy?
+    explanation: A gateway is a reverse proxy specialised for APIs.
+  - prompt: Which tool can act as both a layer 7 reverse proxy and a load balancer?
     options:
-      - Object storage for user videos
-      - API-specific cross-cutting controls such as authentication/JWT validation, per-client rate limiting, Layer 7 microservice routing, request transformation, and unified API telemetry
-      - Primary-key indexing for SQL tables
-      - Client-side JavaScript bundling
+      - Redis
+      - NGINX or HAProxy
+      - PostgreSQL
+      - Kafka
     correct: 1
-    explanation: An API gateway is a Layer 7 reverse proxy specialized for managing, securing, and routing API traffic across microservices.
-  - prompt: Which responsibility should you KEEP OUT of a shared API gateway?
+    explanation: Both route HTTP requests and spread them across a pool of servers.
+  - prompt: What is the difference between a forward proxy and a reverse proxy?
     options:
-      - TLS termination and header sanitization
-      - Per-caller rate limiting and JWT signature verification
-      - Complex domain business logic such as checkout pricing rules, inventory locking, and cross-service database joins
-      - Injecting distributed trace IDs and structured access logs
-    correct: 2
-    explanation: Putting domain business logic in the gateway creates a "god gateway" bottleneck that couples every team's release cycle together.
-  - prompt: Why is deploying a single API gateway instance in front of 20 microservices dangerous, and how do you fix it?
-    options:
-      - It becomes a single point of failure (SPOF) and throughput bottleneck; fix it by running a stateless fleet of gateway nodes across multiple AZs behind an L4 load balancer with per-upstream circuit breakers
-      - A single gateway cannot terminate TLS
-      - Microservices refuse traffic from gateways
-      - It disables HTTP keep-alive
-    correct: 0
-    explanation: Run gateways as a horizontally scaled, stateless fleet across AZs with isolated upstream pools and circuit breakers so one failing service or node never takes down the edge.
-  - prompt: Why do high-traffic API gateways validate JWT signatures locally using cached public keys (JWKS) instead of calling the Auth service synchronously on every request?
-    options:
-      - JWTs cannot be sent over HTTPS
-      - Local cryptographic verification takes sub-millisecond CPU with zero network hops, preventing the Auth service from becoming a latency and availability bottleneck on every API call
-      - Auth services do not support HTTP
-      - Local verification automatically revokes tokens without expiry
+      - There is none; the two names mean exactly the same thing
+      - A forward proxy acts for clients reaching the internet; a reverse proxy acts for servers receiving requests
+      - A forward proxy only handles UDP traffic, while a reverse proxy handles TCP
+      - A reverse proxy runs on each client machine and a forward proxy runs on the server
     correct: 1
-    explanation: Stateless signature validation keeps the gateway fast and resilient; short token TTLs (plus a small revocation list when needed) handle logout/compromise.
+    explanation: The direction is about whom the proxy represents. A reverse proxy hides the servers; a forward proxy hides the clients.
+  - prompt: In the worked example, the gateway validates JWTs locally instead of calling the auth service. Why does that matter at 5,000 requests/s?
+    options:
+      - It doesn't; both approaches send the same traffic to the auth service
+      - It removes 5,000 network calls per second and the auth service as a dependency of every request, at the cost of not seeing revocations until the token expires
+      - JWTs cannot be checked locally, so the gateway still has to call auth
+      - It makes the request unauthenticated so the backend must verify the user itself
+    correct: 1
+    explanation: A signature check is CPU-only, around microseconds. The trade is that a revoked token stays valid until expiry, so keep token lifetimes short.
+  - prompt: Slow mobile clients take 2 s to upload a request. Why does putting NGINX in front of the app servers help?
+    options:
+      - It makes the underlying mobile network faster for the client
+      - NGINX buffers the slow upload and hands the app a complete request in milliseconds, so workers are not held for 2 s each
+      - It compresses the upload so the app worker receives fewer bytes
+      - It retries the upload until the app server is free to accept it
+    correct: 1
+    explanation: Buffering lets a cheap event loop absorb slow clients, while the expensive app worker only sees fast, complete requests.
+  - prompt: A team adds per-customer pricing logic to the gateway. What is the main risk?
+    options:
+      - None, the gateway is the right place for any per-customer logic
+      - The gateway becomes a shared bottleneck and coupling point every team must change and deploy through
+      - Gateways cannot run custom code, so the change would fail to deploy
+      - It disables TLS termination for that customer's requests
+    correct: 1
+    explanation: Keep cross-cutting concerns at the gateway and business logic in services.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import GatewayFlow from '#lib/diagrams/GatewayFlow.svelte';
 </script>
 
-A **reverse proxy** is the single front door to your servers. An **API gateway** is a reverse proxy specialized for APIs — routing calls across <Term id="microservices">microservices</Term> while enforcing cross-cutting edge rules like <Term id="authentication">authentication</Term>, <Term id="rate-limiting">rate limiting</Term>, and telemetry in one place so every backend team does not rebuild them.
+A reverse proxy is the single front door to your servers. An API gateway is a reverse proxy that also handles API chores such as authentication, rate limits, and routing to many services.
 
 ## What it is
 
-People often blur four edge components together. Distinguishing them cleanly is one of the fastest ways to sound sharp in a system design interview:
+Start with the failure. Your company has twelve services, each on its own hostname, and the mobile app talks to all of them directly. Each service handles TLS certificates, checks login tokens its own way, and has its own idea of rate limits. When the orders service moves to a new address, you have to ship an app update. When one service forgets to check a token, it leaks data. And every server's address is public, so attackers can probe each one.
 
-- **Forward proxy (client-side):** Sits in front of _clients_ (for example a corporate office firewall) and fetches internet resources on their behalf, hiding the client's <Term id="ip-address">IP address</Term> from remote servers.
-- **<Term id="reverse-proxy">Reverse proxy</Term> (server-side):** Sits in front of _your_ backend servers and acts as a unified public endpoint. Clients talk only to the reverse proxy, which forwards each request to an internal server and streams the response back — hiding internal hostnames, ports, and topology. <Src id="primer" /> <Src id="nginx-rp" />
-- **<Term id="load-balancer">Load balancer</Term>:** Distributes traffic across a pool of _identical_ replicas serving the same role (for example 8 copies of the web app) using health checks and scheduling algorithms. A load balancer only makes sense when you have multiple replicas; a reverse proxy is useful even with **one** backend server. <Src id="primer" />
-- **API gateway:** A Layer 7 reverse proxy built specifically for APIs and microservice architectures. It exposes one public hostname (such as `api.example.com`), routes paths like `/users` and `/orders` to _different_ backend services, and centralizes API-wide policies: auth, quotas, throttling, protocol translation, and <Term id="observability">observability</Term>. <Src id="wiki-gw" /> <Src id="ms-gateway" />
+A **<Term id="reverse-proxy">reverse proxy</Term>** fixes the front half of this. It is a server that clients connect to *instead of* your backends: it accepts the request, forwards it to a backend that can handle it, and returns the response as if it had produced it. Clients see one address, and the backends behind it can move, multiply, or change without clients knowing. <Src id="primer" />
 
-In practice, one piece of software — such as **NGINX**, **HAProxy**, or **Envoy** — often plays both Layer 7 reverse proxy and load balancer at the same time. <Src id="primer" />
+"Reverse" distinguishes it from a *forward* proxy, which sits in front of clients (a corporate proxy that all employee browsing goes through). A forward proxy represents clients to the internet; a reverse proxy represents servers to clients.
+
+An **API gateway** is a reverse proxy specialised for APIs. On top of forwarding, it routes each call to the right service by path or host and enforces the concerns every API needs: <Term id="authentication">authentication</Term>, <Term id="rate-limiting">rate limiting</Term>, request and response transformation, and per-client analytics. With [microservices](/modules/monolith-vs-microservices), it gives clients one endpoint and hides the internal layout. <Src id="wiki-gw" />
 
 ## How it works
 
-### What a reverse proxy offloads from your application servers
+### What a reverse proxy does
 
-Placing a reverse proxy at the edge lets your application servers focus purely on business logic while a tuned C/C++/Rust proxy handles network plumbing: <Src id="primer" /> <Src id="nginx-rp" />
+A request arrives at the proxy, which terminates the client's connection, reads the HTTP request, picks a backend, sends the request over its own connection (often a pooled, kept-alive one), and streams the response back. Along the way it can do several jobs: <Src id="primer" />
 
-- **<Term id="tls">TLS</Term> termination:** Decrypts incoming HTTPS connections and encrypts outgoing responses at the edge, freeing application servers from expensive cryptographic handshakes and centralizing certificate rotation.
-- **Connection management and pooling:** Absorbs thousands of slow mobile client connections (slowloris protection, HTTP/2 or HTTP/3 multiplexing) while maintaining a small, warm <Term id="connection-pool">connection pool</Term> of persistent HTTP/1.1 or gRPC connections to upstream backends.
-- **Response compression and static assets:** Compresses JSON/HTML with gzip or Brotli and serves static files (images, JS bundles) directly without waking up application workers.
-- **Edge <Term id="cache">caching</Term>:** Stores cacheable `GET` responses (`Cache-Control` headers) in memory or disk so repeated reads return in under a millisecond without touching backend services or databases.
-- **Security and topology hiding:** Strips internal headers, blocks malicious IPs, enforces request size and header limits, and lets you swap or scale backend IPs freely because clients only ever see the proxy's address.
+- **Security.** Backend servers have private addresses and are not reachable from the internet. The proxy can block abusive IPs, cap connections per client, reject oversized requests, and hide server version headers.
+- **TLS termination.** The proxy decrypts <Term id="tls">TLS</Term> and holds the certificates, so backends speak plain HTTP inside the private network (or a separate internal TLS). See [HTTP, HTTPS and TLS](/modules/http-https-tls).
+- **Compression.** It gzip- or Brotli-compresses text responses, often cutting JSON and HTML by 70-90%.
+- **Caching.** It stores responses that are safe to reuse and serves them without touching the backend.
+- **Static files.** It serves images, CSS, and JavaScript straight from disk, which an event-driven proxy does far more cheaply than an application framework.
+- **Buffering slow clients.** It reads a slow client's entire request before passing it on, and accepts the full response quickly so the backend is free while the proxy trickles bytes to the client.
+- **Load balancing.** With more than one backend, it spreads requests across them, which is why the same software often fills both roles.
 
-### How an API gateway routes and governs microservice traffic
+### Reverse proxy or load balancer?
 
-When a product grows from one monolith into 15 <Term id="microservices">microservices</Term>, forcing mobile and web clients to talk directly to 15 different internal endpoints creates a nightmare: every client needs to track internal service addresses, every service must re-implement auth and throttling identically, and refactoring one service into two breaks deployed mobile apps. <Src id="ms-gateway" />
+A [load balancer](/modules/load-balancers) exists to spread traffic across a pool of servers that all do the same job, so it only makes sense with several servers. A reverse proxy is useful even in front of a single server, for the jobs above. NGINX, HAProxy, and Envoy do both, so in practice the difference is the role you give the box, not the product. <Src id="primer" />
 
-An API gateway solves this by sitting at the boundary and executing a fast, ordered **request pipeline** on every call: <Src id="wiki-gw" />
-
-1. **TLS termination & request parsing:** Terminates HTTPS, validates HTTP syntax, enforces max payload sizes, and attaches a correlation / trace ID for <Term id="distributed-tracing">distributed tracing</Term>.
-2. **Authentication & coarse authorization:** Verifies API keys, OAuth tokens, or <Term id="jwt">JWT</Term> signatures locally (using cached public keys via JWKS), rejecting invalid or expired callers immediately with `401 Unauthorized` before they ever reach internal services.
-3. **Rate limiting & quotas:** Checks per-user, per-API-key, or per-IP limits (usually backed by an in-memory local counter synced with Redis) and rejects abusive spikes with `429 Too Many Requests`.
-4. **Layer 7 routing & <Term id="service-discovery">service discovery</Term>:** Inspects path, HTTP method, host, or version headers (`/v2/orders`, `Accept-Version`) and forwards the request to a healthy instance of the target service (optionally translating external REST/JSON into internal gRPC).
-5. **Resilience & response handling:** Enforces per-upstream timeouts, retries on safe idempotent calls, per-service circuit breakers, response caching, and unified access metrics (`status`, `latency`, `upstream`).
+### What a gateway adds
 
 <GatewayFlow />
 
-<SocraticStep
-label="Spot the 'god gateway' anti-pattern"
-prompt="Your company has 12 microservices behind a single API gateway. The Checkout team proposes adding cart discount math, inventory reservation calls, and fraud-scoring orchestration directly inside the API gateway plugins 'so the mobile app only makes one call.' Why is this a classic architectural trap?"
-options={[
-'Embedding domain business logic turns the shared gateway into a tightly coupled bottleneck ("god gateway") that every team must deploy together, bloating edge latency and widening the blast radius of any bug',
-'API gateways cannot parse JSON bodies',
-'Microservices are forbidden from calling each other'
-]}
-correct={0}
-nudge="An API gateway should handle _cross-cutting_ infrastructure concerns (TLS, auth, rate limits, routing) that apply uniformly to every service. What happens to team velocity and reliability when Checkout's business rules live inside the single shared gateway?"
-devilsAdvocate={{
-		prompt: 'Wait — the mobile team genuinely needs one coarse-grained call instead of 5 round trips over cellular networks. If you keep domain orchestration out of the shared gateway, how do you solve mobile chatiness cleanly?',
-		options: [
-			'Use a **Backend for Frontend (BFF)** — a lightweight, client-specific aggregation service owned by the mobile team behind the edge gateway, isolating mobile orchestration from web/partner traffic',
-			'Force the mobile app to make 15 sequential SQL queries directly'
-		],
-		correct: 0,
-		note: 'Keep the shared edge gateway thin (cross-cutting concerns only); push client-specific response aggregation into dedicated BFF services.'
-	}}
->
+The walkthrough shows that chain in action: the client only ever knows the gateway's address, so the request arrives there first; TLS is terminated and credentials and the rate limit are checked; `/users` is routed to the users service and back; and the response is kept in a cache, so the next identical request is answered without calling the service again.
 
-Keep the shared API gateway **dumb about business rules** and **smart about traffic**. Put TLS, auth verification, rate limiting, routing, and telemetry in the gateway; keep pricing, inventory, and domain workflows in backend services (or a dedicated **BFF** owned by the frontend team when mobile needs payload aggregation). <Src id="ms-gateway" />
+The gateway runs a chain of steps (often called filters, plugins, or policies) on every request before routing it: <Src id="wiki-gw" />
 
-</SocraticStep>
+1. **Authenticate.** Check an API key, or validate a <Term id="jwt">JWT</Term> or an <Term id="oauth">OAuth</Term> access token, and reject the request with 401 if it fails. The gateway can pass the verified user id to the backend in a header so services do not repeat the check.
+2. **Rate limit.** Count requests per API key or user and return 429 when a client exceeds its quota. See [Rate limiting](/modules/rate-limiting) for the algorithms.
+3. **Route.** Map `/users/*` to the users service and `/orders/*` to the orders service, find a healthy instance through [service discovery](/modules/service-discovery), and forward.
+4. **Transform.** Rewrite paths, add or strip headers, translate REST to gRPC, or combine several backend calls into one response for a mobile client (sometimes called a backend-for-frontend).
+5. **Observe.** Log every call, emit metrics per route and client, and start a trace so the request can be followed through services with <Term id="distributed-tracing">distributed tracing</Term>.
 
-### High availability, blast radius, and the Backends for Frontends (BFF) pattern
-
-Centralizing all inbound traffic through one logical front door creates two serious risks if you design it naively:
-
-1. **Single point of failure (SPOF):** If one reverse proxy or gateway machine handles all traffic, a single kernel panic or bad config reload takes down every service behind it. <Src id="primer" /> In production, gateways run as a **<Term id="stateless">stateless</Term>, horizontally scaled fleet** (N+2 nodes across multiple Availability Zones) behind a Layer 4 network load balancer or Anycast IP, with canary config rollouts and automatic rollback.
-2. **Shared fate (noisy-neighbor upstreams):** If `/reviews` suddenly hangs for 30 seconds and the gateway shares one unbounded worker pool across all upstreams, waiting `/reviews` requests can exhaust every connection slot and starve `/checkout` and `/payments`! Production gateways isolate each upstream with **strict timeouts, per-upstream connection limits, and circuit breakers** so a sick service fails fast without poisoning healthy routes.
-
-<SocraticStep
-label="Design for gateway dependency failure"
-prompt="Your API gateway fleet checks a Redis cluster on every request to enforce per-user rate limits (100 req/min). At peak traffic, a network blip makes Redis unreachable for 45 seconds. If the gateway blocks waiting for Redis with a 5-second timeout and rejects requests on error (fail-closed), your entire site goes down. What is the safer default policy for most consumer APIs?"
-options={[
-'Use a tight Redis timeout (e.g. 10–20 ms), fall back to local per-node in-memory rate-limit counters (or fail-open for non-critical endpoints), and alert on-call so a Redis blip never causes a total outage',
-'Increase the Redis timeout to 60 seconds so requests wait patiently',
-'Remove rate limiting permanently from the architecture'
-]}
-correct={0}
-nudge="Think about blast radius: should a hiccup in a secondary rate-limit store take down 100% of paying traffic, or can each gateway node degrade gracefully using fast timeouts and local fallback limits?"
-devilsAdvocate={{
-		prompt: 'Is fail-open ALWAYS right when a gateway dependency fails? What about an **authentication** check or a **payment-fraud** gate?',
-		options: [
-			'No — security-critical controls (like authentication/authorization) must **fail-closed** (reject on unknown validity, mitigated by local stateless JWT verification), whereas soft protections like rate limits often degrade to local limits or fail-open',
-			'Yes — authentication should also fail-open so users never see errors'
-		],
-		correct: 0,
-		note: 'Distinguish security gates (fail-closed, eliminate runtime network dependencies via local JWT/JWKS checks) from traffic-shaping gates (degrade to local limits or fail-open).'
-	}}
->
-
-Never let a secondary gateway dependency turn a minor blip into a total outage. Eliminate runtime hops from the auth hot path via local JWT signature checks, cap external plugin timeouts to a few milliseconds, and decide explicitly which gates **fail-closed** (security) versus **degrade gracefully** (rate limiting, analytics).
-
-</SocraticStep>
+The gateway also protects backends from each other's failures with timeouts, retries, and a <Term id="circuit-breaker">circuit breaker</Term> that stops calling a service that keeps failing, the mechanics [handling failure](/modules/handling-failure) covers.
 
 ## Worked example
 
-You are designing the edge layer for an e-commerce platform serving **40,000 requests/second** at peak across 15 microservices (`/catalog`, `/users`, `/cart`, `/orders`, `/payments`).
+A shopping app gets **5,000 requests/s** at peak through a gateway to four services: users, catalog, cart, and orders. About 40% of traffic is catalog reads, and 30% of those are for the same few hundred popular product pages.
 
-**Traffic breakdown:**
+**Step 1, authentication.** Every request carries a JWT. Option A: the gateway calls the auth service to check each token, adding about 2 ms and **5,000 calls/s** to auth, which now must be as available as the whole site. Option B: the gateway verifies the token's signature locally with the auth service's public key, which takes tens of microseconds and no network call. Option B wins on latency and removes a dependency, but a revoked token keeps working until it expires. With 15-minute token lifetimes, that is the longest a stolen token works; that is usually an acceptable trade.
 
-- `/catalog` (public product pages & search): **30,000 req/s** (75% of all traffic), highly cacheable for 60 seconds.
-- `/users`, `/cart`, `/orders`, `/payments`: **10,000 req/s** (25%), authenticated and uncacheable.
+**Step 2, rate limiting.** Free-tier keys get 100 requests/minute. The gateway runs 4 instances, so a purely local counter would let a client get 400/minute by hitting all four. The fix is a shared counter in Redis (about 0.5 ms per check) or giving each instance a quarter of the quota, which is cheaper but less exact.
 
-**Step 1, compute edge cache offload.** You enable response caching at the reverse proxy / API gateway for `GET /catalog/*` with a 60-second TTL, achieving an **80% <Term id="hit-ratio">hit ratio</Term>**.
+**Step 3, caching.** Catalog is 2,000 requests/s and 600/s of those are popular products. Caching those responses at the gateway for 30 s means the catalog service sees roughly 1,400 requests/s plus one refresh per product every 30 s, a 30% cut for one line of config. This only works because product pages are the same for every user; a response that depends on the user (the cart) must not be cached in a shared cache, or users see each other's data.
 
-<Checkpoint
-	prompt="If `/catalog` receives 30,000 req/s at the gateway and the edge response cache achieves an 80% hit ratio, how many requests per second still reach the backend `/catalog` service?"
-	answer={6000}
-	unit="req/s"
-	tolerance={0.05}
-	nudge="An 80% hit ratio means 20% of requests miss the cache (`1 - 0.80 = 0.20`). Multiply `30,000` by `0.20`."
-	explanation="`30,000 × (1 - 0.80) = 6,000 req/s`. Edge caching absorbs 24,000 req/s before they ever touch your catalog servers or database — cutting backend fleet size by 5x."
-/>
+**Step 4, slow clients.** Mobile users on weak networks take up to 2 s to send a request with an image upload. If the app server read the request itself, each upload would hold one of its 200 worker threads for 2 s, so just 100 slow uploads per second would occupy every worker. The proxy buffers the full upload in its event loop, which handles thousands of connections cheaply, and hands the app a complete request that it processes in 20 ms.
 
-**Step 2, budget the gateway's added <Term id="latency">latency</Term>.** For an authenticated `POST /orders` request (cache miss):
-
-1. **TLS 1.3 termination:** ~0 ms amortized on an existing HTTP/2 keep-alive connection (~1 RTT only on initial handshake).
-2. **Local JWT verification (RS256/EdDSA via cached JWKS):** ~0.2 ms CPU, zero network calls.
-3. **Pipelined Redis rate-limit check (10 ms hard timeout, local fallback):** ~1.0 ms inside the same AZ.
-4. **Upstream routing over warm pooled TCP connection to `/orders`:** ~0.5 ms proxy overhead.
-   Total gateway overhead is under **2 ms** — negligible compared to a 40–100 ms database write, while offloading TLS, auth, compression, and 24,000 req/s of cached reads.
-
-**Step 3, size for high availability and isolate blast radius.** Each stateless Envoy/NGINX gateway node comfortably handles ~10,000 req/s at <50% CPU. You deploy **6 nodes** (2 per AZ across 3 AZs -> 60,000 req/s capacity) behind an L4 Network Load Balancer so losing an entire AZ still leaves 40,000 req/s of capacity. Each upstream (`/catalog`, `/orders`, `/payments`) gets its own connection pool limit and circuit breaker so a slow `/catalog` query can never starve `/payments`.
+**Step 5, the latency budget.** End to end, the gateway adds TLS (amortised over kept-alive connections), JWT check (~0.05 ms), rate-limit check (~0.5 ms), and routing (~0.2 ms): under 1 ms on a 50 ms request. If the gateway's p99 latency grows to tens of milliseconds, something heavy has crept in, usually synchronous calls to other services from a plugin.
 
 ## In the real world
 
-- **NGINX and HAProxy:** The battle-tested workhorses of web infrastructure — widely used as high-throughput Layer 7 reverse proxies, TLS terminators, static-file servers, and load balancers capable of tens of thousands of connections per box. <Src id="nginx-rp" />
-- **Envoy Proxy:** Built at Lyft and now a CNCF graduate, Envoy powers modern cloud-native API gateways (Ambassador/Emissary, Contour, Istio Ingress) with native HTTP/2 & gRPC routing, dynamic service discovery, circuit breaking, and rich OpenTelemetry tracing.
-- **Kong, AWS API Gateway, Apigee, and Cloudflare:** Full API-management gateways that bundle routing with developer portals, API-key lifecycle, WAF rules, and plugin ecosystems for rate limiting and OAuth/JWT validation. <Src id="wiki-gw" />
-- **Netflix Zuul & Backends for Frontends (BFFs):** Netflix pioneered programmable edge gateways (Zuul) for dynamic routing, canary testing, and adaptive concurrency limiting, while teams like SoundCloud and Spotify popularized splitting one monolithic gateway into separate **web**, **iOS**, and **Android BFFs** so each client optimizes its own payloads.
+- **NGINX.** The most common reverse proxy. `proxy_pass` forwards a location to an upstream, `proxy_buffering on` (the default) buffers backend responses, `client_max_body_size` defaults to 1 MB, and `proxy_cache` adds caching. Many API gateways (Kong, for example) are built on NGINX with OpenResty, a bundle that adds a Lua scripting layer so plugins can run inside NGINX's event loop. <Src id="nginx-proxy-module" />
+- **Envoy.** A proxy built for service-to-service traffic with configuration that can change at runtime through its xDS APIs, a set of APIs that let a separate control plane push routing, health, and cluster changes to every proxy without restarts. It ships circuit breaking (by default at most 1,024 connections and 1,024 pending requests per upstream cluster), retries, outlier detection, and rich metrics. It is the data plane in Istio and the base of gateways such as Envoy Gateway. <Src id="envoy-circuit-breaker" />
+- **Kong.** An API gateway with plugins for `key-auth`, `jwt`, `rate-limiting` (with `local`, `cluster`, or `redis` counting policies), request transformation, and logging. Plugins can be applied globally, per service, per route, or per consumer.
+- **AWS API Gateway.** A managed gateway. Default account throttling is 10,000 requests/s with a burst of 5,000, it can verify JWTs from an identity provider before invoking a backend, and REST APIs default to a 29 s integration timeout. Regional and private REST APIs can raise it with a quota increase, which may lower your account's throttle, but edge-optimized APIs stay capped at 29 s, so long-running requests usually belong elsewhere. <Src id="aws-apigw-limits" />
 
 ## Trade-offs
 
-| Capability             | Forward proxy          | Reverse proxy              | Load balancer              | API gateway                         |
-| ---------------------- | ---------------------- | -------------------------- | -------------------------- | ----------------------------------- |
-| Sits in front of       | Clients                | Backend server(s)          | Pool of identical replicas | Multiple distinct microservices     |
-| Useful with 1 backend? | N/A                    | Yes (TLS, cache, security) | No (needs >= 2 replicas)   | Yes (auth, rate limits, versioning) |
-| Primary routing basis  | Outbound destination   | Host / URL path            | Health + spread algorithm  | L7 path, method, headers, version   |
-| Auth & per-user quotas | Outbound access rules  | Rare / basic               | No                         | Core responsibility                 |
-| Typical examples       | Squid, corporate proxy | NGINX, Varnish, Caddy      | AWS NLB/ALB, HAProxy       | Envoy, Kong, AWS API Gateway        |
-
-- **Centralized consistency vs. single point of failure and coupling:** One gateway enforces auth, TLS, and logging uniformly across 50 services — zero duplicated boilerplate — but requires strict HA (multi-AZ stateless fleet), careful canary config rollouts, and discipline against creeping business logic.
-- **Extra network hop vs. backend offload:** Every request pays ~1–3 ms of extra proxy hop, but backends gain massive savings from edge TLS termination, response caching, connection pooling, and dropping bad/abusive traffic (`401`/`429`) before it reaches application CPUs.
-- **One shared gateway vs. multiple BFFs:** A single gateway is simplest to operate early on; once mobile, web, and third-party partner APIs diverge sharply in payload shape or auth schemes, splitting into separate **BFFs** prevents teams from blocking each other.
-- **Stateless JWT validation vs. instant token revocation:** Checking JWTs locally at the gateway gives sub-millisecond latency and zero Auth-service coupling, at the cost of delayed revocation until token expiry (mitigated with short 5–15 minute access-token TTLs and refresh tokens).
+- **Another hop and another system.** Every request passes through it, adding a little latency and one more component to run, configure, and monitor. <Src id="primer" />
+- **Single point of failure.** One proxy taking all traffic is exactly the failure it was meant to remove, so you run several behind a load balancer or <Term id="anycast">anycast</Term>, which adds complexity, the redundancy [availability patterns](/modules/availability-patterns) describe. <Src id="primer" />
+- **Centralised control against coupling.** Putting auth and limits in one place makes them consistent, but a gateway that also holds business logic or heavy transforms becomes a bottleneck every team must deploy through.
+- **Buy against build.** A managed gateway saves operations work but sets limits (timeouts, payload sizes, price per million requests) that a self-hosted Envoy or Kong does not.
 
 ## Interview tips
 
-- **Draw the edge stack in the right order:** `<Term id="dns">DNS</Term> → <Term id="cdn">CDN</Term> → L4 Load Balancer → API Gateway / Reverse Proxy fleet → Microservices`.
-- **State clearly what goes IN vs. OUT of the gateway:** Put TLS termination, JWT/API-key auth, rate limiting, L7 path routing, caching, compression, and trace-ID injection **in**; keep domain business logic and multi-service transactions **out**.
-- **Proactively address HA and failure isolation:** Never draw a single gateway box without mentioning a stateless multi-AZ fleet, per-upstream circuit breakers/timeouts, and fail-open vs. fail-closed behavior for gateway dependencies.
-- **Mention BFFs when designing multi-client apps** (web + mobile + TV) to show you know how to avoid a bloated "god gateway."
+- Draw the edge as <Term id="dns">DNS</Term> → <Term id="cdn">CDN</Term> → load balancer → gateway → services, and say what each layer does, with [content delivery networks](/modules/cdn) handling the caching layer.
+- Put cross-cutting concerns at the gateway: TLS, authentication, rate limiting, logging. Keep business logic in services.
+- Distinguish the roles: a load balancer spreads load over identical servers; a reverse proxy or gateway is a front door that may route to different ones.
+- When you add a gateway, say how it is made redundant and what it does when a backend is slow (timeouts and circuit breakers).
 
 **Common mistakes:**
 
-- **Confusing a load balancer with a reverse proxy or API gateway** (saying a reverse proxy is only needed when you have multiple servers).
-- **Drawing a single gateway box as a SPOF** without scaling it horizontally behind an L4 load balancer.
-- **Stuffing complex business workflows into the gateway** instead of keeping it thin or using a BFF.
-- **Calling the Auth database synchronously on every request** through the gateway instead of validating signed JWTs locally with cached public keys.
+- Putting business logic in the gateway, so it turns into a shared monolith that every team's release depends on.
+- Caching user-specific responses in a shared proxy cache, leaking one user's data to another. Responses that depend on a cookie or auth header must be marked private or varied by that header.
+- Trusting `X-Forwarded-For` or a user-id header from the outside. Backends should only trust these when the proxy sets them and strips any copies the client sent.
+- Having the gateway call the auth service on every request, making auth a hard dependency of the whole site.
 
 ## Common follow-up questions
 
-### Should the API gateway validate JWTs locally or call the Auth service on every request?
+### Do services still need to check authentication if the gateway does?
 
-<FollowUpProbe>
+They should at least check that the request came from the gateway, for example with <Term id="mtls">mutual TLS</Term> inside the network, because anything that bypasses the gateway would otherwise be trusted. Authorization (can this user see this order?) usually stays in the service, since only it knows who owns the data. See [Authentication and authorization](/modules/authentication-and-authorization).
 
-Validate **JWT signatures locally** at the gateway using the Auth service's cached public keys (JWKS endpoint refreshed periodically). Local cryptographic verification takes under 1 ms of CPU and adds **zero network hops**, so a blip in the Auth service does not knock out every API call. Pair local validation with **short access-token TTLs** (for example 5–15 minutes) and refresh tokens; only add a fast Redis denylist lookup for high-security endpoints where instant revocation (such as immediate logout or compromised-account lockout) is mandatory.
+### API gateway or service mesh?
 
-</FollowUpProbe>
+A gateway handles *north-south* traffic: requests coming into your system from outside. A service mesh (Istio, Linkerd) puts a small proxy beside every service to handle *east-west* traffic between services, with mutual TLS, retries, and metrics. Many systems run both: a gateway at the edge, a mesh inside.
 
-### When should you split one API gateway into multiple Backends for Frontends (BFFs)?
+### How do you avoid the gateway becoming a bottleneck?
 
-<FollowUpProbe>
+Keep it stateless so you can run many instances behind a load balancer and autoscale them. Keep plugins cheap and avoid synchronous calls from the gateway to other services, verifying tokens locally and keeping rate-limit state in a fast shared store. Give different clients separate gateway deployments if one client's traffic pattern threatens the others.
 
-Start with **one shared API gateway** for uniform cross-cutting concerns (TLS, auth, rate limiting, routing). Introduce separate **BFFs** (for example Mobile BFF, Web BFF, Public Partner API) when different client platforms need markedly different payload shapes, aggregation calls, or release cadences — for instance, a mobile screen combining data from 4 microservices into one compact JSON response to save cellular round trips while the web dashboard wants richer pagination. Keeping the edge gateway thin and letting each client team own its BFF preserves team autonomy.
+### What should the gateway do when a backend is slow?
 
-</FollowUpProbe>
-
-### If one downstream microservice hangs for 30 seconds, can it take down unrelated routes on the API gateway?
-
-<FollowUpProbe>
-
-Yes — **if** all upstreams share one unbounded thread or connection pool without timeouts! Slow requests to `/reviews` will pile up and exhaust every gateway worker slot, starving `/checkout` and `/payments`. Prevent shared fate with **bulkheads**: enforce strict per-route timeouts, cap max in-flight connections per upstream service, and trip a **per-upstream circuit breaker** when error rates or latency spike so the gateway fails fast (`503`) on `/reviews` while keeping `/payments` completely healthy.
-
-</FollowUpProbe>
-
-### If TLS is terminated at the reverse proxy or API gateway, should internal traffic to microservices be plain HTTP or encrypted?
-
-<FollowUpProbe>
-
-It depends on your threat model and compliance bar. In small, tightly locked-down private VPCs, terminating TLS at the gateway and speaking plain HTTP over pooled internal connections saves CPU and simplifies debugging. In **zero-trust** or regulated environments (finance, healthcare, multi-tenant Kubernetes), you still terminate public TLS at the gateway to inspect L7 headers and routes, and then re-encrypt internal hops with **mutual TLS (mTLS)** — often handled transparently by a service mesh like Envoy/Istio — so a compromised internal pod cannot sniff or spoof service-to-service traffic.
-
-</FollowUpProbe>
+Time out instead of waiting forever, retry only idempotent requests and only a limited number of times, and open a circuit breaker so a failing service gets a break instead of a flood of retries. Return a clear 503 or 504 so clients can back off.
 
 ## Go deeper
 
-- [The System Design Primer: Reverse proxy (web server)](https://github.com/donnemartin/system-design-primer#reverse-proxy-web-server): concise breakdown of reverse proxy benefits, load balancer differences, and HA trade-offs.
-- [Microsoft Azure Architecture Center: API Gateways in Microservices](https://learn.microsoft.com/en-us/azure/architecture/microservices/design/gateway): deep guide to Gateway Routing, Gateway Aggregation, Gateway Offloading, and the BFF pattern.
-- [NGINX Documentation: NGINX Reverse Proxy](https://docs.nginx.com/nginx/admin-guide/web-server/reverse-proxy/): practical reference on header forwarding, buffering, upstream pooling, and TLS termination.
-- [Envoy Proxy Documentation: Architecture Overview](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/arch_overview): how modern cloud-native L7 edge proxies handle circuit breaking, rate limiting, retries, and observability.
+- [NGINX reverse proxy guide](https://docs.nginx.com/nginx/admin-guide/web-server/reverse-proxy/): `proxy_pass`, header passing, and how buffering works.
+- [Envoy architecture overview](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/arch_overview): listeners, filters, clusters, circuit breaking, and outlier detection.
+- [Microservices.io, API gateway pattern](https://microservices.io/patterns/apigateway.html): when a gateway or backend-for-frontend fits, and its drawbacks.
+- [Kong rate limiting plugin](https://developer.konghq.com/plugins/rate-limiting/): the local, cluster, and Redis counting policies and their accuracy trade-offs.

@@ -2,241 +2,236 @@
 slug: unique-id-generation
 title: Unique ID generation
 section: availability
-upgraded: true
-socratic: true
 readFirst:
   - federation-sharding-denormalization
-  - back-of-the-envelope
+  - indexes-and-sql-tuning
 sources:
+  - id: rfc9562
+    title: RFC 9562, Universally Unique IDentifiers (UUIDs)
+    url: https://www.rfc-editor.org/rfc/rfc9562
+    license: IETF Trust
+    use: reworded
   - id: twitter-snowflake
     title: Twitter Engineering, Announcing Snowflake
     url: https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake
     license: All rights reserved
     use: reworded
-  - id: rfc-9562
-    title: IETF RFC 9562, Universally Unique IDentifiers (UUIDv7)
-    url: https://datatracker.ietf.org/doc/html/rfc9562
-    license: All rights reserved
-    use: reworded
   - id: flickr-tickets
-    title: 'Flickr Engineering, Ticket Servers: Distributed Unique Primary Keys on the Cheap'
+    title: Flickr, Ticket servers, distributed unique primary keys on the cheap
     url: https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/
     license: All rights reserved
     use: reworded
+  - id: instagram-ids
+    title: Instagram Engineering, Sharding and IDs at Instagram
+    url: https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c
+    license: All rights reserved
+    use: reworded
+  - id: wiki-birthday
+    title: Wikipedia, Birthday problem
+    url: https://en.wikipedia.org/wiki/Birthday_problem
+    license: CC BY-SA 4.0
+    use: reworded
 quiz:
-  - prompt: Why does random UUIDv4 hurt write performance when used as a primary key in a B-tree database like MySQL InnoDB?
+  - prompt: Why does an auto-increment column stop working as a global ID once a table is sharded?
     options:
-      - Databases cannot store 128-bit values
-      - Random UUIDv4 keys insert into random B-tree leaf pages, causing frequent page splits, poor buffer-pool locality, and write amplification
-      - UUIDv4 collides every 1,000 inserts
-      - UUIDv4 requires a central coordinator
+      - Auto-increment is too slow
+      - Each shard counts on its own, so shard 1 and shard 2 both hand out id 1, 2, 3
+      - It runs out of numbers at 1,000
+      - Shards cannot store integers
     correct: 1
-    explanation: Random primary keys scatter writes across the entire B-tree instead of appending cleanly at the right edge.
-  - prompt: How does Twitter Snowflake guarantee unique IDs across 1,024 servers with zero per-request network coordination?
+    explanation: Each database keeps its own counter. Without coordination, the same number is issued on every shard.
+  - prompt: In a standard Snowflake ID, what are the 64 bits made of?
     options:
-      - Every server queries a single MySQL row on every request
-      - Each server embeds its unique 10-bit datacenter/worker ID alongside a 41-bit millisecond timestamp and 12-bit local sequence counter
-      - It hashes the client's IP address
-      - It uses random numbers only
+      - 64 random bits
+      - 1 unused sign bit, 41 bits of milliseconds, 10 bits of machine ID, 12 bits of sequence
+      - 32 bits of seconds and 32 random bits
+      - A hash of the row
     correct: 1
-    explanation: Disjoint worker IDs guarantee two servers can never produce the same 64-bit value even in the exact same millisecond.
-  - prompt: With a 12-bit sequence number per millisecond, how many IDs can a single Snowflake worker generate per second?
+    explanation: Timestamp in the high bits makes IDs sort by time; the machine bits make workers independent; the sequence counts within one millisecond.
+  - prompt: How many IDs can one Snowflake worker issue per millisecond?
     options:
-      - 4,096 per second
-      - 40,960 per second
-      - About 4.09 million per second (4,096 per ms)
-      - 12,000 per second
-    correct: 2
-    explanation: 2^12 = 4,096 IDs per millisecond × 1,000 ms/s = 4,096,000 IDs/s per worker.
-  - prompt: What is the classic operational hazard of timestamp-based ID generators like Snowflake?
-    options:
-      - Running out of disk space
-      - Clock skew / NTP jumping backwards, which could regenerate an already-used timestamp + sequence pair unless detected and handled
-      - SQL injection
-      - DNS propagation lag
+      - "1,024"
+      - "4,096"
+      - "65,536"
+      - Unlimited
     correct: 1
-    explanation: If the system clock steps backward, Snowflake must refuse or wait until the clock catches up (or rotate worker IDs) to avoid duplicates.
-  - prompt: How does UUIDv7 improve on UUIDv4?
+    explanation: 12 bits of sequence give 2^12 = 4,096 values per millisecond, about 4 million per second per worker. If it runs out, it waits for the next millisecond.
+  - prompt: Why can random UUIDv4 primary keys slow down inserts into a large B-tree index?
     options:
-      - UUIDv7 is 32 bits instead of 128 bits
-      - UUIDv7 puts a 48-bit Unix millisecond timestamp in the high bits followed by random bits, making it time-sortable and B-tree friendly without needing worker ID coordination
-      - UUIDv7 requires ZooKeeper
-      - UUIDv7 is strictly contiguous with zero gaps
+      - UUIDs are hard to compare
+      - Each new key lands at a random place in the index, so inserts touch pages all over it, causing page splits and cache misses once the index is bigger than memory
+      - UUIDs cannot be indexed
+      - They are always duplicated
     correct: 1
-    explanation: UUIDv7 combines time-ordered B-tree locality with zero worker-ID coordination, at the cost of 128 bits (vs. Snowflake's 64 bits).
+    explanation: Time-ordered keys (UUIDv7, Snowflake) always go to the right edge of the index, where the hot pages are already in memory.
+  - prompt: In the worked example, a worker's clock jumps back 5 ms after an NTP correction. What should it do?
+    options:
+      - Keep issuing IDs as usual
+      - Refuse or wait until its clock passes the last timestamp it used, so it never repeats a timestamp and sequence pair
+      - Reset the sequence to 0
+      - Pick a new worker ID at random
+    correct: 1
+    explanation: Issuing IDs with an older timestamp could repeat IDs already handed out. Waiting 5 ms is cheap and keeps IDs unique.
+  - prompt: In the worked example, 10 billion rows have 3 indexes that each store the primary key. About how much space does an 8-byte key save over a 16-byte UUID?
+    options:
+      - About 8 GB
+      - About 240 GB
+      - About 2.4 TB
+      - Nothing
+    correct: 1
+    explanation: 8 extra bytes × 10 billion rows × 3 copies = 240 billion bytes, about 240 GB.
+  - prompt: Why might you avoid exposing sequential IDs in public URLs?
+    options:
+      - They are too long
+      - They leak business volume and make it easy to guess other users' resources
+      - Browsers cannot display them
+      - They break caching
+    correct: 1
+    explanation: Order 10,512 tomorrow and 10,012 today tells a competitor you take 500 orders a day, and a guessable ID invites enumeration attacks if access checks are weak.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import SnowflakeIdFlow from '#lib/diagrams/SnowflakeIdFlow.svelte';
 </script>
 
-On a single database, `AUTO_INCREMENT` hands out unique IDs effortlessly. The moment you shard across 16 databases or run 100 stateless app servers across multiple regions, you need a distributed ID generator that is **globally unique**, **fast without central bottlenecks**, **compact**, and **roughly time-ordered** so database B-tree indexes stay healthy.
+Every row, message and event needs an ID that no other one has. On one database an auto-increment counter does the job; across many servers you need IDs that can be made in parallel without talking to each other, and that still work well as database keys.
 
 ## What it is
 
-A **distributed unique ID generator** produces globally unique primary keys (`tweet_id`, `order_id`, `message_id`, `event_id`) across many independent servers without colliding. In system design interviews, you will almost always evaluate five requirements:
+Here is the problem. Your posts table has an `id BIGINT AUTO_INCREMENT` column, and it works fine until the table is split across 16 [shards](/modules/federation-sharding-denormalization). Each shard has its own counter, so every shard hands out post 1, post 2, post 3, and "post 1" now means 16 different posts. You could ask one central counter for every ID, but then every write in the system depends on one machine, and at 50,000 writes/s, every write pays a network round trip to it.
 
-1. **Global uniqueness:** No two records ever receive the same ID across servers or regions.
-2. **Numeric & compact (usually 64-bit `BIGINT`):** Compact keys shrink primary keys, foreign keys, and every secondary index in RAM.
-3. **Roughly time-sortable (k-sorted):** Newer IDs are larger than older IDs, so B-tree inserts append cleanly to the right edge and `ORDER BY id DESC` doubles as chronological sorting.
-4. **High throughput & low latency:** Tens of thousands to millions of IDs/s with zero single point of failure.
-5. **Non-guessability (sometimes):** Public URLs/orders may need shuffling or random bits so competitors cannot scrape `order_1001`, `order_1002` to count your daily sales.
+A good ID scheme for a distributed system usually needs:
+
+- **Uniqueness** across every server, without a lock or a round trip per ID.
+- **Availability**: generating an ID must not fail because some other machine is down.
+- **A compact size**: 64 bits fits in a `BIGINT` and in every language's integer type; 128 bits doubles the size of every key and every index that stores it.
+- **Rough time order**, so that IDs sort by creation time and new rows go to the end of a <Term id="b-tree">B-tree</Term> index instead of all over it.
+- Sometimes **unguessability**, so that IDs in public URLs do not leak how many orders you take or let someone walk through `/invoice/1`, `/invoice/2`.
+
+No single scheme wins on all five. The main options are random <Term id="uuid">UUIDs</Term>, time-ordered UUIDs and ULIDs, <Term id="snowflake-id">Snowflake IDs</Term>, and <Term id="ticket-server">ticket servers</Term>.
 
 ## How it works
 
-### Approach 1: Multi-master SQL `AUTO_INCREMENT` (offset/step) & Ticket Servers
+### UUIDv4: random
 
-You can run `k` SQL servers where Server 1 generates `1, 1+k, 1+2k...` and Server 2 generates `2, 2+k, 2+2k...` (`auto_increment_increment = k`, `auto_increment_offset = i`). Flickr famously ran two MySQL "ticket servers" (odd IDs on Server A, even IDs on Server B) using `REPLACE INTO tickets64` for years. <Src id="flickr-tickets" />
+A UUID is 128 bits, written as 32 hex digits such as `3f2b8c1e-9d4a-4e7b-a1c2-5f6e7d8c9b0a`. Version 4 sets 6 bits to mark the version and variant and fills the other **122 bits** at random. Any machine can make one instantly with no coordination at all. <Src id="rfc9562" />
 
-- **Pros:** Simple, numeric 64-bit, no clock-skew dependency.
-- **Cons:** Hard to add/remove servers later without changing `k`, not strictly time-ordered across servers if one server is busier, and still introduces a network hop per ID unless combined with **range allocation** (reserving blocks of 1,000 IDs at a time in server RAM, as in [Design a URL shortener](/modules/url-shortener)).
+Collisions are possible in principle, so it is worth knowing how unlikely they are. By the birthday bound <Src id="wiki-birthday" />, with n random IDs from a space of 2^122, the chance of any collision is about n² / 2^123. For a trillion (10^12) IDs, that is 10^24 / 10^37 ≈ **1 in 10 trillion**. In practice, a bug in the random number generator is far more likely than a true collision.
 
-### Approach 2: Random UUIDv4 vs. Time-Ordered UUIDv7
+The cost is that UUIDv4s are random. Inserting them into a B-tree index puts each new key at a random leaf, the page-splitting cost [storage engines](/modules/storage-engines) discuss. Once the index is larger than memory, most inserts read a page from disk, and pages split half-full, so the index grows larger than it needs to be. They are also 16 bytes, twice a `BIGINT`, and that cost is paid again in every secondary index, because those store the primary key too. See [indexes and SQL tuning](/modules/indexes-and-sql-tuning).
 
-<SocraticStep
-label="Spot the hidden B-tree cost"
-prompt="A team switches their 500-million-row MySQL InnoDB `orders` table from 64-bit `BIGINT` to random 128-bit **UUIDv4** so stateless app servers can generate IDs with zero coordination. Write throughput suddenly drops by 3x and buffer-pool cache misses skyrocket. Why?"
-options={[
-'Random UUIDv4 values insert into random leaf pages across the entire B-tree, causing constant page splits, random disk I/O, and poor buffer-pool locality — AND 128-bit keys double primary/secondary index size',
-'UUIDv4 requires calling a central ZooKeeper node on every insert',
-'UUIDv4 strings collide after 1 million rows'
-]}
-correct={0}
-nudge="In a clustered B-tree index (like InnoDB), rows are physically stored in primary-key order. Where does a sequential/time-ordered ID insert vs. a completely random UUIDv4?"
-devilsAdvocate={{
-		prompt: 'How does **UUIDv7** (RFC 9562) keep UUIDv4\'s zero-coordination simplicity while fixing the B-tree page-split problem?',
-		options: [
-			'UUIDv7 puts a 48-bit Unix millisecond timestamp in the high bits and 74 random bits in the low bits — so inserts append cleanly to the right edge of the B-tree with zero worker-ID coordination',
-			'UUIDv7 shrinks UUIDs down to 32 bits'
-		],
-		correct: 0,
-		note: 'UUIDv7 (and ULID) gives you B-tree locality + zero worker-ID management, trading only 128-bit size vs. Snowflake\'s 64-bit BIGINT.'
-	}}
->
+### UUIDv7 and ULID: time first, then random
 
-- **UUIDv4** (128 bits, 122 random bits) needs zero coordination and is unguessable, but random insertion scatters writes across B-tree leaf pages (triggering page splits and flushing hot RAM buffer pools) and takes twice the space of a 64-bit integer.
-- **UUIDv7** (IETF RFC 9562) puts a **48-bit millisecond timestamp** first followed by random bits: zero worker-ID configuration, virtually zero collision risk, and append-friendly B-tree writes! <Src id="rfc-9562" /> Its only downside vs. Snowflake is size (128 bits vs. 64 bits).
+UUIDv7, standardised in RFC 9562 in 2024, keeps the 128-bit UUID format but puts a **48-bit Unix timestamp in milliseconds** first, followed by version bits and **74 random bits**. IDs made later sort later, so inserts go to the end of the index, while two machines making IDs in the same millisecond still almost never collide, because of the random part. <Src id="rfc9562" />
 
-</SocraticStep>
+ULID is an older community format with the same layout idea: 48 bits of milliseconds and 80 random bits, written as 26 characters in Crockford base32, a 32-symbol alphabet that drops the letters I, L, O and U so nobody confuses a digit with a letter, such as `01HQ3ZK8Y2N4V6...`. Both are drop-in improvements over UUIDv4 for database keys. Their downside is that the creation time is readable from the ID, which may leak information.
 
-### Approach 3: Twitter Snowflake (64-bit time-ordered IDs)
+### Snowflake: 64 bits, made locally
 
-When you specifically need **64-bit `BIGINT`** keys (half the index size of 128-bit UUIDs) at massive throughput with **zero per-request network calls**, **Twitter Snowflake** is the classic design: <Src id="twitter-snowflake" />
+Twitter built Snowflake in 2010 when it moved off MySQL and needed IDs that were 64 bits, roughly time ordered, and made by many machines without coordination. The 64 bits are split like this: <Src id="twitter-snowflake" />
 
-- **1 bit:** Sign bit (always `0` so the integer stays positive in signed 64-bit SQL types).
-- **41 bits:** Milliseconds since a custom epoch (e.g. `2025-01-01`). `2^41 ms ≈ 69.7 years`.
-- **10 bits:** Node identity (typically **5 bits datacenter ID + 5 bits worker ID** = up to **1,024 independent generators**; assigned at boot via ZooKeeper/etcd or Kubernetes StatefulSet ordinal).
-- **12 bits:** Per-millisecond sequence counter (`0..4,095`), reset to `0` each new millisecond.
+| Bits | Field | Meaning |
+|---|---|---|
+| 1 | Sign | Always 0, so the ID is a positive signed integer |
+| 41 | Timestamp | Milliseconds since a custom epoch, good for 2^41 ms ≈ **69.7 years** |
+| 10 | Machine ID | Up to **1,024** workers (Twitter used 5 bits for data centre and 5 for worker) |
+| 12 | Sequence | A counter within one millisecond, **4,096** values |
+
+To make an ID, a worker reads its clock, and if the millisecond is the same as last time, it increments the sequence; if it is new, it resets the sequence to 0. The ID is `(timestamp << 22) | (machine << 12) | sequence`. One worker can issue 4,096 IDs per millisecond, about **4 million per second**. If it uses all 4,096 in one millisecond, it waits for the next one.
 
 <SnowflakeIdFlow />
 
-Every generator produces up to **4,096 unique IDs per millisecond** (~4.09 million/s per worker, or **4+ billion/s** across 1,024 workers) completely in local memory with zero network round trips!
+The only coordination is handing out machine IDs, once, when a worker starts. That can come from configuration, a Kubernetes StatefulSet's pod number, or a <Term id="lease">lease</Term> in ZooKeeper or etcd, as [consensus and leader election](/modules/consensus-and-leader-election) describes, so that two live workers never share a number. Two workers with the same machine ID will produce duplicates, so this step must be reliable.
 
-### Handling clock skew (NTP jumping backwards)
+### Clocks are the weak point
 
-Because Snowflake relies on the local wall clock, an **NTP step backward** (say by 50 ms) could cause a worker to revisit a millisecond it already issued IDs for and emit duplicates. Production Snowflake implementations defend against this in three ways:
+Snowflake trusts the local clock. Machines are kept in sync by NTP, but there is always some <Term id="clock-skew">clock skew</Term>, and a correction can move a clock **backwards**. If a worker issued IDs at millisecond 1,000, its clock jumps back to 995, and it issues IDs again, it can repeat an ID it already handed out. The standard defence is to remember the last timestamp used and, if the clock reads earlier, wait until it catches up (or refuse with an error if the jump is large). Skew between machines also means IDs are only **roughly** ordered: an ID from worker 7 can be a few milliseconds "later" than one from worker 12 that was made after it. Never use Snowflake IDs to decide strict ordering between machines.
 
-1. **Small backward drift (<5–10 ms):** Pause/wait until `now >= last_timestamp` before issuing the next ID.
-2. **Large backward drift (>10 ms):** Refuse to generate IDs, alert on-call, and fail the health check so the load balancer routes traffic to healthy workers (or use a **monotonic logical clock** / backup worker ID bits).
-3. **Never step clocks backward in production:** Configure NTP (`chrony` / `ntpd`) to **slew** (gradually slow down) clocks instead of stepping them backwards abruptly.
+### Ticket servers: one counter, made robust
+
+Flickr's approach keeps a central counter but makes it cheap and available. A dedicated MySQL server holds one table with an auto-increment column, and each request does `REPLACE INTO Tickets64 (stub) VALUES ('a'); SELECT LAST_INSERT_ID();`. `REPLACE` deletes the single existing row and inserts a fresh one, which advances the auto-increment counter, and `LAST_INSERT_ID()` returns the value it landed on. To remove the single point of failure, Flickr ran **two** ticket servers, one configured to hand out odd numbers and the other even numbers (`auto-increment-increment = 2`, with offsets 1 and 2), and clients round-robin between them. <Src id="flickr-tickets" />
+
+The IDs are 64-bit and increasing, but not strictly in time order across the two servers. Each ID costs a round trip. A common improvement is to fetch IDs in **blocks**: an app server asks for a range of 1,000 at once and hands them out from memory, so the ticket server sees one request per 1,000 IDs.
+
+### Database-native schemes
+
+You can also build the scheme into the database. Instagram generated 64-bit IDs inside PostgreSQL with a stored function: **41 bits** of milliseconds since a custom epoch, **13 bits** of logical shard ID, and **10 bits** of a per-shard sequence. Since the shard is part of the ID, any service can tell which shard holds a row from its ID alone. <Src id="instagram-ids" />
 
 ## Worked example
 
-You are designing the ID generator for a global messaging platform expecting **500,000 messages/s** at peak across **4 regions**, requiring **64-bit `BIGINT`** primary keys (`message_id`) sorted chronologically inside each channel.
+A social app stores **10 billion posts** across **16 shards** and takes **50,000 new posts/s** at peak, from **20 app servers**. Each post row is indexed by its primary key and by **2 secondary indexes**, each of which also stores the primary key.
 
-**Step 1, verify Snowflake bit budgets.**
+**Step 1, auto-increment.** Each shard counts on its own, so IDs collide across shards. Option rejected.
 
-- **Lifespan (41-bit timestamp):** `2^41 ms ÷ (1,000 × 86,400 × 365.25) ≈ 69.7 years` from your custom launch epoch (`2026-01-01` → lasts until `2095`).
-- **Regional & worker capacity (10 bits):** Split as **3 bits region ID** (up to 8 regions, plenty for 4) + **7 bits worker ID** (up to 128 ID-generator pods per region).
-- **Per-worker throughput (12-bit sequence):** `2^12 = 4,096 IDs/ms = 4.096M IDs/s` per worker.
+**Step 2, one central counter.** One database issuing 50,000 IDs/s is possible, but every post now needs a round trip to it (about 0.5 ms in one data centre) and fails when it is down. Using blocks of 1,000 cuts the load to 50 requests/s, which is fine, but it is still one more system that must be highly available. Keep it as a fallback idea.
 
-<Checkpoint
-	prompt="If 1 Snowflake worker generates up to 4,096 IDs per millisecond, how many IDs per SECOND can a single worker generate at maximum?"
-	answer={4096000}
-	unit="IDs/s"
-	tolerance={0.05}
-	nudge="There are 1,000 milliseconds in 1 second. Multiply 4,096 IDs/ms by 1,000."
-	explanation="4,096 × 1,000 = 4,096,000 IDs/s from just ONE worker! Even 2 workers per region (for redundancy) have 16x headroom for 500,000 messages/s."
-/>
+**Step 3, UUIDv4.** No coordination, so it works. Size: 16 bytes against 8 for a 64-bit ID, so 8 extra bytes × 10 billion rows × 3 copies (the primary key plus 2 secondary indexes) = **240 GB** of extra index. Inserts land at random places in indexes much bigger than memory; each insert is likely to read a random page from disk. On a shard handling 50,000 / 16 ≈ 3,100 inserts/s, that is thousands of random reads per second on indexes alone.
 
-**Step 2, embed ID generation as a library or local sidecar.** Instead of making every app server pay a network RPC to a central ID service, embed the Snowflake generator directly inside each app server (or sidecar) and assign each pod a unique `(region_id, worker_id)` lease from **etcd** on startup. If a pod crashes, its lease expires after a safe grace period before another pod reuses that `worker_id`.
+**Step 4, Snowflake.** Give each of the 20 app servers a machine ID from 0 to 19 at start-up. Each server makes 50,000 / 20 = **2,500 IDs/s**, which is **2.5 per millisecond**, far below the 4,096 limit. No network call per ID. The keys are 8 bytes and time ordered, so each shard's inserts go to the right-hand edge of its indexes, which stays in memory. There is room for 1,024 machine IDs, so the app can grow 50 times before running out. Pick the epoch as the launch date, say 1 January 2026, and the IDs last until about 2095.
 
-**Step 3, check sequence exhaustion & clock skew.** If a single worker ever hits 4,096 IDs within the same millisecond (unlikely at 500k/s spread across pods), it spins/waits <1 ms for the next millisecond tick. Configure `chrony` with slew-only clock sync and fail-fast on backward jumps >10 ms.
+**Step 5, routing by ID.** To find a post's shard without a lookup table, the shard can be chosen as `id % 16`. Because the low 12 bits are a sequence that often starts at 0 each millisecond, this skews toward some shards at low traffic. Better: hash the ID, or, as Instagram did, put the shard number inside the ID itself.
+
+**Step 6, the clock goes back.** At 03:00, NTP corrects server 7's clock by **5 ms** backwards. Server 7's generator sees the time is now earlier than its last-used timestamp and waits 5 ms before issuing the next ID. About 12 posts (2.5 per ms × 5 ms) wait 5 ms longer than usual. No duplicate is created. Had the jump been 10 seconds, the generator would return errors and the load balancer would route posts to the other 19 servers while an alert fires.
+
+**Step 7, the public URL.** Posts are shared as `/p/1789234567890123456`. Anyone can decode the timestamp, which is harmless here. For invoices, where the creation time and the volume are sensitive, the team uses a random UUIDv4 as a separate public token and keeps the Snowflake ID internal.
 
 ## In the real world
 
-- **Twitter (X) Snowflake & Discord.** Twitter created Snowflake in 2010 when migrating tweets from MySQL to Cassandra; Discord uses the exact same 64-bit Snowflake format (with Discord's 2015 epoch) for every user, channel, and message ID, letting clients even extract the exact creation timestamp right out of any ID!
-- **Instagram's PostgreSQL 64-bit IDs.** Instagram packed **41 bits timestamp + 13 bits logical shard ID + 10 bits auto-increment sequence** inside a PostgreSQL PL/pgSQL function — giving every ID built-in shard routing (`id >> 10 & 0x1FFF` tells you which shard owns the row!).
-- **Sonyflake (Go).** Sony's variant tweaks the bit budget to **39 bits in 10 ms units (~174 years lifespan) + 8 bits sequence (25,600 IDs/s per machine) + 16 bits machine ID (65,536 machines)** — better suited for huge fleets of smaller containers where 1,024 worker IDs isn't enough.
-- **PostgreSQL 18 native `uuidv7()`.** Modern Postgres and application runtimes increasingly adopt **UUIDv7** as the zero-ops default whenever 128-bit keys are acceptable, eliminating worker-ID coordination and clock-skew operational risk for all but the most index-size-sensitive tables.
+- **Twitter / X and Discord.** Twitter's Snowflake uses the epoch 1288834974657 (4 November 2010). Discord uses the same 64-bit layout with an epoch of the first millisecond of 2015, and its API returns the IDs as strings, because JavaScript numbers lose precision above 2^53.
+- **MongoDB ObjectId.** 12 bytes: a 4-byte timestamp in seconds, a 5-byte random value per process, and a 3-byte counter. Made by the client driver, roughly time ordered, and no coordination.
+- **PostgreSQL.** Since version 13, `gen_random_uuid()` makes UUIDv4 natively, and PostgreSQL 18 adds `uuidv7()`. Its `BIGSERIAL` columns use a sequence, which can hand out blocks with `CACHE n` for speed.
+- **Flickr and Instagram.** Flickr's two odd and even ticket servers and Instagram's in-database 41 + 13 + 10 bit scheme are the two classic write-ups of doing this without a separate ID service.
 
 ## Trade-offs
 
-| Approach                | Size    | Time-sorted?    | Coordination needed   | Main trade-off                                       |
-| ----------------------- | ------- | --------------- | --------------------- | ---------------------------------------------------- |
-| **DB `AUTO_INCREMENT`** | 64-bit  | Yes (single DB) | Central DB            | Single-node bottleneck; collides across shards       |
-| **Range Allocation**    | 64-bit  | Roughly         | Low (1 call / 1k IDs) | Unused gaps on crash; needs shuffle if public        |
-| **UUIDv4**              | 128-bit | No (random)     | None                  | Poor B-tree locality (page splits) + 2× index RAM    |
-| **UUIDv7 / ULID**       | 128-bit | Yes (48-bit ms) | None                  | 2× index size vs. 64-bit `BIGINT`                    |
-| **Snowflake**           | 64-bit  | Yes (41-bit ms) | Worker ID assignment  | Clock-skew sensitivity; leaks creation time & volume |
+| Scheme | Size | Coordination | Time ordered | Main risk |
+|---|---|---|---|---|
+| Auto-increment | 8 bytes | One database | Yes | Breaks once sharded |
+| UUIDv4 | 16 bytes | None | No | Index bloat and random I/O |
+| UUIDv7 / ULID | 16 bytes | None | Yes, to the millisecond | Leaks creation time |
+| Snowflake | 8 bytes | Machine IDs at start-up | Roughly | Clock going backwards, duplicate machine IDs |
+| Ticket server | 8 bytes | Every ID or every block | Roughly | Extra service to keep available |
+
+- **Readability against privacy.** Time-ordered IDs reveal when something was made and, when sequential, how many things exist. Keep them internal and expose a random token if that matters.
+- **8 bytes against no coordination.** Fitting uniqueness into 64 bits needs the machine-ID step; 128 bits buys you freedom from it at twice the storage.
 
 ## Interview tips
 
-- **Start by asking two clarifying questions:** (1) Must IDs fit in **64-bit integers** (and be time-sortable)? (2) Can IDs be **publicly guessable** (leaking timestamps/order volume)?
-- Default answers:
-  - Need **64-bit `BIGINT` + time-sorted + high throughput** → **Snowflake** (recite the exact 1 + 41 + 10 + 12 bit layout and verify ~69 years + 4,096/ms).
-  - **128-bit is fine + want zero ops/coordination** → **UUIDv7** (explain why it beats UUIDv4 for B-tree indexes).
-  - Need **short URL-safe non-guessable keys** → **Range allocation + bijective shuffle + base62** (as in [Design a URL shortener](/modules/url-shortener)).
-- Always mention **clock skew / NTP backward jumps** and **how worker IDs are assigned uniquely** (etcd/ZooKeeper lease or K8s StatefulSet) when proposing Snowflake.
+- When a design has a database that will be sharded, say early how IDs are generated, and why auto-increment will not survive.
+- Draw the Snowflake bit layout and do its arithmetic: 41 bits of milliseconds is about 69 years, 12 bits is 4,096 per millisecond per worker, 10 bits is 1,024 workers.
+- Mention what happens when the clock goes backwards and how machine IDs are assigned.
+- If the ID appears in a public URL (a URL shortener, for example), discuss guessability; see [the URL shortener case study](/modules/url-shortener).
 
 **Common mistakes:**
 
-- **Recommending UUIDv4 as a clustered primary key** without noting B-tree page-split overhead.
-- **Using Snowflake without mentioning NTP clock-skew handling** or worker-ID assignment.
-- **Exposing raw Snowflake IDs publicly on sensitive URLs** without realizing anyone can extract exact timestamps and estimate your business volume.
-- **Forgetting the custom epoch** — using raw Unix epoch (`1970`) wastes 56+ of Snowflake's 69 years immediately!
+- Using random UUIDv4 primary keys on a huge, write-heavy table, then wondering why inserts slow down once the index outgrows memory.
+- Assigning Snowflake machine IDs by hand in a fleet that autoscales, so two instances end up with the same number.
+- Sending 64-bit IDs to JavaScript as numbers, where anything above 2^53 is silently rounded.
+- Treating Snowflake order as exact, and using it to decide which of two writes from different servers came first.
 
 ## Common follow-up questions
 
-### Why must Snowflake use a custom epoch (like `2026-01-01`) instead of Unix epoch (`1970-01-01`)?
+### How would you assign machine IDs in an autoscaling fleet?
 
-<FollowUpProbe>
+Use a coordination service: each instance takes a lease on the lowest free number in etcd or ZooKeeper and renews it while running; if it dies, the number frees up after the lease expires. Alternatively, a StatefulSet gives stable ordinals, or a central database hands out numbers at start-up. Always make sure a number cannot be reused while the old holder might still be running.
 
-41 bits of milliseconds only spans **~69.7 years** (`2^41 ms`). Starting from Unix epoch `1970-01-01` means 56+ years are already gone, leaving barely 13 years before your 41-bit timestamp overflows! Choosing a custom epoch near your launch date (`2026-01-01`) gives you the full ~70 years of runway (until 2095).
+### What happens after the 69 years run out?
 
-</FollowUpProbe>
+The 41-bit timestamp overflows into the sign bit and IDs become negative or wrap around. Choosing a recent custom epoch, rather than 1970, gives the full 69 years from launch. Systems that expect to outlive that can borrow bits from the sequence or machine fields, or move to 128-bit IDs.
 
-### What if you have 10,000 ephemeral Kubernetes pods — won't Snowflake's 10-bit worker ID (1,024 max) run out?
+### Can you get strictly increasing IDs across all machines?
 
-<FollowUpProbe>
+Only through a single point of order: one counter, or a consensus-backed sequence, which costs a round trip and caps throughput. Most systems do not need it; "roughly in time order" is enough for sorting feeds and for B-tree locality. Where strict order matters, such as a bank ledger, it is usually per account, which one shard can provide.
 
-Yes! Two clean fixes: (1) **Don't embed Snowflake in all 10,000 app pods** — run a small dedicated pool of ~10–20 ID-generator pods (each issuing 4M IDs/s, or handing out batches of 1,000 IDs to app pods), OR (2) **Adjust the bit split** like **Sonyflake** (e.g. 39 bits in 10 ms units + 16-bit machine ID = 65,536 nodes + 8-bit sequence), OR (3) switch to **UUIDv7** which needs zero worker IDs.
+### UUIDv7 or Snowflake?
 
-</FollowUpProbe>
-
-### Does Snowflake guarantee STRICT global time ordering across two different servers?
-
-<FollowUpProbe>
-
-No — only **rough (k-sorted) time ordering**. Because physical clocks on Server A and Server B can drift by a few milliseconds under NTP, an ID generated on Server B 2 ms later can have a slightly smaller timestamp than one generated on Server A. That is completely fine for B-tree index locality and timeline feeds; if you need strict causal ordering within one conversation, use a single-shard sequence or logical clock (Lamport/HLC).
-
-</FollowUpProbe>
-
-### What if a competitor scrapes our public `order_id` Snowflake values to see how many orders per minute we process?
-
-<FollowUpProbe>
-
-Snowflake IDs reveal the exact millisecond timestamp and per-worker sequence count. Keep Snowflake as your **internal primary key** (for fast 64-bit B-tree joins) and expose a separate public opaque identifier (a **UUIDv4**, or a **bijectively encrypted/shuffled** version of the Snowflake ID using a 64-bit Feistel/Speck cipher) in external URLs and APIs.
-
-</FollowUpProbe>
+UUIDv7 if you want zero coordination and can afford 16 bytes, or if IDs come from many independent places such as mobile clients. Snowflake if you want 8-byte keys and control the servers that make IDs. Both keep inserts at the end of the index.
 
 ## Go deeper
 
-- [Twitter Engineering: Announcing Snowflake (2010)](https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake): the original design motivation and bit layout for 64-bit k-sorted IDs.
-- [IETF RFC 9562: UUID Version 7](https://datatracker.ietf.org/doc/html/rfc9562): the modern standard for time-ordered 128-bit UUIDs that eliminate UUIDv4 B-tree fragmentation.
-- [Instagram Engineering: Sharding & IDs at Instagram](https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c): embedding a 13-bit logical shard ID directly inside a 64-bit time-sorted primary key.
+- [RFC 9562: Universally Unique IDentifiers](https://www.rfc-editor.org/rfc/rfc9562): the 2024 standard that defines UUIDv4 and the new time-ordered UUIDv6, v7 and v8, with bit diagrams.
+- [Twitter: Announcing Snowflake](https://blog.x.com/engineering/en_us/a/2010/announcing-snowflake): the original requirements and why Twitter rejected UUIDs and ticket servers.
+- [Flickr: Ticket servers, distributed unique primary keys on the cheap](https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/): the odd and even MySQL trick, with the exact SQL.
+- [Instagram: Sharding and IDs at Instagram](https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c): generating time-ordered 64-bit IDs inside PostgreSQL, with the shard ID embedded.

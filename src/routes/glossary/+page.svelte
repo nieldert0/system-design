@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { glossary } from '#lib/glossary.js';
-	import { findModule, written } from '#lib/content.js';
+	import { findModule } from '#lib/content.js';
 	import { SITE_NAME } from '#lib/site.js';
 
 	const terms = [...glossary].sort((a, b) => a.term.localeCompare(b.term));
@@ -26,9 +26,7 @@
 					· {e.source.license}
 					{#if mod}
 						· Taught in
-						{#if written.has(mod.slug)}
-							<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug: mod.slug })}>{mod.title}</a>
-						{:else}{mod.title} (planned){/if}
+						<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug: mod.slug })}>{mod.title}</a>
 					{/if}
 				</dd>
 			</div>

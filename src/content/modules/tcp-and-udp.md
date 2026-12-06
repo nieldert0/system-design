@@ -2,8 +2,6 @@
 slug: tcp-and-udp
 title: TCP and UDP
 section: networking
-upgraded: true
-socratic: true
 readFirst:
   - how-the-internet-works
 sources:
@@ -17,289 +15,201 @@ sources:
     url: https://en.wikipedia.org/wiki/Transmission_Control_Protocol
     license: CC BY-SA 4.0
     use: reworded
-  - id: rfc-9000
-    title: IETF RFC 9000, QUIC — A UDP-Based Multiplexed and Secure Transport
-    url: https://datatracker.ietf.org/doc/html/rfc9000
-    license: IETF Trust
+  - id: wiki-quic
+    title: Wikipedia, QUIC
+    url: https://en.wikipedia.org/wiki/QUIC
+    license: CC BY-SA 4.0
     use: reworded
-  - id: hpbn
-    title: Ilya Grigorik, High Performance Browser Networking (TCP & UDP)
-    url: https://hpbn.co/building-blocks-of-tcp/
-    license: CC BY-NC-ND 4.0
+  - id: linux-ip-sysctl
+    title: IP Sysctl, The Linux Kernel documentation
+    url: https://docs.kernel.org/networking/ip-sysctl.html
+    license: cited
+    use: reworded
+  - id: pgbouncer-config
+    title: Configuration, PgBouncer
+    url: https://www.pgbouncer.org/config.html
+    license: cited
     use: reworded
 quiz:
-  - prompt: Which protocol guarantees that a byte stream arrives intact and in exact order?
+  - prompt: Which protocol guarantees that data arrives intact and in order?
     options:
       - UDP
       - TCP
       - IP
       - DNS
     correct: 1
-    explanation: TCP uses sequence numbers, checksums, acknowledgements, and automatic retransmission to deliver an ordered, reliable byte stream.
-  - prompt: How is a TCP connection established before application data flows?
+    explanation: TCP uses sequence numbers, checksums, acknowledgements and retransmission.
+  - prompt: How is a TCP connection established?
     options:
       - It is not; TCP is connectionless
-      - With a three-way handshake (SYN, SYN-ACK, ACK) costing 1 round trip
-      - With a DNS broadcast
-      - With an HTTP GET request
+      - With a three-way handshake (SYN, SYN-ACK, ACK)
+      - With a DNS lookup
+      - With a TLS certificate
     correct: 1
-    explanation: The client sends SYN, the server replies SYN-ACK, and the client sends ACK, synchronizing sequence numbers and options.
+    explanation: TCP opens a connection with a handshake before sending data, which costs one round trip.
   - prompt: Which use case fits UDP best?
     options:
-      - Transferring a financial ledger or bank statement
-      - Real-time voice chat or fast-paced multiplayer games, where late data is worse than lost data
-      - Sending transactional email
-      - Interactive SSH terminal sessions
+      - Transferring a bank statement
+      - Real-time voice chat, where late data is worse than lost data
+      - Sending email
+      - SSH sessions
     correct: 1
-    explanation: In live voice, video, or games, stalling playback to retransmit a 200 ms-old packet ruins interactivity, so UDP's low latency wins.
-  - prompt: A web server tier keeps tens of thousands of short-lived TCP connections churning to a cache/database tier, burning CPU and hitting port limits. What helps most?
+    explanation: For voice or games, a late packet is useless, so UDP's lower latency wins.
+  - prompt: Why can DHCP use UDP but not TCP?
     options:
-      - Opening a brand-new TCP connection for every single query
-      - Connection pooling with persistent keep-alive connections
-      - Disabling TCP checksums
-      - Switching the database to DNS round robin
+      - DHCP needs encryption
+      - The client has no IP address yet, and UDP can broadcast to the whole subnet
+      - TCP is too fast
+      - DHCP runs over HTTP
     correct: 1
-    explanation: Connection pooling reuses warm, already-established TCP connections, avoiding repeated handshakes, slow start, and `TIME_WAIT` port exhaustion.
-  - prompt: Why can DHCP use UDP when a laptop first joins a Wi-Fi network, whereas TCP cannot?
+    explanation: UDP can broadcast, which works before the client has an address. TCP needs a connection between two known addresses.
+  - prompt: In the worked example, each request opens a new TCP connection to a database 2 ms away, at 5,000 requests a second. What does a connection pool save?
     options:
-      - DHCP requires TLS encryption
-      - The client does not have an IP address yet, and UDP supports subnet-wide broadcast without a prior handshake
-      - TCP is too fast for Wi-Fi
-      - DHCP runs on top of HTTP/2
+      - Nothing, connections are free
+      - One handshake round trip (2 ms) per request and 5,000 connection setups a second on the database
+      - Only bandwidth
+      - The TLS certificate check only
     correct: 1
-    explanation: TCP requires two known IP addresses to complete a handshake; UDP can broadcast a discovery datagram to the entire local subnet before the client has an IP.
-  - prompt: What is TCP head-of-line (HoL) blocking?
+    explanation: A pooled connection is already open, so the request skips the SYN/SYN-ACK round trip and the server skips the setup and teardown work.
+  - prompt: A link has 100 ms RTT and 1% packet loss, and the sender uses classic Reno-style congestion control. Why can a single TCP download be far slower than the link's bandwidth?
     options:
-      - A firewall blocking port 80
-      - A single lost segment forcing the receiver's TCP stack to hold back all subsequent already-arrived segments until the missing one is retransmitted
-      - A server running out of disk space
-      - A DNS cache entry expiring
+      - TCP compresses data
+      - Every loss makes congestion control halve its sending window, and the window only grows back by about one packet per round trip
+      - UDP traffic always takes priority
+      - The checksum takes too long
     correct: 1
-    explanation: Because TCP presents a single ordered byte stream, one dropped packet stalls every multiplexed HTTP/2 stream sharing that TCP connection.
-  - prompt: Why is HTTP/3 built on QUIC over UDP instead of TCP?
+    explanation: Throughput is roughly window size divided by RTT, and loss keeps the window small. CUBIC and BBR react less sharply, but long, lossy paths still hurt loss-based TCP most.
+  - prompt: HTTP/2 multiplexes 50 streams over one TCP connection and one packet is lost. What happens?
     options:
-      - UDP encrypts traffic automatically without TLS
-      - QUIC implements independent multiplexed streams and integrated TLS 1.3 in user space over UDP, eliminating cross-stream TCP head-of-line blocking and cutting handshake RTTs
-      - TCP cannot carry JSON payloads
-      - UDP has built-in congestion control that TCP lacks
+      - Only the stream that owned the packet waits
+      - All 50 streams wait, because TCP delivers bytes strictly in order and holds everything after the gap
+      - The connection closes
+      - The packet is skipped
     correct: 1
-    explanation: QUIC runs over UDP so a dropped packet only pauses its own stream, combines transport + TLS 1.3 setup into 1 RTT (or 0 RTT on resume), and migrates cleanly across Wi-Fi and cellular networks.
+    explanation: This is TCP head-of-line blocking. QUIC, used by HTTP/3, fixes it by ordering each stream separately over UDP.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TcpFlow from '#lib/diagrams/TcpFlow.svelte';
 	import UdpFlow from '#lib/diagrams/UdpFlow.svelte';
 </script>
 
-IP delivers packets between _machines_ on a best-effort basis; the **Transport layer (L4)** delivers data between specific _processes_ using 16-bit **ports**. **TCP** and **UDP** are the two foundational transport protocols: TCP builds a reliable, ordered, congestion-controlled byte stream at the cost of handshake and retransmission latency, while UDP hands you raw, minimal-overhead datagrams so you can prioritize speed or build custom transport behavior like QUIC.
+TCP and UDP are the two main transport protocols. TCP is reliable and ordered, at some cost in speed. UDP is fast and simple, and leaves reliability to you. Most of the latency and connection-count problems you meet in design come from TCP's guarantees.
 
 ## What it is
 
-Both protocols sit directly above IP and add **port numbers** (0–65535) so a single server IP can run a web server on port `443`, SSH on port `22`, and Postgres on port `5432` simultaneously. Beyond ports, their philosophies diverge sharply:
+The problem starts with IP. As [How the internet works](/modules/how-the-internet-works) explains, IP delivers packets on a best-effort basis: some get lost, some arrive twice, some overtake each other. Meanwhile a program wants to send a 2 MB file and have exactly those 2 MB come out the other side, in order. And on one machine, a hundred programs share the same IP address, so something has to say which program each packet is for.
 
-- **<Term id="tcp">TCP</Term> (Transmission Control Protocol)** is **connection-oriented** and **stream-oriented**. Before exchanging data, client and server establish a tracked session identified by the 4-tuple `(src IP, src port, dst IP, dst port)`. TCP guarantees that every byte arrives intact, without duplicates, and in the exact order sent — automatically handling packet loss, reordering, and network congestion. <Src id="primer" />
-- **<Term id="udp">UDP</Term> (User Datagram Protocol)** is **connectionless** and **message-oriented**. Each write produces one self-contained **datagram** wrapped in a tiny **8-byte header** (source port, destination port, length, checksum). UDP checks that a datagram was not corrupted in transit, and nothing else: datagrams can vanish, arrive duplicated, or arrive out of order, and UDP performs no congestion control on its own. <Src id="primer" />
+The transport layer solves both. It adds **ports**, numbers that pick out a program on a machine, and then offers two very different deals.
 
-| Property                  | TCP                                  | UDP                                   |
-| ------------------------- | ------------------------------------ | ------------------------------------- |
-| Connection setup          | 3-way handshake (1 RTT)              | None (0 RTT)                          |
-| Header size               | 20–60 bytes                          | 8 bytes                               |
-| Delivery & ordering       | Guaranteed, in-order byte stream     | Best-effort, independent datagrams    |
-| Retransmission            | Automatic (RTO + fast retransmit)    | None (application decides)            |
-| Flow & congestion control | Built in (`rwnd`, `cwnd`, CUBIC/BBR) | None (application must add if needed) |
-| Broadcast / multicast     | Not supported                        | Supported (used by DHCP, mDNS)        |
+**<Term id="tcp">TCP</Term>** (Transmission Control Protocol) gives you a reliable, ordered stream of bytes over a connection. Before any data moves, the two sides agree to talk with a handshake. After that, TCP numbers every byte, checks each packet for corruption, resends whatever goes missing, and hands bytes to the application only in order. It also slows down when the network is congested. <Src id="primer" />
+
+**<Term id="udp">UDP</Term>** (User Datagram Protocol) gives you almost nothing on top of IP: ports and a checksum. Each message, called a **datagram**, is sent on its own with no connection, no retransmission, no ordering, and no congestion control. Datagrams may arrive out of order, twice, or never. Because it does so little, it adds no handshake delay and no waiting for lost data, which is exactly what real-time media wants. <Src id="primer" />
 
 ## How it works
 
-### TCP handshake, reliability, and retransmission
+### The TCP handshake and teardown
 
-A TCP session opens with a **three-way handshake**: the client sends `SYN` with its initial sequence number, the server responds `SYN-ACK` with its own sequence number, and the client replies `ACK`. <Src id="wiki-tcp" /> That synchronization costs **1 full RTT** before the first application byte can be delivered (or 2 RTTs once TLS 1.3 is stacked on top).
-
-Once open, TCP achieves reliability through four tightly coupled mechanisms: <Src id="primer" />
-
-1. **Sequence numbers and checksums:** Every byte in the stream has a sequence number, and every segment carries a checksum to detect bit corruption.
-2. **Acknowledgements (ACKs):** The receiver continuously reports the next contiguous byte offset it expects.
-3. **Retransmission:** If an ACK does not arrive before the **Retransmission Timeout (RTO)** expires — or if the sender receives **3 duplicate ACKs** signaling a gap (**fast retransmit**) — the sender resends the missing segment. After repeated timeouts, TCP drops the connection and notifies the application.
-4. **Ordered delivery:** If segment 2 is lost while segments 3 and 4 arrive safely, the receiver's kernel holds 3 and 4 in its receive buffer and refuses to expose them to the application until segment 2 arrives.
+A connection opens with a three-way handshake. The client sends SYN ("synchronise", with its starting sequence number), the server answers SYN-ACK (its own sequence number, and an acknowledgement of the client's), and the client replies ACK. The client can send data with that final ACK, so the handshake costs **one round trip** before the first request byte. Closing uses FIN packets from each side, and the side that closes first keeps the connection in a TIME_WAIT state for a while (often 60 seconds on Linux) so late packets cannot be confused with a new connection. <Src id="wiki-tcp" />
 
 <TcpFlow />
 
-### Flow control, congestion control, and head-of-line blocking
+### Reliability: sequence numbers, ACKs and retransmission
 
-Reliability alone is not enough — a fast sender can still overwhelm either the receiver's memory or a shared router in the middle of the internet. TCP solves both separately: <Src id="hpbn" />
+Every byte has a sequence number. The receiver sends back acknowledgements saying "I have everything up to byte N". If the sender gets no acknowledgement within a timeout, or sees the same acknowledgement repeated three times (a sign a later packet arrived but one in between did not), it resends. After repeated timeouts it gives up and drops the connection, which is the retry behaviour [handling failure](/modules/handling-failure) generalises to application requests. A checksum on each segment catches corruption. <Src id="primer" />
 
-- **Flow control (protecting the receiver):** Every ACK advertises the receiver's free buffer space as the **receive window (`rwnd`)**. The sender never puts more unacknowledged bytes in flight than `rwnd`.
-- **Congestion control (protecting the network):** The sender maintains a **congestion window (`cwnd`)** and caps in-flight bytes at `min(rwnd, cwnd)`. New connections start cautiously with **TCP Slow Start** — typically an **Initial Window of 10 segments (`IW10`, ~14.6 KB)** — and double `cwnd` every RTT until hitting a loss or delay threshold, where algorithms like **CUBIC** or **BBR** pace traffic smoothly.
+Because TCP hands bytes to the application strictly in order, one missing packet holds back everything behind it until the resend arrives. This is TCP <Term id="head-of-line-blocking">head-of-line blocking</Term>, and it matters once many independent streams share one connection.
 
-The hidden cost of TCP's strict in-order byte stream is **head-of-line (HoL) blocking**. Even if you multiplex 50 independent HTTP/2 requests over a single TCP connection, TCP has no idea those streams are separate: one dropped packet stalls _all 50 streams_ inside the kernel buffer until the retransmission completes.
+### Flow control and congestion control
 
-<SocraticStep
-label="Predict TCP vs. UDP under packet loss"
-prompt="You are building a live voice-and-video call app (like Zoom or Discord) for mobile users on spotty 4G networks with 2% packet loss and 80 ms RTT. Why does running raw live audio frames over TCP make calls feel laggy and stuttery compared to UDP?"
-options={[
-'When a single audio packet drops, TCP pauses delivery of all newer audio packets behind it (head-of-line blocking) and waits 1+ RTT to retransmit stale audio while cutting its congestion window — whereas UDP lets the app skip or interpolate the 20 ms glitch and keep playing fresh audio immediately',
-'Because TCP cannot transmit binary audio bytes',
-'Because UDP guarantees 0% packet loss on 4G networks'
-]}
-correct={0}
-nudge="In a live conversation, is a 20 ms audio slice from 300 ms ago still useful by the time TCP retransmits it — and what happens to the _new_ audio packets waiting behind it in the kernel buffer?"
-devilsAdvocate={{
-		prompt: 'If UDP avoids head-of-line blocking, why did the web adopt **QUIC (HTTP/3)** over UDP instead of just using plain UDP for web pages?',
-		options: [
-			'Web pages STILL need reliability, encryption, and congestion control — QUIC implements those in user space over UDP *per stream*, so a lost packet only stalls its own stream instead of the whole connection',
-			'Because plain UDP is illegal on port 443'
-		],
-		correct: 0,
-		note: 'UDP is not just for "fire and forget" media — it is also the substrate for modern custom transports like QUIC that fix TCP’s ossified kernel limitations.'
-	}}
->
+Two different brakes limit how much unacknowledged data the sender may have in flight.
 
-In real-time media and fast-paced games, **freshness beats completeness**: a late packet is worse than a lost packet. Over UDP, the application controls its own jitter buffer, forward error correction, or selective retransmission without being held hostage by TCP's kernel-level ordering. <Src id="primer" />
+- **Flow control** protects the receiver. The receiver advertises a window, how much buffer space it has left, and the sender never exceeds it.
+- **<Term id="congestion-control">Congestion control</Term>** protects the network. The sender keeps a congestion window that starts small (Linux defaults to 10 packets, about 14 KB), roughly doubles every round trip during **slow start**, and cuts back sharply when it detects loss, since loss usually means a router queue overflowed. <Src id="linux-ip-sysctl" />
 
-</SocraticStep>
+The amount in flight is capped by the smaller of the two windows, so throughput is at most window ÷ RTT. A 64 KB window over a 100 ms path can never exceed 640 KB/s, however fat the link. <Src id="wiki-tcp" />
 
-### How UDP works and why broadcast matters
+### UDP
 
-UDP skips handshakes, sequence numbers, and per-connection kernel state completely. The sender simply hands a datagram to the OS, which attaches an 8-byte header and fires it straight into IP. If a router drops datagram 2, the receiver never knows it existed and immediately reads datagram 3.
+UDP sends each datagram on its own. There is no setup, no state on the server per client, and no waiting. The application decides what to do about loss: a voice call just plays on, a game sends the latest position and ignores the old one, and a protocol like DNS simply asks again after a timeout. UDP can also broadcast to every machine on a local network, which DHCP (the protocol that hands a new device its IP address) relies on: a new laptop has no IP address yet, so it cannot open a TCP connection, but it can shout "is there a DHCP server?" to the whole subnet. <Src id="primer" />
 
 <UdpFlow />
 
-Because UDP is connectionless, it also supports **broadcast** (one-to-all on a local subnet) and **multicast** (one-to-many). That is why **DHCP** runs over UDP: when a laptop first connects to Wi-Fi, it has no <Term id="ip-address">IP address</Term> yet, so it broadcasts a UDP `DHCPDISCOVER` datagram to `255.255.255.255` — something impossible for TCP, which requires a handshake between two unicast IPs. <Src id="primer" />
+### QUIC: reliability rebuilt on UDP
 
-### Connection state, memory, and connection pooling
+<Term id="quic">QUIC</Term> is a transport built on top of UDP that offers what TCP offers (reliability, ordering, congestion control) plus built-in TLS 1.3 encryption, and orders each stream separately. A lost packet only stalls the stream it belonged to. It also combines the transport and TLS handshakes into one round trip, and lets a connection survive a change of IP address, such as a phone moving from Wi-Fi to mobile data. HTTP/3 runs on QUIC. It is built on UDP because middleboxes on the internet (firewalls, NAT routers) understand UDP and TCP but would block a brand-new transport protocol. <Src id="wiki-quic" />
 
-Every open TCP connection consumes real kernel resources on both ends: a **<Term id="file-descriptor">file descriptor</Term>**, a socket control block, and send/receive buffers (often 16 KB–128 KB+ per socket depending on traffic and kernel autotuning). Keeping tens of thousands of connections open between web server worker threads and a cache like memcached or a database consumes gigabytes of RAM and triggers context-switching overhead. <Src id="primer" />
+### Connection cost on servers
 
-Conversely, opening and closing a _new_ TCP connection for every internal request is often even worse: each request pays a handshake RTT, starts cold at `IW10` slow start, and leaves closed client sockets lingering in the **`TIME_WAIT`** state for 30–60 seconds (preventing delayed packets from corrupting a future connection on the same port).
-
-<SocraticStep
-label="Diagnose a short-lived connection storm"
-prompt="A fleet of API servers makes 15,000 requests/second to an internal Postgres/Redis proxy, opening a brand-new TCP connection for every single request and closing it right after. Within seconds, latency spikes and new connections fail with `EADDRNOTAVAIL`. What caused the outage and what fixes it?"
-options={[
-'Opening and closing 15,000 connections/s burns handshake CPU/RTT and rapidly fills all ~28,000–60,000 ephemeral ports with sockets lingering in `TIME_WAIT`; switching to a **persistent connection pool** (keep-alive) fixes both',
-'TCP has a hard limit of 100 requests per second per server',
-'Switching to IPv6 automatically removes the TCP three-way handshake'
-]}
-correct={0}
-nudge="If a client opens 5,000 connections/s to the same backend IP:port and each closed socket stays in `TIME_WAIT` for 60 seconds, how many ephemeral ports are occupied at steady state (`5,000 × 60`)?"
-devilsAdvocate={{
-		prompt: 'Once you add a connection pool, why should you STILL cap its maximum size (say 50–200 connections per service instance) instead of letting it grow unbounded?',
-		options: [
-			'Unbounded pools let traffic spikes exhaust database memory, file descriptors, and CPU via lock contention — bounded pools enforce back pressure and keep the backend healthy',
-			'Because TCP forbids more than 50 connections per machine'
-		],
-		correct: 0,
-		note: 'Connection pooling solves both extremes: avoiding per-request handshake/TIME_WAIT storms AND capping peak concurrency on stateful backends.'
-	}}
->
-
-**Connection pooling** (and HTTP keep-alive) amortizes the TCP handshake and slow-start ramp across thousands of requests while capping socket memory and file descriptors on stateful backends like Postgres, MySQL, and memcached. <Src id="primer" />
-
-</SocraticStep>
+Each open TCP connection costs the server kernel memory for buffers and a <Term id="file-descriptor">file descriptor</Term>, plus the handshake work to open it; [files, permissions and the shell](/modules/files-permissions-shell) covers descriptors. A web server that keeps thousands of connections open to a cache such as Memcached, one per thread, can use a lot of memory. <Term id="connection-pooling">Connection pooling</Term> helps, and for simple cache lookups some systems switch to UDP. <Src id="primer" />
 
 ## Worked example
 
-You are tuning a backend service that transfers **2 MB** product-catalog snapshots from an origin in Frankfurt to an edge cache in New York over a **100 Mbps** dedicated link with **80 ms RTT**.
+An API service handles **5,000 requests a second**. Each request makes one query to a PostgreSQL database in the same data centre, **2 ms** round trip away. The query itself takes 3 ms.
 
-**Step 1, compute the Bandwidth-Delay Product (BDP).** To keep a 100 Mbps pipe completely full across an 80 ms RTT, how many megabytes of unacknowledged data must be "in flight" on the wire at once? (Use `100 Mbps = 12.5 MB/s`.)
+**Step 1, a new connection per request.** Every request pays the TCP handshake (one RTT, 2 ms), then, because the database requires TLS, a TLS 1.3 handshake (another 2 ms plus some CPU for key exchange), then the PostgreSQL login exchange (the client sends credentials and the server replies that the session is ready, roughly one more RTT, 2 ms). The query is 2 ms of RTT plus 3 ms of work. Total: about **11 ms**, of which only 5 is the query. The database sets up and tears down 5,000 connections a second; PostgreSQL starts a whole operating-system process per connection, so it spends a large share of its CPU on connection churn. And every closed connection sits in TIME_WAIT on the client for about 60 seconds. Spread over 20 app servers, each one opens 250 connections a second, so 250 × 60 = **15,000** of its sockets (each open connection is one socket) sit in TIME_WAIT. That is more than half of the roughly 28,000 local ports in Linux's default ephemeral range (`ip_local_port_range` 32768 to 60999), and the limit applies per client IP talking to one database address and port. Uneven traffic, or a single busy host such as a batch worker doing 1,000 connections a second (60,000 in TIME_WAIT), runs out of ports.
 
-<Checkpoint
-	prompt="A link has bandwidth 100 Mbps (12.5 MB/s) and round-trip time 80 ms (0.08 s). What is the Bandwidth-Delay Product (BDP) — the amount of data in flight needed to fill the pipe — in megabytes (MB)?"
-	answer={1}
-	unit="MB"
-	tolerance={0.05}
-	nudge="Multiply bandwidth in bytes per second (`12.5 MB/s`) by RTT in seconds (`0.08 s`)."
-	explanation="`12.5 MB/s × 0.08 s = 1.0 MB` of unacknowledged data must stay in flight to saturate the 100 Mbps link. If TCP's receive window (`rwnd`) is capped at 64 KB, throughput stalls at `64 KB / 0.08 s = 6.4 Mbps` — wasting 93% of the link!"
-/>
+**Step 2, add a connection pool.** Each of the 20 app servers keeps a pool of 10 open connections, 200 in total. A request borrows one, runs the query, and returns it. Latency drops to **5 ms**. The database holds 200 steady connections instead of creating 5,000 a second. Is 10 per server enough? By <Term id="littles-law">Little's law</Term>, connections in use = arrival rate × time held = 5,000/s × 0.005 s = **25** on average across the fleet, so 200 leaves plenty of headroom for bursts.
 
-**Step 2, see how TCP Slow Start penalizes cold connections.** Even with TCP window scaling enabled (`rwnd >= 1 MB`), a **brand-new** TCP connection starts with `IW10` (~14.6 KB) and doubles `cwnd` once per 80 ms RTT:
+**Step 3, a lossy long-distance link.** Now a nightly job copies a 1 GB backup to another region, **100 ms** away, over a 1 Gbit/s link with **1% packet loss**. In theory 1 GB takes 8 seconds. Under classic Reno-style congestion control, each loss halves the congestion window, and the window regrows by about one packet per round trip. For that model, a rough rule (the Mathis formula) puts the ceiling at about MSS ÷ (RTT × √loss), where MSS is the largest payload in one full-size 1,500-byte packet, about 1,460 bytes. That gives 1,460 ÷ (0.1 s × √0.01) ≈ **146 KB/s** for one connection, so the copy would take nearly two hours. Linux's default, CUBIC, backs off less (to about 70% of the window) and regrows faster on long paths, so it does better, but random loss on a long path still costs it a lot of throughput. Fixes: run many parallel connections, use a modern congestion control algorithm such as BBR that does not treat every loss as congestion, or fix the loss itself.
 
-| RTT           | Time elapsed |      Window (`cwnd`) | Cumulative bytes sent |
-| ------------- | -----------: | -------------------: | --------------------: |
-| 1 (Handshake) |        80 ms |   0 KB (`SYN`/`ACK`) |                  0 KB |
-| 2             |       160 ms |               ~15 KB |                 15 KB |
-| 3             |       240 ms |               ~30 KB |                 45 KB |
-| 4             |       320 ms |               ~60 KB |                105 KB |
-| 5             |       400 ms |              ~120 KB |                225 KB |
-| 6             |       480 ms |              ~240 KB |                465 KB |
-| 7             |       560 ms |              ~480 KB |                945 KB |
-| 8             |       640 ms | ~960 KB (~1 MB BDP!) |             ~1,905 KB |
-
-Notice the punchline: a 2 MB transfer on a 100 Mbps pipe _should_ take **160 ms** at line rate, yet on a cold TCP connection it takes **~640 ms** (4× longer!) just waiting for the handshake and Slow Start to ramp `cwnd` up to the 1 MB BDP. Reusing a **warm, persistent connection** skips both the handshake and Slow Start completely.
-
-**Step 3, check connection-pool memory.** Suppose 200 application servers talk to a memcached cluster.
-
-- Without pooling (250 worker threads per server × 200 servers = **50,000** open TCP sockets at ~64 KB kernel buffers each): `50,000 × 64 KB ≈` **3.2 GB** of kernel RAM spent purely on idle sockets.
-- With a connection pool of 20 connections per server (4,000 total sockets): `4,000 × 64 KB ≈` **256 MB** — a **12.5×** drop in socket memory with zero cold-start latency penalty.
+The lesson: on short paths, the cost of TCP is the handshakes, so reuse connections. On long, lossy paths, the cost is congestion control, so parallelise or tune.
 
 ## In the real world
 
-- **QUIC and HTTP/3 (Google, Cloudflare, Meta).** Built on UDP (RFC 9000), QUIC moves reliable delivery, congestion control, and mandatory TLS 1.3 into user space. <Src id="rfc-9000" /> It solves TCP's cross-stream head-of-line blocking by giving each HTTP/3 request an independent stream, cuts combined transport + TLS setup to **1 RTT** (or **0 RTT** on resumed sessions), and uses a **Connection ID** instead of `(IP, port)` so mobile downloads survive switching from Wi-Fi to 5G without dropping.
-- **WebRTC (Zoom, Discord, Google Meet).** Interactive video and voice apps run RTP/SRTP media streams over UDP, pairing them with application-level jitter buffers, Forward Error Correction (FEC), and adaptive bitrate control so audio stays under ~150 ms end to end even on lossy Wi-Fi.
-- **DNS and DHCP.** Standard <Term id="dns">DNS</Term> queries fit in a single UDP datagram (1 RTT total, zero handshake overhead), falling back to TCP only when responses exceed packet size limits or for zone transfers. DHCP relies on UDP broadcast to assign IPs to newly booted devices.
-- **PgBouncer and Envoy connection pools.** Production Postgres deployments almost never expose the database directly to thousands of microservice containers; a pooler like **PgBouncer** multiplexes thousands of lightweight client connections onto a few dozen warm backend TCP connections to Postgres.
+- **Linux TCP defaults.** The initial congestion window is 10 packets, the default congestion control is CUBIC (`net.ipv4.tcp_congestion_control`), and BBR is available and used by Google and many CDNs. The ephemeral port range is set by `net.ipv4.ip_local_port_range` (default 32768 to 60999). `net.core.somaxconn` caps the queue of connections waiting to be accepted. <Src id="linux-ip-sysctl" />
+- **PgBouncer.** A connection pooler for PostgreSQL. In `pool_mode = transaction` it lends a server connection to a client only for the duration of a transaction, so thousands of app connections share a few dozen database ones. `default_pool_size` (default 20) sets connections per database and user. <Src id="pgbouncer-config" />
+- **HTTP/3 and QUIC at Google and Cloudflare.** Chrome, YouTube and Cloudflare serve a large share of traffic over QUIC on UDP port 443. Clients fall back to TCP when a network blocks UDP, so you always run both.
+- **Memcached and Facebook.** Facebook's memcache paper describes using UDP for cache gets, to cut per-connection overhead across thousands of servers, while keeping TCP for sets and deletes where loss would matter.
 
 ## Trade-offs
 
-- **Reliability and ordering (TCP) vs. minimal latency and freshness (UDP).** TCP eliminates an entire class of data-corruption and ordering bugs for free, at the cost of handshake RTTs, retransmission stalls, and head-of-line blocking. UDP gives lowest latency and full control, at the cost of building your own reliability or accepting packet loss.
-- **Built-in kernel congestion control (TCP) vs. custom transport (UDP/QUIC).** TCP is battle-tested and hardware-offloaded in every OS NIC, making it very CPU-efficient at 100 Gbps. User-space QUIC over UDP evolves rapidly and eliminates HoL blocking, but uses more CPU per gigabit and occasionally requires a TCP/HTTP/2 fallback when strict corporate firewalls block UDP port 443.
-- **Persistent connection pools vs. per-request connections.** Pools eliminate handshakes, Slow Start, and `TIME_WAIT` exhaustion, but require careful sizing, idle-timeout tuning, and health checks so dead connections do not linger behind silent firewall drops.
+| | TCP | UDP |
+|---|---|---|
+| Setup | One RTT handshake | None |
+| Delivery | Every byte, in order | Maybe, any order |
+| Congestion control | Built in | None; the application's job |
+| Per-client server state | Buffers, a socket, a file descriptor | None required |
+| Head-of-line blocking | Yes, a loss stalls later bytes | No |
+| Typical uses | HTTP/1.1 and HTTP/2, databases, SSH, email | Voice, video, games, DNS, QUIC |
+
+TCP suits work where every byte must arrive and a little delay is fine: web pages, APIs, database traffic, file transfer, SSH. UDP suits work where late data is worthless, such as voice and video calls, live streaming and multiplayer games, or where the application wants its own reliability scheme, and [video streaming](/modules/video-streaming) is built on exactly that trade-off. <Src id="primer" />
 
 ## Interview tips
 
-- **Default to TCP (via <Term id="http">HTTP</Term>, gRPC, or <Term id="websocket">WebSocket</Term>)** for APIs, databases, payments, and messaging. Reach for **UDP** specifically for real-time audio/video (WebRTC), fast-paced multiplayer games, telemetry/metrics firehoses, or DNS/DHCP — and state _why_ ("late data is worse than lost data").
-- **Proactively mention connection pooling and keep-alive** whenever microservices talk to databases, caches, or downstream APIs. Call out the exact costs avoided: 1 RTT TCP handshake, 1 RTT TLS handshake, Slow Start ramp, and `TIME_WAIT` port exhaustion.
-- **Bring up QUIC / HTTP/3** when discussing mobile clients or lossy networks: explain that QUIC runs over UDP to fix TCP's head-of-line blocking and enable Wi-Fi-to-cellular connection migration.
-- **Keep flow control and congestion control distinct:** flow control (`rwnd`) protects the _receiver_; congestion control (`cwnd`) protects the _network_.
+- Default to TCP (via <Term id="http">HTTP</Term> or gRPC). Reach for UDP only for real-time media or games, and say why: late data is worthless.
+- A new TCP connection costs a round trip before any data; add <Term id="tls">TLS</Term> and it costs more. That is why keep-alive and connection pools matter.
+- Mention that HTTP/3 runs over QUIC, which is built on UDP, to avoid TCP's head-of-line blocking.
 
 **Common mistakes:**
 
-- **Assuming UDP is "faster" because its packets fly faster through fiber** — both ride the exact same IP/fiber links; UDP is lower-latency because it skips the handshake, ordering delays, and retransmissions.
-- **Forgetting that HTTP/2 over TCP still suffers from TCP head-of-line blocking** — HTTP/2 fixed _application-layer_ HoL blocking, not _transport-layer_ HoL blocking.
-- **Saying "just use UDP" for a chat or notification app** — text chat needs reliable, ordered delivery (use TCP / WebSocket / SSE); save UDP for live voice/video/games.
-- **Ignoring socket limits (`ulimit -n`), `TIME_WAIT`, and kernel buffer memory** when designing a system with 100,000+ concurrent connections.
+- Saying UDP is "faster" without qualification. It skips the handshake and never waits for resends, but it does not make bits travel faster, and you inherit loss handling yourself.
+- Opening a fresh connection per request to a database or downstream service. It multiplies latency and can exhaust ports and database processes.
+- Assuming one TCP connection can fill any link. Over long, lossy paths, congestion control caps a single stream far below the link speed.
 
 ## Common follow-up questions
 
-### What is TCP head-of-line blocking, and how does QUIC (HTTP/3) eliminate it?
+### Why does a game use UDP instead of TCP?
 
-<FollowUpProbe>
+A game sends the player's position perhaps 30 times a second. If one update is lost, the next one, 33 ms later, replaces it anyway. TCP would hold every later update until the lost one was resent, adding a whole RTT of stutter for data nobody needs. Games send over UDP and add only the reliability they need, such as acknowledging important events like "player picked up item".
 
-TCP exposes one single ordered byte stream to the application. When HTTP/2 multiplexes 20 parallel requests onto one TCP connection and a single IP packet carrying bytes for Stream #1 is dropped, the receiver's OS kernel must hold back already-arrived packets for Streams #2 through #20 until Stream #1's lost packet is retransmitted. **QUIC** runs over UDP and tracks sequence numbers **independently per stream**: if a packet for Stream #1 drops, only Stream #1 pauses while Streams #2 through #20 are delivered immediately.
+### What is head-of-line blocking, and how does HTTP/3 fix it?
 
-</FollowUpProbe>
+TCP delivers bytes strictly in order, so a lost packet blocks everything behind it, even data from unrelated HTTP/2 streams on the same connection. QUIC keeps sequence numbers per stream, so a loss only stalls the stream it belongs to. HTTP/3 is HTTP over QUIC.
 
-### What is the difference between TCP flow control and TCP congestion control?
+### How many TCP connections can one server hold?
 
-<FollowUpProbe>
+The limit is memory and file descriptors, not ports: a connection is identified by four values, so one server port can accept connections from millions of client address and port pairs. Well-tuned servers hold hundreds of thousands to a few million idle connections. Raise the file-descriptor limit (`ulimit -n`) and keep per-connection buffers small.
 
-**Flow control** is an end-to-end mechanism that prevents a fast sender from overflowing a slow _receiver's_ memory buffer; the receiver advertises its remaining buffer space (`rwnd`) in every ACK header. **Congestion control** prevents a sender from overwhelming intermediate _routers and links_ in the shared network; the sender tracks a congestion window (`cwnd`) using algorithms like CUBIC (loss-based) or BBR (bottleneck-bandwidth and RTT-based) and caps unacknowledged in-flight bytes at `min(rwnd, cwnd)`.
+### How do you make UDP reliable when you need it?
 
-</FollowUpProbe>
-
-### What is `TIME_WAIT`, and why can short-lived TCP connections exhaust ports?
-
-<FollowUpProbe>
-
-When the active closer finishes a TCP connection (`FIN` / `ACK`), the OS keeps that 4-tuple `(src IP, src port, dst IP, dst port)` in **`TIME_WAIT`** for `2 × MSL` (typically 60 seconds on Linux) so any stray delayed packets from the old session cannot be mistaken for a brand-new connection on the same port. If a client opens and closes 2,000 short-lived connections per second to the same backend IP and port, `2,000 × 60 = 120,000` sockets try to occupy `TIME_WAIT` — exceeding the ~28,000–60,000 ephemeral port range and failing new connections with `EADDRNOTAVAIL`. Persistent connection pools eliminate the problem.
-
-</FollowUpProbe>
-
-### Why does DNS normally use UDP, and when does it fall back to TCP?
-
-<FollowUpProbe>
-
-A typical DNS query and answer fit inside a single tiny packet (under 512 bytes historically, or ~1,232 bytes with EDNS0). Using UDP completes the lookup in **1 RTT** with zero handshake or server-side connection state, allowing resolvers to answer millions of queries per second. DNS automatically falls back to **TCP** when a response is truncated (too large for one UDP packet, e.g., large DNSSEC signatures or many records) or for full zone transfers (`AXFR`) between nameservers.
-
-</FollowUpProbe>
+Add sequence numbers, acknowledgements and retransmission for the messages that matter, and a timeout per request. DNS just retries the query. QUIC is the fully general answer: it rebuilds TCP's guarantees on UDP.
 
 ## Go deeper
 
-- [Ilya Grigorik: High Performance Browser Networking — Building Blocks of TCP](https://hpbn.co/building-blocks-of-tcp/): thorough engineering breakdown of the 3-way handshake, Slow Start, BDP, and head-of-line blocking.
-- [IETF RFC 9000: QUIC — A UDP-Based Multiplexed and Secure Transport](https://datatracker.ietf.org/doc/html/rfc9000): the official specification explaining how QUIC builds independent streams, 1-RTT/0-RTT setup, and connection migration on UDP.
-- [Cloudflare Blog: The Road to QUIC](https://blog.cloudflare.com/the-road-to-quic/): practical production look at why TCP ossification pushed HTTP/3 onto UDP and the real-world latency gains.
+- [High Performance Browser Networking, Building blocks of TCP](https://hpbn.co/building-blocks-of-tcp/): slow start, congestion windows and head-of-line blocking with real numbers.
+- [RFC 9293, Transmission Control Protocol](https://www.rfc-editor.org/rfc/rfc9293): the current consolidated TCP specification.
+- [RFC 9000, QUIC](https://www.rfc-editor.org/rfc/rfc9000): the QUIC transport, including streams and connection migration.
+- [PgBouncer configuration](https://www.pgbouncer.org/config.html): every pooling mode and size knob for a widely used connection pooler.

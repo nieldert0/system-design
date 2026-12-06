@@ -2,16 +2,20 @@
 slug: consensus-and-leader-election
 title: Consensus and leader election
 section: availability
-upgraded: true
-socratic: true
 readFirst:
-  - cap-theorem
+  - availability-patterns
   - replication
+  - cap-theorem
 sources:
   - id: raft-paper
-    title: Diego Ongaro & John Ousterhout, In Search of an Understandable Consensus Algorithm (Raft)
+    title: Ongaro and Ousterhout, In Search of an Understandable Consensus Algorithm (Raft)
     url: https://raft.github.io/raft.pdf
-    license: All rights reserved
+    license: CC BY 3.0
+    use: reworded
+  - id: raft-site
+    title: The Raft consensus algorithm
+    url: https://raft.github.io/
+    license: CC BY 3.0
     use: reworded
   - id: wiki-consensus
     title: Wikipedia, Consensus (computer science)
@@ -21,235 +25,213 @@ sources:
   - id: kleppmann-fencing
     title: Martin Kleppmann, How to do distributed locking
     url: https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
-    license: CC BY 4.0
+    license: All rights reserved
+    use: reworded
+  - id: etcd-faq
+    title: etcd documentation, Frequently asked questions
+    url: https://etcd.io/docs/v3.5/faq/
+    license: Apache 2.0
     use: reworded
 quiz:
-  - prompt: In a 5-node Raft cluster, what is the maximum number of simultaneous node failures the cluster can tolerate while still committing writes?
+  - prompt: How many node failures can a 5-node Raft cluster tolerate and still make progress?
     options:
-      - 1
-      - 2
-      - 3
-      - 4
+      - "1"
+      - "2"
+      - "3"
+      - "4"
     correct: 1
-    explanation: A majority quorum of 5 is 3 nodes, so up to 2 nodes can fail while 3 remain to form a quorum.
-  - prompt: Why do Raft clusters almost always run an ODD number of nodes (3, 5, 7) instead of an even number (4, 6)?
+    explanation: A majority of 5 is 3. With 2 nodes down, the remaining 3 still form a majority.
+  - prompt: Why do Raft clusters usually have an odd number of nodes?
     options:
-      - Even numbers are forbidden by TCP
-      - A 4-node cluster has quorum 3 (tolerating only 1 failure — the same as 3 nodes) while adding extra replication overhead and split-vote risk
-      - Odd clusters double disk speed
-      - Even clusters cannot elect a leader
+      - Even numbers cannot elect a leader
+      - A 4-node cluster tolerates only 1 failure, the same as 3 nodes, while costing more and needing a larger majority
+      - Odd numbers are faster
+      - Raft requires prime numbers
     correct: 1
-    explanation: 4 nodes tolerate only 1 failure (quorum 3), identical to 3 nodes, with higher cost and 2-vs-2 partition deadlock risk.
-  - prompt: Why does Raft randomize each follower's election timeout (for example 150–300 ms)?
+    explanation: A majority of 4 is 3, so 4 nodes survive 1 failure, the same as 3. The fourth node adds cost and one more vote to collect on every write.
+  - prompt: In Raft, when is a log entry committed?
     options:
-      - To encrypt vote messages
-      - So one follower times out first and wins cleanly instead of all followers starting elections simultaneously and splitting votes
-      - To slow down writes
-      - To avoid using heartbeats
-    correct: 1
-    explanation: Randomized timeouts break symmetry and prevent repeated split-vote elections.
-  - prompt: What is a fencing token used for when a leader holds a distributed lock or lease?
+      - When the leader writes it to its own disk
+      - When every node has stored it
+      - When a majority of nodes, the leader included, have stored it
+      - When the client acknowledges it
+    correct: 2
+    explanation: Once a majority stores an entry, any future leader must have it, because any election majority overlaps the commit majority in at least one node.
+  - prompt: Why are Raft election timeouts randomised (for example 150 to 300 ms)?
     options:
-      - Encrypting TLS traffic
-      - A monotonically increasing number checked by the storage layer so a stale leader waking from a GC pause cannot overwrite a newer leader's writes
-      - Sharding a SQL table
-      - Caching DNS records
+      - To save power
+      - So that usually one follower times out first and wins before others start competing, avoiding repeated split votes
+      - To confuse attackers
+      - Because clocks drift
     correct: 1
-    explanation: Without a fencing token checked by the resource itself, a paused old leader can wake up and corrupt data after its lease expired.
-  - prompt: Why do teams rarely implement Raft or Paxos from scratch in application code?
+    explanation: If all followers timed out together, they would all become candidates, split the vote, and retry forever. Randomness makes one candidate usually win quickly.
+  - prompt: In the worked example, the 5-node cluster splits into 2 nodes (including the old leader) and 3 nodes. What happens to writes sent to the old leader?
     options:
-      - Consensus is easy to implement but slow
-      - Getting edge cases (log compaction, membership changes, split-brain recovery) bug-free is notoriously hard, so teams delegate coordination to proven stores like etcd or ZooKeeper
-      - Raft only works in C++
-      - Paxos does not support leader election
+      - They commit on both sides
+      - They cannot commit, because the old leader can reach only 2 of 5 nodes, not a majority; the 3-node side elects a new leader
+      - They commit and are merged later
+      - The cluster shuts down entirely
     correct: 1
-    explanation: Production systems rely on battle-tested coordination services (etcd, ZooKeeper, Consul) rather than hand-rolled consensus.
+    explanation: Without a majority, the old leader cannot commit. The majority side elects a leader for a higher term, and the old leader steps down when it sees that term.
+  - prompt: A service holds a lock from a coordination service, then pauses for 40 seconds in garbage collection, longer than the lock's lease. What prevents it corrupting data when it wakes?
+    options:
+      - Nothing can
+      - A fencing token, an increasing number issued with each lock that the storage checks, rejecting writes with an older token
+      - A longer timeout
+      - Retrying the write
+    correct: 1
+    explanation: The paused client does not know its lease expired. The storage rejects its write because a newer holder already used a higher token.
+  - prompt: Why do etcd and ZooKeeper clusters across 3 regions often run 5 nodes spread 2, 2, 1 rather than 3 nodes in one region?
+    options:
+      - It is cheaper
+      - So that losing any single region still leaves a majority of 3
+      - Because Raft needs 5 nodes
+      - To speed up writes
+    correct: 1
+    explanation: Losing a region with 2 nodes leaves 3 of 5, still a majority. With all nodes in one region, that region is a single point of failure.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RaftElectionFlow from '#lib/diagrams/RaftElectionFlow.svelte';
 </script>
 
-Whenever a distributed system needs **one single leader**, **one agreed order of commits**, or **one holder of a lock** across machines that crash and partition, it needs **consensus**. Consensus protocols like Raft and Paxos let a cluster agree safely even when nodes fail or networks split.
+Consensus is how a group of machines agrees on one answer even when some of them crash or the network splits. It is the machinery under leader election, distributed locks, and the strongly consistent stores such as etcd and ZooKeeper that everything else leans on.
 
 ## What it is
 
-**Consensus** is the problem of getting multiple independent nodes to agree on a single value or ordered sequence of log entries — even when messages are delayed, dropped, or nodes crash and restart. <Src id="wiki-consensus" />
+Here is the problem. A database has a primary and two replicas, and the primary stops answering heartbeats. One replica should take over, but which one, and how does it know the primary is really dead and not just cut off? If each replica decides on its own, both may promote themselves, and you get <Term id="split-brain">split-brain</Term>: two primaries accepting different writes. If you ask a human, failover takes 20 minutes. You need the machines to agree on exactly one new primary, automatically, even while some messages are lost.
 
-In practice, you rarely need consensus on every user-facing cache lookup or like counter. You need it for the small, high-stakes **control plane** decisions where disagreement causes catastrophic **split-brain**:
+That is <Term id="consensus">consensus</Term>: a set of nodes agreeing on a value (who is the leader, or what the next entry in a log is) such that: <Src id="wiki-consensus" />
 
-- Electing which database replica is the one true primary after a crash.
-- Assigning which broker owns a Kafka partition or which worker owns a shard.
-- Holding distributed locks, leases, and configuration metadata (such as Kubernetes cluster state in **etcd**).
+- **Agreement**: no two nodes decide different values.
+- **Validity**: the value decided was actually proposed by someone.
+- **Termination**: every node that has not crashed eventually decides.
+
+<Term id="leader-election">Leader election</Term> is the most common use. Once a group can agree, it can agree on "node B is leader for term 2", and then that leader can order everything else. Agreeing on a whole sequence of values, one log entry at a time, is called a **replicated log**, and if every node applies the same log to the same starting state, they all end up with the same state. That is how etcd, ZooKeeper, Consul and the metadata layers of Kafka and CockroachDB stay consistent.
 
 ## How it works
 
-### Majority quorums: why two leaders can never coexist
+### Majorities and quorum math
 
-Consensus algorithms (Paxos, Raft, Zab) prevent split-brain using a simple mathematical invariant: **every election and every committed write requires a strict majority quorum (`⌊N / 2⌋ + 1`)**. Because any two majorities of a set of `N` nodes **must overlap by at least one node**, two different sides of a network partition can never both form a quorum at the same time. <Src id="raft-paper" />
+The core trick is the majority, or <Term id="quorum">quorum</Term>. With N nodes, a majority is floor(N/2) + 1. Any two majorities of the same group share at least one node, so two leaders cannot both be elected in the same term, and a decision made by one majority is seen by every later majority.
 
-That immediately explains why consensus clusters use **odd sizes (`3`, `5`, `7`)**:
+| Nodes (N) | Majority | Failures tolerated |
+|---|---|---|
+| 1 | 1 | 0 |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+| 7 | 4 | 3 |
 
-| Cluster size (`N`) | Quorum needed | Failures tolerated (`f`) | Why pick it                                                              |
-| ------------------ | ------------: | -----------------------: | ------------------------------------------------------------------------ |
-| 3                  |             2 |                        1 | Smallest fault-tolerant cluster (survives 1 node crash/deploy)           |
-| 4                  |             3 |                        1 | Same fault tolerance as 3, more cost + 2-vs-2 split deadlock             |
-| 5                  |             3 |                        2 | Production standard: survives 1 planned maintenance + 1 unexpected crash |
-| 7                  |             4 |                        3 | High fault tolerance, higher write latency (4 acks needed)               |
+To survive f failures you need 2f + 1 nodes. An even count adds cost without adding tolerance: 4 nodes survive one failure, the same as 3, and need 3 votes instead of 2. Bigger clusters are not faster either: each write waits for a majority, so 7 nodes means waiting for the 4th fastest, and the leader sends every entry to 6 followers. Most production clusters use 3 or 5. <Src id="etcd-faq" />
 
-### Raft in four rules
+There is a hard limit behind this. The FLP result (Fischer, Lynch and Paterson, 1985) proves that in a fully asynchronous network, where a message can be delayed by any amount, no algorithm can guarantee both agreement and termination if even one node may crash. Real algorithms sidestep it by using timeouts: they are always safe, and they make progress whenever the network is behaving well enough. <Src id="wiki-consensus" />
 
-**Raft** was designed specifically to be easier to understand and implement than raw Paxos while providing the exact same safety guarantees. <Src id="raft-paper" /> Every node is in one of three states — **Leader**, **Follower**, or **Candidate** — and time is divided into monotonically increasing **Terms** (logical election numbers: Term 1, Term 2, Term 3...):
+### Raft, step by step
 
-1. **Leader election:** The leader sends periodic heartbeats to all followers. If a follower hears nothing for its **randomized election timeout** (e.g. 150–300 ms), it increments the term, becomes a Candidate, votes for itself, and sends `RequestVote` to peers. Randomizing timeouts ensures one node usually starts first and avoids split votes.
-2. **Log completeness rule:** A candidate can only win a peer's vote if its own replicated log is _at least as up to date_ as the peer's log — guaranteeing the newly elected leader already holds every previously committed entry.
-3. **Log replication:** Clients send writes to the leader. The leader appends the entry to its local log, replicates it to followers (`AppendEntries`), and **commits** it only once a majority quorum acknowledges persistence.
-4. **Term fencing:** Every RPC carries the sender's term. If an old leader wakes up from a network partition carrying Term 1 and sees Term 2 from any peer, it immediately steps down to Follower.
+<Term id="raft">Raft</Term> was designed to be easier to understand than Paxos, the older algorithm, and is now the most widely implemented. Each node is a **follower**, a **candidate**, or a **leader**. Time is divided into numbered **terms**, and each term has at most one leader. <Src id="raft-paper" />
+
+**Election.** The leader sends a heartbeat to every follower at a regular interval, say every 50 ms. Each follower has an **election timeout**, picked at random from a range such as 150 to 300 ms, and resets it every time a heartbeat arrives. If the timeout fires, the follower assumes the leader is gone. It increments the term, becomes a candidate, votes for itself, and asks every other node for a vote. A node grants its vote if it has not already voted in this term and the candidate's log is at least as up to date as its own. A candidate with votes from a majority becomes leader and starts sending heartbeats at once. <Src id="raft-paper" />
+
+The randomness matters. If every follower timed out at the same moment, they would all stand, split the vote, time out again and repeat. With random timeouts, one follower usually times out first and wins before the rest wake up.
 
 <RaftElectionFlow />
 
-### Log replication, commit index, and why uncommitted entries roll back
+**Log replication.** Clients send writes to the leader. The leader appends each write to its log with the current term number and sends it to the followers in an AppendEntries message (heartbeats are just empty AppendEntries). When a majority, the leader included, has written the entry to disk, it is **committed**: the leader applies it to its state, replies to the client, and tells the followers in the next message so they apply it too. That is [replication](/modules/replication) with an agreed order.
 
-Electing a leader is only half the problem; the cluster must also keep every node's state machine identical across crashes and network partitions. In Raft, every client mutation is appended to the leader's replicated log as an entry tagged with `(index, term, command)`. The leader broadcasts `AppendEntries` RPCs to followers containing the new entry along with the `(prevLogIndex, prevLogTerm)` of the entry immediately preceding it. <Src id="raft-paper" />
+**Safety.** Two rules keep the log correct across leader changes. First, a node only votes for a candidate whose log is at least as complete as its own, so a node missing committed entries cannot win, since any commit majority and any election majority overlap. Second, each AppendEntries carries the index and term of the entry just before the new ones; a follower whose log does not match rejects it, and the leader walks back until they agree and overwrites the follower's conflicting tail. Uncommitted entries from an old leader can be thrown away this way; committed ones never are. <Src id="raft-paper" />
 
-A follower accepts the append **only** if its own log contains an entry at `prevLogIndex` with matching `prevLogTerm`. If it does not — because the follower crashed, missed earlier messages, or holds stale uncommitted entries from an old partitioned leader — the follower rejects the RPC. The leader then steps backward one index at a time until it finds the last matching entry and overwrites the follower's conflicting tail with its own authoritative log.
+**Stepping down.** Every message carries the sender's term. A node that sees a higher term than its own immediately becomes a follower. That is how an old leader that was cut off learns, when it reconnects, that it has been replaced.
 
-Once a strict majority of nodes confirm that an entry from the **current term** is persisted on disk, the leader advances its `commitIndex`, applies the command to its local state machine, replies to the client, and piggybacks the updated `commitIndex` on subsequent heartbeats so followers apply it too. Any entry that never reached a majority before a leader crashed is **not committed** and may be safely overwritten when the old leader rejoins a newer term. This is why clients must treat a timed-out consensus write as _ambiguous_ (it might have committed before the crash, or it might have rolled back) and pair retries with idempotency keys.
+### Paxos and Zab
 
-### Linearizable reads: ReadIndex vs. leader leases
+Paxos (Leslie Lamport, 1989) solves the same problem with proposers, acceptors and two phases of majority votes, and Multi-Paxos with a stable leader behaves much like Raft. Google's Chubby and Spanner use Paxos. ZooKeeper uses Zab, a similar leader-based atomic broadcast protocol. For an interview, explaining Raft well is enough; knowing that these are siblings is a bonus.
 
-A common subtle bug is assuming that because all writes go through the leader, any `GET` served directly from the leader's local memory is automatically linearizable. It is not: if the leader was silently partitioned from the majority 200 ms ago, the majority may already have elected a Term 2 leader and committed newer writes, leaving the old Term 1 leader serving stale reads until it hears a higher term.
+### Leader election without writing Raft yourself
 
-Production Raft engines like **etcd**, **TiKV**, and **CockroachDB** solve this in two ways:
+Application teams rarely implement consensus. They borrow it from a coordination service. The usual pattern is a <Term id="lease">lease</Term>: a key in etcd, ZooKeeper or Consul that one instance holds for a fixed time, such as 15 seconds, and must renew before it expires. Whoever holds the key is leader. If the leader dies, it stops renewing, the key expires, and another instance grabs it. The coordination service's own consensus guarantees only one instance holds the key at a time.
 
-- **ReadIndex (quorum heartbeat, no disk write):** When a linearizable read arrives, the leader records its current `commitIndex`, sends a lightweight heartbeat round to confirm it is still recognized by a majority quorum, waits until its local state machine has applied up to `commitIndex`, and then serves the read. This avoids writing a dummy entry to the Raft log while remaining strictly safe even if clocks jump.
-- **Leader leases (bounded clock drift):** If followers promise not to elect a new leader until an election timeout elapses after the last heartbeat, the leader can serve local reads without any network round trip for a shorter window (its lease). Leases cut read latency to local memory speed, but depend on **bounded clock drift** and no stop-the-world VM pauses exceeding the safety margin.
+### Fencing tokens
 
-### Distributed locks and why leases alone are NOT safe (fencing tokens)
-
-<SocraticStep
-label="Spot the subtle GC-pause bug"
-prompt="Worker A acquires a 10-second distributed lock from etcd/Redis to write to a shared file store. Right after acquiring the lock, Worker A freezes in a 15-second stop-the-world JVM GC pause. At t = 10 s, the lock expires and Worker B acquires it and writes cleanly. At t = 15 s, Worker A wakes up still believing it holds the lock and sends its delayed write to storage. How do you stop Worker A from corrupting Worker B's file?"
-options={[
-'Have the lock service issue a monotonically increasing **fencing token** (A gets token 33, B gets token 34) and have the storage server reject any write carrying a token lower than the highest token it has already seen',
-'Make the lock lease 20 seconds instead of 10 seconds',
-'Have Worker A check `isLockValid()` one millisecond before calling `write()`'
-]}
-correct={0}
-nudge="Even if Worker A checks `isLockValid()` 1 ms before writing, a GC pause or network delay can happen _between_ the check and the packet reaching storage. Who is the ONLY party that can safely reject Worker A's stale packet when it arrives?"
-devilsAdvocate={{
-		prompt: 'Why is a single-node Redis `SET lock NX PX 10000` fine for **efficiency** (preventing duplicate cache recomputation) but unsafe for **correctness** (preventing double-charging or file corruption)?',
-		options: [
-			'Because async Redis failover can lose the lock key on crash (two clients hold it at once), AND without a monotonic fencing token verified by the storage tier, a paused client can still write after expiry',
-			'Because Redis `SET NX` is not atomic'
-		],
-		correct: 0,
-		note: 'Distinguish efficiency locks (best-effort dedup, Redis is great) from correctness locks (require consensus + storage-verified fencing tokens).'
-	}}
->
-
-Time-based leases alone can **never** guarantee strict mutual exclusion in an asynchronous network, because a process can pause or a packet can stall in flight right after checking the lease. True correctness requires a **monotonic fencing token** (such as etcd's revision number or ZooKeeper's `zxid`) attached to every request and **verified by the downstream storage server** — rejecting any write with a token older than the highest token already accepted. <Src id="kleppmann-fencing" />
-
-</SocraticStep>
+A lease does not stop an old leader that does not know it lost the lease. A process can pause for longer than its lease, during a long garbage-collection pause, a VM migration, or a swap storm, and then wake up believing it is still leader. The defence is a <Term id="fencing">fencing</Term> token: every time the lock is granted, the coordination service returns a number that only ever increases. The leader includes it in every write, and the storage remembers the highest token it has seen and rejects anything older. <Src id="kleppmann-fencing" />
 
 ## Worked example
 
-You are deploying **etcd** as the coordination store for a 5-AZ Kubernetes and Postgres-failover cluster. Each write requires consensus across the Raft cluster; cross-AZ round-trip latency inside the region is **2 ms**, and local SSD `fsync` takes **2 ms**.
+A 5-node Raft cluster, nodes A to E, stores configuration for a fleet. Heartbeats go every **50 ms**, election timeouts are random in **150 to 300 ms**, and a disk write takes about **2 ms**. A is leader in **term 1**.
 
-**Step 1, choose cluster size.** You want to survive **1 planned host reboot (OS patching)** AND **1 unexpected simultaneous AZ crash** without losing write availability.
+**Step 1, a normal write.** A client writes `feature_x = on`. A appends it as entry 41 (term 1) and sends it to B, C, D and E. Within a millisecond on the local network, B and C write it to disk (2 ms) and reply. A now has 3 of 5 copies, itself included, a majority. Entry 41 is committed after about 3 ms; A applies it and answers the client. D and E reply a moment later, which no longer matters for this entry.
 
-<Checkpoint
-	prompt="What is the minimum odd Raft cluster size N needed to tolerate 2 simultaneous node failures (1 planned maintenance + 1 unexpected crash) while still keeping a majority quorum?"
-	answer={5}
-	unit="nodes"
-	tolerance={0.05}
-	nudge="To tolerate `f = 2` failures, you need `2f + 1` nodes so `f + 1 = 3` nodes still form a majority."
-	explanation="`2 × 2 + 1 = 5` nodes (quorum = 3). With 3 nodes, losing 1 during patching leaves zero margin for a second failure."
-/>
+**Step 2, the leader crashes.** A's machine loses power. Heartbeats stop. The followers picked their timeouts at random: B 170 ms, C 260 ms, D 220 ms, E 290 ms. At 170 ms after the last heartbeat, B times out first, increments to **term 2**, votes for itself and asks the others.
 
-**Step 2, estimate commit latency.** A client writes a new leader-lease record to the Raft leader:
+**Step 3, the vote.** C, D and E have not voted in term 2, and B's log has entry 41, as up to date as theirs. They grant. B has 4 of 5 votes, more than the 3 needed, and becomes leader roughly 175 ms after A died. B sends heartbeats immediately, resetting everyone's timers before D's 220 ms fires. Total unavailability for writes: about **175 ms** plus the time clients take to find the new leader.
 
-1. Leader appends to its local WAL and calls `fsync` (~2 ms) while sending `AppendEntries` in parallel to all 4 followers.
-2. Each follower appends, calls `fsync` (~2 ms), and replies (~2 ms RTT).
-3. As soon as **2 followers** reply (giving 3 of 5 = majority quorum — ignoring the 2 slowest followers!), the leader commits and answers the client in roughly **4–6 ms**.
+**Step 4, a network partition.** Later, with B still leader, the network splits: B and C on one side, D, E and the recovered A on the other. A client on B's side writes `feature_y = on`. B sends it to everyone but only C answers: 2 of 5, not a majority, so it is **not committed** and B cannot answer the client with success. On the other side, D's timer fires; it moves to **term 3** and gets votes from A and E: 3 of 5. D is the new leader and accepts writes, which commit with D, A and E.
 
-Notice why **tail latency stays low**: Raft only waits for the **fastest majority** (2 of 4 followers), not all 4!
+**Step 5, the partition heals.** B receives a message carrying term 3, higher than its own term 2, and steps down. D's AppendEntries shows that B's uncommitted `feature_y` entry does not match D's log, so B and C discard it and copy D's log. No committed write was lost, and at no point did two leaders commit conflicting values. The cost: clients on the minority side saw errors for the whole partition. That is the C-over-A choice of the [CAP theorem](/modules/cap-theorem) in action.
 
-**Step 3, handle a 3-vs-2 network partition.** A rack switch splits `{Node 1, Node 2}` from `{Node 3, Node 4, Node 5}`. Suppose Node 1 was the old Term 1 leader.
-
-- On the **2-node minority** side, Node 1 can only reach 1 follower (2/5 < quorum 3), so any new write sent to Node 1 blocks/times out (CP behavior — zero split-brain).
-- On the **3-node majority** side, Node 3's election timeout fires first, it wins votes from Nodes 4 and 5 (3/5 = quorum), becomes Leader for Term 2, and serves reads and writes uninterrupted.
-- When the switch heals, Node 1 sees Term 2 heartbeats, immediately steps down to Follower, rolls back any uncommitted Term 1 entries, and catches up from Node 3.
+**Step 6, the lease pitfall.** A batch job uses an etcd lease of 10 s to make sure only one copy runs. Its holder enters a 15-second garbage-collection pause. After 10 s the lease expires and a second instance takes it, receiving fencing token **34** (the first had **33**). When the first wakes up and writes to the storage with token 33, the storage, which has already seen 34, rejects it. Without the token, both would have written.
 
 ## In the real world
 
-- **etcd (Raft) in Kubernetes.** Every Kubernetes cluster stores its entire desired state (pods, services, secrets, leader leases) in a 3- or 5-node etcd cluster running Raft, using monotonic `mod_revision` numbers as built-in fencing tokens.
-- **Apache ZooKeeper (Zab) & Kafka KRaft (Raft).** Historically Kafka relied on ZooKeeper (Zab consensus) for broker registration and controller election; modern Kafka (**KRaft**) runs its own embedded Raft metadata quorum to remove the external ZooKeeper dependency and scale to millions of partitions.
-- **Google Chubby (Paxos) & Spanner.** Google's Chubby lock service runs a 5-node Paxos cell that elects masters for GFS and Bigtable and issues sequencer (fencing) tokens. Spanner runs thousands of independent Paxos groups — one per shard — to keep global writes linearizable.
-- **CockroachDB and TiKV (Multi-Raft).** Instead of running one Raft group for the whole database (which would bottleneck on one leader), Multi-Raft splits data into 64 MB ranges, each running its own independent Raft consensus group so write throughput scales horizontally across hundreds of nodes.
+- **etcd.** A Raft-based key-value store and the brain of [Kubernetes](/modules/kubernetes): every object in a cluster lives there. Defaults are a 100 ms heartbeat (`--heartbeat-interval`) and a 1,000 ms election timeout (`--election-timeout`); the docs recommend an odd number of members, note that 5 tolerates two failures and is enough in most cases, and warn that a cluster should have no more than seven nodes because larger clusters slow writes. <Src id="etcd-faq" />
+- **ZooKeeper.** Uses Zab. Applications build leader election and locks on its ephemeral sequential nodes: each candidate creates a node that disappears when its session ends, and the one with the lowest sequence number is leader. Kafka relied on it for controller election until KRaft, Kafka's own Raft, replaced it in Kafka 4.0.
+- **Kubernetes Lease objects.** Controllers such as kube-scheduler run several replicas and elect one with a Lease in the API server (backed by etcd), with defaults of a 15 s lease duration, 10 s renew deadline and 2 s retry period.
+- **CockroachDB and TiKV.** Split data into ranges of typically a few hundred megabytes, and each range is its own Raft group of usually 3 replicas. One cluster runs thousands of small Raft groups, which spreads leadership and load across the nodes.
 
 ## Trade-offs
 
-- **Safety (zero split-brain) vs. write throughput & latency.** Every consensus write pays a quorum network round trip and disk `fsync` through a single leader. That is why consensus stores hold **kilobytes to gigabytes of control-plane metadata**, never terabytes of user blobs or 100k/s analytics streams.
-- **3 nodes vs. 5 nodes vs. 7 nodes.** Moving from 3 → 5 doubles fault tolerance (1 → 2 failures) with almost no latency cost; moving to 7+ slows writes and adds network chatter for diminishing availability returns.
-- **Efficiency locks (Redis) vs. correctness locks (etcd/ZooKeeper + fencing).** Redis locks are fast and simple when an occasional duplicate execution is harmless (like avoiding redundant cache warming); consensus + fencing tokens are mandatory when duplicate execution corrupts money or state.
-- **Linearizable reads vs. stale follower reads.** Reading from the leader (after confirming it still holds a valid quorum lease) guarantees linearizability; reading from followers scales read throughput at the risk of brief staleness.
+| | Consensus (Raft, Paxos) | Async primary-replica |
+|---|---|---|
+| Lost writes on failover | None that were committed | The last few unreplicated writes |
+| Write latency | One majority round trip plus a disk write | Local disk write only |
+| Behaviour in a partition | Minority side stops accepting writes | Can keep writing, risks split-brain |
+| Cost | 3 or 5 nodes minimum | 2 nodes can work |
+
+- **Latency against safety.** Every committed write waits for a majority to fsync (flush the entry to disk, so it survives a power cut). Inside one data centre that is a millisecond or two; across regions 50 to 100 ms apart, every write pays a cross-region round trip, which shapes how [multi-region deployments](/modules/multi-region-and-disaster-recovery) place their coordinators.
+- **Election speed against false elections.** Shorter election timeouts recover faster, but a network blip or a long pause triggers needless elections, each a short write outage. Set the timeout well above the round-trip time; etcd's tuning guide suggests a heartbeat close to the RTT between members and an election timeout of about 10 times the heartbeat.
+- **Throughput ceiling.** All writes for one group go through one leader. To scale, split the data into many groups (as CockroachDB does), rather than adding nodes to one group.
 
 ## Interview tips
 
-- **Never roll your own Paxos/Raft** in an interview — delegate leader election, service discovery, and locks to **etcd**, **ZooKeeper**, or **Consul**, and explain _what_ they guarantee underneath (majority quorum, terms, fencing tokens).
-- Always pick an **odd cluster size (`2f + 1`)**, usually **5 nodes** across 3–5 AZs so maintenance + 1 failure never loses quorum.
-- When asked about **distributed locking**, proactively bring up the **GC-pause / expired-lease bug** and **monotonic fencing tokens** checked by the storage layer — it is one of the strongest senior signals in distributed systems interviews.
-- Explain **Multi-Raft** (many small Raft groups, one per shard) if asked how systems like Spanner or CockroachDB scale consensus beyond a single leader.
+- Whenever your design has "a primary" or "a single coordinator", say how it is chosen and replaced: a lease in etcd or ZooKeeper, or the database's built-in consensus.
+- Do the quorum math out loud: 2f + 1 nodes to survive f failures, and why you pick 3 or 5.
+- Name split-brain and how the design avoids it: majority votes plus fencing tokens or terms.
+- You do not have to write Raft. Use a coordination service and spend your time on the parts that are specific to the problem.
 
 **Common mistakes:**
 
-- **Picking a 4-node Raft cluster** thinking it survives 2 failures (quorum is 3, so it survives only 1!).
-- **Using consensus stores like etcd/ZooKeeper for high-volume user data** instead of small control-plane metadata.
-- **Assuming a Redis `SET NX` lock guarantees correctness** without fencing tokens or consensus durability.
-- **Assuming a leader can serve linearizable reads locally without checking its quorum lease** (a partitioned old leader would return stale data!).
+- Running 2 or 4 nodes and expecting more fault tolerance than 1 or 3.
+- Treating a lease or lock as proof of leadership without fencing, so a paused process corrupts data.
+- Putting all consensus nodes in one availability zone, so a zone outage takes away the majority.
+- Using a consensus store for high-volume data. etcd's default size limit is 2 GB and it is built for small, critical metadata, not user data.
 
 ## Common follow-up questions
 
-### Why can't a partitioned old leader just serve linearizable reads from its local memory?
+### What happens if the leader is alive but slow?
 
-<FollowUpProbe>
+Followers only start an election if heartbeats stop, so a slow but alive leader keeps its role and drags latency down. Systems add health checks that make a struggling leader step down, and some, like etcd, have a leader transfer command so an operator can move leadership off a bad machine.
 
-Because the old leader does not immediately know it has been partitioned from the majority! While isolated, the majority side may have already elected a new Term 2 leader and committed new writes. To serve a strictly **linearizable read**, a Raft leader must either exchange a lightweight heartbeat round with a majority quorum (`ReadIndex`) or rely on a bounded **leader lease** (assuming bounded clock drift) to prove no newer leader exists.
+### Can you read from followers?
 
-</FollowUpProbe>
+A follower may be behind, so reading from it can return stale data. For a linearizable read, the leader must confirm it is still leader (by hearing from a majority, called a ReadIndex check in Raft) before answering. Many systems offer both: fast, possibly stale follower reads and slower, linearizable leader reads. See [consistency patterns](/modules/consistency-patterns).
 
-### What is the FLP impossibility result, and how do Raft and Paxos work around it?
+### How do you add or remove nodes?
 
-<FollowUpProbe>
+Carefully, one at a time, because changing the membership changes what a majority means. Raft handles it with special configuration entries in the log, committed like any other write. Replacing a node is "add the new one, let it catch up, remove the old one", never the reverse, so the cluster is never one failure from losing its majority.
 
-The **FLP theorem** (Fischer, Lynch, Paterson, 1985) proves that in a purely asynchronous network where messages can be delayed arbitrarily, no _deterministic_ consensus protocol can guarantee termination (liveness) if even one node can crash. Raft and Paxos preserve **safety always** (never agreeing on two conflicting values) and achieve **liveness** in practice by using **randomized timeouts** (breaking symmetry) and assuming _partial synchrony_ (the network eventually behaves well enough long enough to elect a leader).
+### What is the difference between consensus and a quorum in Dynamo-style stores?
 
-</FollowUpProbe>
+Dynamo-style stores (Cassandra, Riak) use read and write quorums (R + W > N) per request, with no leader and no agreed order, so concurrent writes can conflict and must be resolved later. Consensus agrees on a single order of operations through a leader, so there are no conflicts to resolve, at the cost of the leader being a bottleneck and the minority side stopping in a partition.
 
-### How does Multi-Raft (Spanner, CockroachDB, TiKV) scale writes past a single Raft leader?
+### Is Byzantine fault tolerance needed?
 
-<FollowUpProbe>
-
-Instead of putting all data into one Raft log led by one machine, Multi-Raft splits the keyspace into thousands of small ranges (e.g. 64 MB each). Each range runs its own independent 3- or 5-node Raft group, and leaders for different ranges are spread evenly across every server in the cluster — so every machine leads some ranges and follows others, scaling consensus write throughput horizontally.
-
-</FollowUpProbe>
-
-### What is the difference between Raft and Paxos in an interview?
-
-<FollowUpProbe>
-
-Both solve crash-fault-tolerant consensus with the exact same `⌊N/2⌋ + 1` quorum math and safety guarantees. **Single-decree Paxos** agrees on one value and leaves multi-value log replication (Multi-Paxos), leader election, and cluster membership changes as underspecified implementation details. **Raft** decomposes the problem explicitly into leader election, log replication, and safety with a strong leader, making it far easier to reason about and implement cleanly.
-
-</FollowUpProbe>
+Raft and Paxos assume nodes crash or are slow, never lie. Tolerating nodes that send wrong or malicious messages needs Byzantine fault-tolerant algorithms such as PBFT, which need 3f + 1 nodes for f faults and many more messages. Inside one company's data centre that cost is rarely worth it; blockchains are the main users.
 
 ## Go deeper
 
-- [Diego Ongaro & John Ousterhout: In Search of an Understandable Consensus Algorithm (Raft, USENIX ATC 2014)](https://raft.github.io/raft.pdf): the clearest consensus paper ever written, with interactive visualization at [raft.github.io](https://raft.github.io/).
-- [Martin Kleppmann: How to do distributed locking (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why time-based leases fail under GC pauses and how monotonic fencing tokens guarantee correctness.
-- [The Secret Lives of Data: Raft Visualization](https://thesecretlivesofdata.com/raft/): animated step-by-step guide to leader election, log replication, and network partitions.
+- [Raft visualization and paper](https://raft.github.io/): an interactive simulation where you can crash nodes and watch elections, plus the original paper, which is readable in an afternoon.
+- [The Secret Lives of Data: Raft](https://thesecretlivesofdata.com/raft/): a step-by-step animated walkthrough of elections and log replication.
+- [Martin Kleppmann: How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why a lease alone is not safe and how fencing tokens fix it.
+- [etcd FAQ](https://etcd.io/docs/v3.5/faq/): practical answers on cluster size, tuning heartbeats and election timeouts, and what happens when the majority is lost.

@@ -2,8 +2,6 @@
 slug: http-https-tls
 title: HTTP, HTTPS and TLS
 section: networking
-upgraded: true
-socratic: true
 readFirst:
   - tcp-and-udp
   - dns
@@ -12,7 +10,7 @@ sources:
     title: The System Design Primer, Hypertext transfer protocol (HTTP)
     url: https://github.com/donnemartin/system-design-primer#hypertext-transfer-protocol-http
     license: CC BY 4.0
-    use: copied
+    use: reworded
   - id: mdn-tls
     title: MDN Web Docs, Transport Layer Security (TLS)
     url: https://developer.mozilla.org/en-US/docs/Web/Security/Transport_Layer_Security
@@ -22,6 +20,21 @@ sources:
     title: MDN Web Docs, Evolution of HTTP
     url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Evolution_of_HTTP
     license: CC BY-SA 2.5
+    use: reworded
+  - id: nginx-http-core
+    title: Module ngx_http_core_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_core_module.html
+    license: cited
+    use: reworded
+  - id: letsencrypt-faq
+    title: FAQ, Let's Encrypt
+    url: https://letsencrypt.org/docs/faq/
+    license: cited
+    use: reworded
+  - id: rfc8446
+    title: "RFC 8446, TLS 1.3, IETF"
+    url: https://www.rfc-editor.org/rfc/rfc8446
+    license: cited
     use: reworded
 quiz:
   - prompt: What kind of protocol is HTTP?
@@ -40,14 +53,6 @@ quiz:
       - PATCH
     correct: 2
     explanation: PUT replaces a resource, so repeating it gives the same result, but it changes state.
-  - prompt: Why does idempotency matter for retries?
-    options:
-      - It does not
-      - An idempotent request can be safely retried after a timeout without doing the work twice
-      - It makes requests faster
-      - It encrypts the request
-    correct: 1
-    explanation: If you don't know whether a request landed, you can retry only when repeating it is harmless.
   - prompt: What does TLS add to HTTP?
     options:
       - Compression only
@@ -55,7 +60,7 @@ quiz:
       - Load balancing
       - Caching
     correct: 1
-    explanation: HTTPS is HTTP over TLS, which encrypts traffic and proves the server's identity with a certificate.
+    explanation: HTTPS is HTTP over TLS, which encrypts traffic, detects tampering and proves the server's identity with a certificate.
   - prompt: What does TLS termination at a load balancer mean?
     options:
       - The load balancer drops TLS traffic
@@ -72,149 +77,144 @@ quiz:
       - It drops TLS
     correct: 1
     explanation: HTTP/2 multiplexes streams on one TCP connection. HTTP/3 moves to QUIC over UDP.
+  - prompt: In the worked example (80 ms RTT), how much does reusing a kept-alive HTTPS connection save on a later request, compared with a fresh connection using TLS 1.2?
+    options:
+      - Nothing
+      - About 80 ms
+      - About 240 ms, the TCP round trip plus TLS 1.2's two round trips
+      - About 1 second
+    correct: 2
+    explanation: A fresh TLS 1.2 connection costs 3 RTTs before the request (1 for TCP, 2 for TLS). A reused connection skips all three.
+  - prompt: A payment POST times out, and the client does not know whether it was charged. What makes a retry safe?
+    options:
+      - Switching the request to GET
+      - Sending an idempotency key so the server recognises the repeat and returns the first result
+      - Retrying faster
+      - Using HTTP/2
+    correct: 1
+    explanation: POST is not idempotent, so the server must deduplicate. An idempotency key turns a retry into a lookup of the original outcome.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TlsHandshakeFlow from '#lib/diagrams/TlsHandshakeFlow.svelte';
 </script>
 
-HTTP is how browsers and services ask for things and get answers. HTTPS wraps HTTP inside an encrypted TLS tunnel — and understanding its methods, handshake round trips, and protocol versions directly governs both API safety and page-load latency.
+HTTP is how browsers and services ask for things and get answers. HTTPS is the same protocol inside an encrypted TLS tunnel. Between them they decide most of what an API looks like, how retries behave, and how many round trips a request costs.
 
 ## What it is
 
-**<Term id="http">HTTP</Term>** is a method for encoding and transporting data between a client and a server. It is a request/response protocol: clients issue requests and servers issue responses with relevant content and completion status info about the request. HTTP is self-contained, allowing requests and responses to flow through many intermediate routers and servers that perform load balancing, caching, encryption, and compression. <Src id="primer" />
+Here is the problem. A [TCP connection](/modules/tcp-and-udp) gives two programs a reliable pipe of bytes, but says nothing about what the bytes mean. A browser needs a shared way to say "give me `/products/42`, I accept JSON, here is my login", and a server needs a way to answer "here it is, it is valid for 60 seconds" or "not found". Worse, those bytes cross networks you do not own: café Wi-Fi, ISPs, corporate proxies. Anyone along the path can read them or change them.
 
-**HTTPS** is HTTP sent over **<Term id="tls">TLS</Term>**, which provides three security guarantees: **encryption** (eavesdroppers cannot read payloads), **integrity** (tampering in flight is detected), and **authentication** (through a certificate signed by a trusted Certificate Authority, the client verifies it is talking to the real server). <Src id="mdn-tls" />
+**<Term id="http">HTTP</Term>** (Hypertext Transfer Protocol) solves the first part. It is a request/response protocol: the client sends a method, a path, headers and an optional body, and the server sends back a status code, headers and a body. Each request carries everything needed to understand it, so requests can pass through intermediaries (load balancers, caches, proxies) that route, cache, compress or inspect them. <Src id="primer" />
+
+**HTTPS** solves the second part. It is plain HTTP sent through **<Term id="tls">TLS</Term>** (Transport Layer Security), which does three things: it **encrypts** the traffic so others cannot read it, **detects tampering** so others cannot change it, and **authenticates** the server through a certificate so you know you are talking to the real `bank.com`. <Src id="mdn-tls" />
 
 ## How it works
 
-### Methods, safety, and idempotency
+### Requests, methods and status codes
 
-A basic HTTP request consists of a verb (method), a resource (endpoint), headers, and an optional body. Below are common HTTP verbs: <Src id="primer" />
+A request names a method (verb) and a resource (path). The methods you will use in API design: <Src id="primer" />
 
-| Verb   | Description                              | Idempotent* | Safe | Cacheable                               |
-| ------ | ---------------------------------------- | ----------- | ---- | --------------------------------------- |
-| GET    | Reads a resource                         | Yes         | Yes  | Yes                                     |
-| POST   | Creates a resource or triggers a process | No          | No   | Yes if response contains freshness info |
-| PUT    | Creates or replaces a resource           | Yes         | No   | No                                      |
-| PATCH  | Partially updates a resource             | No          | No   | Yes if response contains freshness info |
-| DELETE | Deletes a resource                       | Yes         | No   | No                                      |
+| Verb | Description | Idempotent* | Safe | Cacheable |
+|---|---|---|---|---|
+| GET | Reads a resource | Yes | Yes | Yes |
+| POST | Creates a resource or triggers a process | No | No | Yes if the response contains freshness info |
+| PUT | Creates or replaces a resource | Yes | No | No |
+| PATCH | Partially updates a resource | No | No | Yes if the response contains freshness info |
+| DELETE | Deletes a resource | Yes | No | No |
 
-*Can be called many times without different outcomes. **Safe** means the method does not modify server state. <Src id="primer" />
+*Idempotent means calling it many times has the same effect as calling it once. Safe means it does not change server state.
 
->
+Idempotency is what makes retries safe. If a PUT times out, sending it again is harmless, because the second one sets the same value. A POST that creates an order may create two, the classic double-charge that [designing a payment system](/modules/payment-system) guards against with idempotency keys. APIs fix this with an <Term id="idempotency-key">idempotency key</Term>, covered in the follow-up questions.
 
-Idempotency is not academic trivia — it tells load balancers, SDKs, and browsers which requests can be retried automatically after a network drop. `GET`, `PUT`, and `DELETE` are designed to be repeatable; `POST` requires an explicit <Term id="idempotency-key">idempotency key</Term> to retry safely (see [Timeouts, retries and idempotency](/modules/handling-failure)).
+Status codes come in families: 2xx success (200 OK, 201 Created), 3xx redirect (301, 304 Not Modified), 4xx the client's fault (400, 401 unauthenticated, 403 forbidden, 404, 429 too many requests, which [rate limiting](/modules/rate-limiting) decides), 5xx the server's fault (500, 502 bad gateway, 503 unavailable, 504 gateway timeout). Clients should retry 503 and 504 with <Term id="exponential-backoff">backoff</Term>, and never blindly retry 4xx; the retry rules are in [handling failure](/modules/handling-failure).
 
-### The TLS handshake and asymmetric vs. symmetric crypto
+Headers carry everything else. `Cache-Control: max-age=60` tells browsers and CDNs how long a response stays fresh, `Authorization` carries credentials, `Content-Type` says the body's format, and `Connection: keep-alive` (the default since HTTP/1.1) keeps the TCP connection open for the next request.
 
-HTTP is an application layer protocol relying on lower-level protocols such as **<Term id="tcp">TCP</Term>** and **<Term id="udp">UDP</Term>**. <Src id="primer" />
+### The TLS handshake
 
-Before any HTTP is sent over HTTPS, client and server run the **TLS handshake**: they agree on a cipher suite, the server presents an X.509 certificate signed by a trusted Certificate Authority (CA), and both sides derive shared **symmetric session keys** using asymmetric key exchange (such as Ephemeral Diffie-Hellman / ECDHE). Once the handshake finishes, all HTTP data is encrypted with fast symmetric cryptography (e.g. AES-GCM or ChaCha20). **TLS 1.3** completes this handshake in **1 round trip** (down from 2 in TLS 1.2) and supports 0-RTT resumption for repeat visits. <Src id="mdn-tls" />
+Before any HTTP is sent, client and server run a handshake. The client says which TLS versions and ciphers (encryption and key-exchange algorithms) it supports and sends a key share, a Diffie-Hellman public value from which both sides can compute the same secret without ever sending it. The server picks a cipher, sends its own key share, and presents its **certificate**: a document binding the hostname to a public key, signed by a <Term id="certificate-authority">certificate authority (CA)</Term> that the client's operating system or browser already trusts. The client checks the signature chain, the hostname and the expiry date, and both sides derive the same session keys from the key shares. From then on, every record is encrypted and integrity-checked with those keys. <Src id="mdn-tls" />
+
+TLS 1.3 does this in **one round trip** after the TCP handshake; TLS 1.2 needed two. TLS 1.3 also supports session resumption and "0-RTT" data, where a returning client sends its first request along with the handshake, at the cost of that early data being replayable, so it should only carry idempotent requests. <Src id="rfc8446" />
 
 <TlsHandshakeFlow />
 
-### HTTP/1.1 → HTTP/2 → HTTP/3
+### Where TLS ends
 
->
+TLS protects one hop between two endpoints. In most systems the first endpoint is not your app server but a load balancer, CDN or [reverse proxy](/modules/reverse-proxies-api-gateways) that **terminates TLS** (see [load balancers](/modules/load-balancers)): it decrypts, routes on the HTTP contents, and either forwards plain HTTP inside the private network or opens a new TLS connection to the backend. Inside service meshes, services often use <Term id="mtls">mTLS</Term> (mutual TLS), where both sides present certificates, so each service can prove its identity to the other.
 
-- **HTTP/1.1** sends one request at a time per TCP connection (application-level head-of-line blocking), forcing browsers to open ~6 parallel connections per host and repeat verbose text headers on every call.
-- **HTTP/2** multiplexes many binary streams over a single TCP connection with HPACK header compression — huge win on clean networks, but a single lost TCP packet still stalls every stream on that connection (**TCP head-of-line blocking**).
-- **HTTP/3** replaces TCP with **QUIC over UDP**, giving each stream independent packet loss recovery AND combining transport + TLS 1.3 into a **1-RTT** handshake (0-RTT on reconnect) with seamless Wi-Fi-to-cellular connection migration. <Src id="mdn-http" />
+### Versions
+
+<Src id="mdn-http" />
+
+- **HTTP/1.1** sends one request at a time per connection; the next waits for the previous response. Browsers work around it by opening about six connections per host.
+- **HTTP/2** splits each connection into many **streams**, so dozens of requests and responses are interleaved on one TCP connection, and it compresses headers. But all streams share TCP's in-order delivery, so one lost packet stalls all of them (<Term id="head-of-line-blocking">head-of-line blocking</Term>).
+- **HTTP/3** runs over <Term id="quic">QUIC</Term> on UDP. Streams are ordered independently, so a loss only stalls its own stream, and the transport and TLS handshakes are combined into one round trip.
 
 ## Worked example
 
-A user in London opens your web app hosted in New York (**80 ms round-trip time**). Let's count the round trips before the first byte of HTML arrives on a cold connection:
+A shopper in Paris opens a product page from a server in a US East region, **80 ms** round trip away. The page needs the HTML and 30 small resources (CSS, scripts, images). Server time per request is 10 ms.
 
-1. **DNS lookup** (recursive miss or edge hit): ~20 ms (assume cached at ISP resolver).
-2. **TCP 3-way handshake** (`SYN → SYN-ACK → ACK`): **1 RTT = 80 ms** (the `ACK` piggybacks the TLS `ClientHello`).
-3. **TLS 1.3 handshake** (`ClientHello → ServerHello + Cert`): **1 RTT = 80 ms** (TLS 1.2 would cost 2 RTT = 160 ms).
-4. **HTTP `GET /` request + response**: **1 RTT = 80 ms** (+ 20 ms server render).
+**Step 1, first visit, HTTP/1.1 and TLS 1.2.** DNS is cached. TCP handshake: 1 RTT. TLS 1.2: 2 RTTs. The HTML request: 1 RTT plus 10 ms. Time to first byte: 4 × 80 + 10 = **330 ms**. The browser then opens 5 more connections for the resources, each paying 3 RTTs (240 ms) of handshakes in parallel, and then pushes 30 requests through 6 connections, 5 rounds of 90 ms. Roughly 330 + 240 + 450 ≈ **1 second**.
 
-<Checkpoint
-	prompt="Count the cold-connection latency: 20 ms DNS + 1 RTT TCP (80 ms) + 1 RTT TLS 1.3 (80 ms) + 1 RTT HTTP (80 ms) + 20 ms server render. What is the total time to first byte in milliseconds?"
-	answer={280}
-	unit="ms"
-	tolerance={0.05}
-	nudge="Add up: 20 + 80 + 80 + 80 + 20."
-	explanation="280 ms total — and 240 ms of that (86%) is pure network round-trip waiting! Putting a CDN edge in London (10 ms RTT) cuts those 3 RTTs from 240 ms down to 30 ms."
-/>
+**Step 2, TLS 1.3 and HTTP/2.** TLS drops to 1 RTT, so first byte is 3 × 80 + 10 = **250 ms**. HTTP/2 sends all 30 resource requests at once on the existing connection: one more round of about 90 ms, plus transfer time. Roughly 250 + 90 ≈ **350 ms**, a third of before, with no change to the server.
 
-**Step 3, cut payload bytes with compression and conditional requests.** Even after shrinking round trips, sending a 500 KB uncompressed JSON or JavaScript payload takes multiple TCP congestion-window flights. Enabling **Brotli** (or `zstd`/`gzip`) via `Accept-Encoding` routinely shrinks text and JSON responses by 70–85%. Pairing that with `Cache-Control` and `ETag` / `If-None-Match` lets browsers and CDNs skip downloading unchanged responses altogether (`304 Not Modified`), saving both origin CPU and user data on mobile plans.
+**Step 3, a returning visit.** The connection was closed, but the browser has a TLS session ticket, a resumable secret saved from the previous visit so the next handshake can skip the expensive key exchange. With TLS 1.3 resumption and HTTP/3, the QUIC and TLS handshakes share one RTT: first byte is 2 × 80 + 10 = **170 ms**. If the browser still has an open, kept-alive connection, it is just 1 RTT plus server time: **90 ms**.
 
-Now see how three engineering choices collapse that 280 ms:
+**Step 4, move the endpoint.** A CDN edge in Paris, 5 ms away, terminates TLS and serves cached resources. Handshakes cost 5 ms each, and the edge keeps a warm connection to the US origin for the HTML. First byte becomes about 2 × 5 + 80 + 10 ≈ **100 ms** on a fresh connection, and resources come from the edge cache in a few milliseconds.
 
-- **HTTP Keep-Alive / HTTP/2 reuse:** Subsequent requests reuse the open TCP + TLS connection, dropping connection setup from 160 ms to **0 ms** (paying only the 1 HTTP RTT).
-- **HTTP/3 (QUIC):** Merges transport + TLS 1.3 into **1 RTT** total setup (saving 80 ms on cold connections) and survives mobile packet loss without stalling sibling streams.
-- **Edge TLS termination (<Term id="cdn">CDN</Term>):** Terminating TCP and TLS at a London edge PoP (10 ms RTT) instead of New York (80 ms RTT) saves `2 × 70 ms = 140 ms` on every cold handshake before a single byte of application code even runs.
+**What TLS costs the server.** A full handshake with modern elliptic-curve keys costs on the order of a fraction of a millisecond of CPU, and bulk encryption with AES runs at several gigabytes per second on CPUs with AES instructions. For a server doing 10,000 new connections a second, handshakes might take a core or two. That is why connection reuse matters more than avoiding TLS, and why terminating TLS at a few edge machines is attractive.
 
 ## In the real world
 
-- **Cloudflare and Google QUIC / HTTP/3.** Roughly a third of global web traffic now runs over HTTP/3, especially on mobile apps (YouTube, Instagram, Cloudflare-fronted sites) where 1–3% packet loss and Wi-Fi-to-5G handoffs are common.
-- **Nginx & AWS ALB TLS termination.** Production deployments almost universally terminate public HTTPS at the edge load balancer (managing certificates via ACM or Let's Encrypt) and forward HTTP/2 or mTLS to internal app servers.
-- **Zero-trust mTLS (Envoy / Istio).** In mutual TLS (mTLS), _both_ client and server present certificates, authenticating microservice-to-microservice identity inside a VPC so internal traffic is never plaintext.
-- **HTTP status code semantics in REST APIs.** Well-behaved gateways and caches rely on exact status codes: `200`/`201` (success), `301`/`302`/`304` (redirects & cache validation), `400`/`401`/`403`/`404`/`409`/`429` (client errors — do not retry blindly except `429` with `Retry-After`), and `500`/`502`/`503`/`504` (server errors — retryable with backoff).
+- **NGINX.** `ssl_protocols TLSv1.2 TLSv1.3;` controls versions, `ssl_session_cache` and `ssl_session_tickets` enable resumption, and `keepalive_timeout` (default 75 seconds) controls how long idle client connections stay open. For upstreams, the `keepalive` directive keeps a pool of connections to backends instead of opening one per request. <Src id="nginx-http-core" />
+- **Let's Encrypt.** A free, automated CA that issues certificates valid for 90 days through the ACME protocol, renewed by tools such as Certbot. Short lifetimes mean renewal must be automated; most outages caused by expired certificates come from manual renewal. <Src id="letsencrypt-faq" />
+- **AWS Application Load Balancer.** Terminates TLS using certificates from AWS Certificate Manager, chosen by a security policy (for example one that allows only TLS 1.2 and 1.3), speaks HTTP/2 to clients, and by default forwards to targets over plain HTTP unless you configure HTTPS target groups.
+- **Envoy and Istio.** In an Istio service mesh, an Envoy sidecar next to each service handles mTLS automatically, issuing and rotating short-lived certificates, so application code makes plain HTTP calls and still gets encrypted, authenticated traffic. Istio's `PeerAuthentication` with `mode: STRICT` rejects any plaintext.
 
 ## Trade-offs
 
-- **HTTPS overhead vs. security.** TLS adds 1 RTT on cold connections and modest symmetric CPU overhead (hardware-accelerated via AES-NI on modern CPUs). Connection reuse and TLS 1.3 make the cost tiny; plain HTTP is never justified for user traffic today, and setting the `Strict-Transport-Security` (HSTS) header forces browsers to refuse plaintext downgrade attempts automatically.
-- **Edge TLS termination vs. end-to-end mTLS.** Terminating TLS at the <Term id="load-balancer">load balancer</Term> centralizes certificate rotation and spares app CPUs, but leaves internal VPC traffic unencrypted unless you re-encrypt (mTLS) inside the mesh.
-- **HTTP/2 vs. HTTP/3.** HTTP/3 wins on lossy mobile networks and cold handshakes, but runs over UDP port 443 — which some legacy corporate firewalls throttle or block, so servers advertise HTTP/3 via `Alt-Svc` and fall back cleanly to HTTP/2 over TCP.
-- **Stateless HTTP vs. sessions.** Stateless requests scale effortlessly behind load balancers and <Term id="cache">caches</Term>, but user state (auth, carts) must live in tokens or shared stores like Redis.
+- **HTTPS costs a little <Term id="latency">latency</Term> and CPU,** mostly in the handshake. Connection reuse and TLS 1.3 make it small; there is no good reason to serve plain HTTP today, and browsers mark it insecure.
+- **Terminating TLS at the <Term id="load-balancer">load balancer</Term>** keeps certificates in one place and spares app servers, but traffic inside your network is then unencrypted unless you re-encrypt or use mTLS.
+- **HTTP/2 against HTTP/3.** HTTP/2 is universally supported and fine on good networks. HTTP/3 wins on lossy mobile networks and saves a round trip, but some networks block UDP, so you must keep HTTP/2 as a fallback.
+- **Stateless requests scale well** behind load balancers and <Term id="cache">caches</Term>, but anything stateful (sessions) has to live somewhere shared.
 
 ## Interview tips
 
-- Count round trips out loud when latency matters: **DNS + TCP (1 RTT) + TLS 1.3 (1 RTT) + HTTP (1 RTT)**. Explain how keep-alive, HTTP/3, and edge TLS termination cut those RTTs.
-- Always state where TLS terminates: _"TLS terminates at the CDN/ALB; internal service-to-service traffic uses mTLS."_
-- Tie HTTP verbs directly to caching (`GET` + `Cache-Control` / `ETag` → `304 Not Modified`) and retries (`PUT`/`DELETE` idempotent vs. `POST` + `Idempotency-Key`).
+- Use verbs correctly in [API design](/modules/api-design), and call out idempotency when you talk about retries.
+- Say where TLS ends: "TLS terminates at the load balancer; internal traffic uses mTLS" is a solid default.
+- When latency matters, count round trips: <Term id="dns">DNS</Term>, TCP, TLS, then the request. Keep-alive and HTTP/2 cut most of them.
 
 **Common mistakes:**
 
-- **Saying TLS uses asymmetric encryption for the whole HTTP body.** Asymmetric crypto (RSA/ECDHE) is only used during the handshake to agree on symmetric session keys; bulk payloads use fast symmetric encryption (AES-GCM / ChaCha20).
-- **Forgetting TCP head-of-line blocking in HTTP/2.** HTTP/2 fixes HTTP-level blocking, not TCP-level packet loss blocking — that is why HTTP/3 moved to QUIC over UDP.
-- **Assuming `POST` is idempotent** or returning `200 OK` with `{ "error": "..." }` instead of proper 4xx/5xx status codes that proxies and caches understand.
+- Retrying non-idempotent requests (POST) on timeout without an idempotency key, which double-charges or double-creates.
+- Using GET for actions that change state. Crawlers, link previews and prefetching will trigger them, and caches may serve them.
+- Letting certificates expire. Automate renewal and alert well before expiry.
+- Assuming HTTPS makes an API secure. TLS protects data in transit; it does nothing for authentication of users, authorisation or input validation.
 
 ## Common follow-up questions
 
-### Why does TLS use BOTH asymmetric and symmetric encryption?
+### How do you make a POST safe to retry?
 
-<FollowUpProbe>
+The client generates a unique idempotency key per logical operation, for example a UUID, and sends it in a header. The server stores the key with the result of the first request. A repeat with the same key returns the stored result instead of doing the work again. Keep keys for at least as long as clients may retry, typically 24 hours.
 
-Asymmetric cryptography (ECDHE/RSA) solves the key-distribution problem over an untrusted network and verifies the server's certificate, but it is orders of magnitude slower than symmetric ciphers. So TLS uses asymmetric crypto **once during the handshake** to derive a shared secret, then switches to fast **symmetric encryption** (AES-GCM / ChaCha20) for all application data.
+### What does a certificate actually prove?
 
-</FollowUpProbe>
+That a CA the client trusts has verified that whoever holds the matching private key controls that domain name. It proves the server is `shop.example.com`, not that the company is honest. The client checks the signature chain up to a trusted root, that the hostname matches, and that it has not expired.
 
-### How do `ETag` and `Cache-Control` save bandwidth over HTTP?
+### HTTP/2 or WebSockets for server push?
 
-<FollowUpProbe>
+HTTP/2 multiplexes requests but does not give the server a general way to push messages to a page; its "server push" feature for resources was removed by major browsers. For live updates, use server-sent events or WebSockets, covered in [Real-time](/modules/real-time).
 
-`Cache-Control: public, max-age=3600` lets browsers and CDNs serve cached responses with **zero network request** until expiry. Once expired, the client sends `If-None-Match: "<etag>"`; if the resource hasn't changed, the server replies **`304 Not Modified`** with an empty body, saving bandwidth and serialization work.
+### Should internal service-to-service traffic use TLS?
 
-</FollowUpProbe>
-
-### What is TLS 1.3 0-RTT resumption, and what is its security caveat?
-
-<FollowUpProbe>
-
-When a client reconnects to a server it recently visited, TLS 1.3 lets it send encrypted HTTP data in the very first packet (0 extra RTT) using a cached resumption secret. The caveat is **replay attacks**: an attacker on the network could capture and replay that 0-RTT packet, so servers must restrict 0-RTT data strictly to **safe/idempotent requests** like `GET`, never mutating `POST` writes.
-
-</FollowUpProbe>
-
-### Why might HTTP/3 fail on some enterprise networks, and how do browsers handle it?
-
-<FollowUpProbe>
-
-Some corporate firewalls block or rate-limit UDP port 443. Servers advertise HTTP/3 support via the `Alt-Svc` header on an initial HTTP/2 response, and browsers race QUIC against TCP (Happy Eyeballs), seamlessly falling back to HTTP/2 over TCP if UDP is blocked.
-
-</FollowUpProbe>
+Yes, increasingly by default. A zero-trust stance assumes the internal network can be compromised, and mTLS gives both encryption and service identity. A service mesh makes it cheap to operate. The cost is certificate management and a little latency per new connection, which pooling hides.
 
 ## Go deeper
 
-- [MDN Web Docs: Evolution of HTTP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Evolution_of_HTTP): clear progression from HTTP/1.0 and 1.1 through HTTP/2 and HTTP/3 (QUIC).
-- [The Illustrated TLS 1.3 Connection](https://tls13.xargs.org/): byte-by-byte walkthrough of every message in a real TLS 1.3 handshake.
-- [RFC 9110: HTTP Semantics](https://httpwg.org/specs/rfc9110.html): the authoritative specification for safe/idempotent methods, status codes, and conditional requests (`ETag` / `304`).
+- [The Illustrated TLS 1.3 Connection](https://tls13.xargs.org/): every byte of a real TLS 1.3 handshake, annotated.
+- [RFC 9110, HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110): the authoritative definition of methods, status codes, idempotency and caching headers.
+- [High Performance Browser Networking, TLS](https://hpbn.co/transport-layer-security-tls/): handshake costs, session resumption and performance tuning with numbers.
+- [MDN, Evolution of HTTP](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Evolution_of_HTTP): what changed from HTTP/0.9 to HTTP/3 and why.

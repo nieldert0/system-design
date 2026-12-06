@@ -36,7 +36,7 @@ diagnostic:
   - id: diag-2
     difficulty: standard
     subskills: [access-control]
-    prompt: 'A logged-in user edits the order ID in a URL and sees another user''s order. What is missing?'
+    prompt: "A logged-in user edits the order ID in a URL and sees another user's order. What is missing?"
     options:
       - 'A valid session token check at the gateway'
       - 'TLS on the connection to the order service'
@@ -60,7 +60,7 @@ diagnostic:
     options:
       - 'Disk encryption on the database servers'
       - 'TLS between the load balancer and servers'
-      - 'Narrow credentials for that server''s role'
+      - "Narrow credentials for that server's role"
       - 'A longer password policy for end users'
     correct: 2
 
@@ -85,7 +85,7 @@ probes:
       - text: 'They reject any input that contains a quote mark'
         misconceptionTag: params-reject
         followUp:
-          prompt: 'Can a parameterised query store the name O''Brien?'
+          prompt: "Can a parameterised query store the name O'Brien?"
           options:
             - 'Yes, as plain data'
             - 'No, it is rejected'
@@ -98,7 +98,7 @@ probes:
         - 'Yes; any part of SQL can be a bound parameter'
       correct: 0
       explanation: 'Parameters bind values, not identifiers like column names. Map user choices to a fixed allow list instead.'
-    microExplanation: 'With a bound parameter, the SQL is parsed first and the input is passed afterwards as data, so no input can change the query''s structure. Hand escaping misses edge cases and encodings.'
+    microExplanation: "With a bound parameter, the SQL is parsed first and the input is passed afterwards as data, so no input can change the query's structure. Hand escaping misses edge cases and encodings."
     referenceAnchor: how-it-works
 
   - id: input-2
@@ -159,10 +159,10 @@ probes:
       prompt: 'If each service checks ownership, does the gateway still need to authenticate?'
       options:
         - 'Yes; it rejects unknown callers early, once'
-        - 'No; it just duplicates the services'' checks'
+        - "No; it just duplicates the services' checks"
       correct: 0
       explanation: 'The gateway turns away unauthenticated traffic and coarse role violations before they reach services; services handle per-record rules. Layers, not duplicates.'
-    microExplanation: 'Only the service that owns the data can compare the caller with the record''s owner. Put the check in the query itself, for example `WHERE id = ? AND customer_id = ?`.'
+    microExplanation: "Only the service that owns the data can compare the caller with the record's owner. Put the check in the query itself, for example `WHERE id = ? AND customer_id = ?`."
     referenceAnchor: how-it-works
 
   - id: access-2
@@ -240,7 +240,7 @@ probes:
       - text: 'It makes each hash much slower to compute'
         misconceptionTag: salt-slow
         followUp:
-          prompt: 'Which part sets the speed: the salt or the algorithm''s cost?'
+          prompt: "Which part sets the speed: the salt or the algorithm's cost?"
           options:
             - 'The cost setting'
             - 'The salt'
@@ -268,7 +268,7 @@ probes:
       - text: 'Nothing, because all of the data on disk is encrypted'
         misconceptionTag: rest-stops-app
         followUp:
-          prompt: 'Does the database hand decrypted rows to the app''s queries?'
+          prompt: "Does the database hand decrypted rows to the app's queries?"
           options:
             - 'Yes, decrypted'
             - 'No, encrypted'
@@ -281,7 +281,7 @@ probes:
             - 'Yes, it can'
             - 'No, it cannot'
           correct: 0
-      - text: 'Whatever the app''s database user can read'
+      - text: "Whatever the app's database user can read"
     correct: 2
     devilsAdvocate:
       prompt: 'So is encryption at rest pointless?'
@@ -290,7 +290,7 @@ probes:
         - 'No; it protects stolen disks and backups'
       correct: 1
       explanation: 'It covers a different threat: lost or stolen media and snapshots. It is cheap and expected, just not a defence against application bugs.'
-    microExplanation: 'The database decrypts transparently for any query it accepts. Injection runs as the app, so it reads what the app''s credentials allow; that is why least privilege matters.'
+    microExplanation: "The database decrypts transparently for any query it accepts. Injection runs as the app, so it reads what the app's credentials allow; that is why least privilege matters."
     referenceAnchor: how-it-works
 
   - id: enc-2
@@ -327,7 +327,7 @@ probes:
     angle: connect
     difficulty: hard
     type: choice
-    prompt: 'In the Capital One breach, a misconfigured firewall let an attacker take a server''s cloud credentials. What turned that into a large data breach?'
+    prompt: "In the Capital One breach, a misconfigured firewall let an attacker take a server's cloud credentials. What turned that into a large data breach?"
     options:
       - text: 'The credentials could read far more than needed'
       - text: 'The storage buckets were not encrypted at rest'
@@ -364,7 +364,7 @@ probes:
     type: choice
     prompt: 'A reporting service only reads from three tables. Which database credentials should it get?'
     options:
-      - text: 'The app''s main user, since it already exists'
+      - text: "The app's main user, since it already exists"
         misconceptionTag: reuse-main
         followUp:
           prompt: 'If the reporting service is compromised, can the main user delete data?'
@@ -455,7 +455,13 @@ teachIt:
 capstone:
   title: 'Secure a new customer billing service'
   scenario: 'You are adding a billing service behind your API gateway. It stores invoices and card tokens in Postgres, and customers log in with a password.'
-  subskills: [access-control, password-storage, encryption-and-secrets, least-privilege-and-layers]
+  subskills:
+    [
+      access-control,
+      password-storage,
+      encryption-and-secrets,
+      least-privilege-and-layers,
+    ]
   stages:
     - type: choice
       prompt: 'Where is the check that a customer may download invoice `/invoices/8812`?'
@@ -464,7 +470,7 @@ capstone:
         - 'In the billing service, in the query'
         - 'In the web app, by hiding the link'
       correct: 1
-      explanation: 'Only the billing service knows who owns invoice 8812; filter by the caller''s customer ID in the query.'
+      explanation: "Only the billing service knows who owns invoice 8812; filter by the caller's customer ID in the query."
     - type: numeric
       prompt: 'Login hashing costs 200 ms per attempt. Peak is 150 logins/s. How many cores does hashing need?'
       answer: 30
@@ -480,7 +486,7 @@ capstone:
       correct: 2
       explanation: 'A secrets manager keeps credentials out of code and images and lets you rotate them without a rebuild.'
     - type: choice
-      prompt: 'What database access should the billing service''s credentials have?'
+      prompt: "What database access should the billing service's credentials have?"
       options:
         - 'Only the billing tables it reads and writes'
         - 'Admin, so migrations and reports always work'

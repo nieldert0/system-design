@@ -21,6 +21,7 @@ const short = [
   'cdn',
   'cap-theorem',
   'handling-failure',
+  'unique-id-generation',
   'replication',
   'federation-sharding-denormalization',
   'sql-vs-nosql',

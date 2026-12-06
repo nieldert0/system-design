@@ -2,303 +2,259 @@
 slug: availability-patterns
 title: Availability patterns
 section: availability
-upgraded: true
-socratic: true
 readFirst:
   - consistency-patterns
   - load-balancers
+  - replication
 sources:
   - id: primer
     title: The System Design Primer, Availability patterns
     url: https://github.com/donnemartin/system-design-primer#availability-patterns
     license: CC BY 4.0
     use: reworded
-  - id: sre-book
-    title: Betsy Beyer et al., Google Site Reliability Engineering — Embracing Risk
-    url: https://sre.google/sre-book/embracing-risk/
-    license: CC BY-NC-ND 4.0
-    use: reworded
-  - id: aws-multiaz
-    title: AWS Builders' Library, Static Stability Using Availability Zones
-    url: https://aws.amazon.com/builders-library/static-stability-using-availability-zones/
-    license: All rights reserved
-    use: reworded
   - id: wiki-ha
     title: Wikipedia, High availability
     url: https://en.wikipedia.org/wiki/High_availability
     license: CC BY-SA 4.0
     use: reworded
+  - id: wiki-split
+    title: Wikipedia, Split-brain (computing)
+    url: https://en.wikipedia.org/wiki/Split-brain_(computing)
+    license: CC BY-SA 4.0
+    use: reworded
+  - id: aws-rds-multiaz
+    title: "Amazon RDS Multi-AZ deployments"
+    url: https://aws.amazon.com/rds/features/multi-az/
+    license: cited
+    use: reworded
+
+  - id: patroni-docs
+    title: "Patroni documentation"
+    url: https://patroni.readthedocs.io/en/latest/
+    license: cited
+    use: reworded
+  - id: redis-sentinel-docs
+    title: "Redis Documentation, High availability with Redis Sentinel"
+    url: https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/
+    license: cited
+    use: reworded
+  - id: k8s-probes
+    title: "Kubernetes Documentation, Configure Liveness, Readiness and Startup Probes"
+    url: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
+    license: cited
+    use: reworded
 quiz:
-  - prompt: What are the two complementary architectural patterns used to achieve high availability?
+  - prompt: What are the two complementary patterns for high availability?
     options:
-      - Caching and denormalization
+      - Caching and sharding
       - Fail-over and replication
-      - Polling and long-polling
-      - Vertical scaling and compression
+      - Polling and pushing
+      - TCP and UDP
     correct: 1
-    explanation: High availability relies on replication (keeping redundant copies of data and compute) paired with fail-over (detecting failure and routing traffic to healthy copies).
-  - prompt: In active-passive failover, what triggers the passive standby to take over traffic, and what mainly controls downtime length?
+    explanation: Fail-over moves traffic to a spare; replication makes sure the spare has the data.
+  - prompt: In active-passive failover, how does the passive server know to take over?
     options:
-      - Manual email alerts; CPU clock speed
-      - Missed heartbeats between active and passive; whether the passive is in hot, warm, or cold standby
-      - Weekly cron jobs; the number of database tables
-      - Client-side JavaScript retries; TLS certificate length
+      - A user emails it
+      - Heartbeats from the active server stop arriving
+      - DNS tells it
+      - It always handles half the traffic
     correct: 1
-    explanation: When heartbeats stop arriving, failover begins; a hot standby is already running and warm, whereas a cold standby must boot and warm caches first.
-  - prompt: Two active-active regions each run at 80% peak CPU utilization during normal operation. Region A goes dark and DNS shifts 100% of traffic to Region B. What happens?
-    options:
-      - Region B handles the traffic smoothly at 80% CPU
-      - Region B is hit with 160% of its capacity and collapses in a cascading overload outage
-      - DNS automatically doubles Region B's CPU cores
-      - Traffic is buffered safely inside DNS resolvers until Region A recovers
-    correct: 1
-    explanation: Without static-stability headroom (running below 50% capacity in a 2-region active-active setup), failover overloads the surviving region and turns a partial outage into a total outage.
-  - prompt: Three independent components, each 99.9% available, sit in sequence on every request path. What is the approximate overall availability?
+    explanation: When enough heartbeats are missed, the passive server takes over the active's IP address or role.
+  - prompt: Two components, each 99.9% available, are in sequence. What is the total?
     options:
       - 99.9%
-      - About 99.7%
+      - About 99.8%
       - 99.9999%
       - 100%
     correct: 1
-    explanation: "Components in series multiply: 0.999 × 0.999 × 0.999 ≈ 0.997 (99.7%), which allows over 26 hours of downtime per year."
-  - prompt: Two independent, redundant components, each 99.9% available, run in parallel behind a load balancer. What is their combined theoretical availability?
+    explanation: In sequence, multiply. 0.999 × 0.999 ≈ 0.998.
+  - prompt: The same two components are in parallel. What is the total?
     options:
       - 99.8%
       - 99.9%
       - 99.9999%
-      - 99.95%
+      - 50%
     correct: 2
-    explanation: "In parallel, both must fail simultaneously: 1 − (0.001 × 0.001) = 0.999999 (six 9s), assuming failures are truly independent."
-  - prompt: Roughly how much total downtime per year does a 99.99% ("four 9s") availability target allow?
+    explanation: In parallel, the total is 1 − (0.001 × 0.001) = 0.999999, assuming they fail independently.
+  - prompt: About how much downtime per year does 99.99% (four 9s) allow?
     options:
       - 8 hours 45 minutes
-      - About 52.6 minutes
-      - 5 minutes 15 seconds
-      - 3.65 days
+      - About 52 minutes
+      - 8.6 seconds
+      - 1 day
     correct: 1
-    explanation: "Four 9s allows 0.01% downtime: 525,600 minutes/year × 0.0001 ≈ 52.56 minutes per year."
+    explanation: 0.01% of 525,600 minutes is about 52.6 minutes.
+  - prompt: In the worked example, a request passes through a load balancer, an app tier, and a database in sequence, each 99.9%. Why does adding a second app server barely help?
+    options:
+      - App servers cannot be duplicated
+      - The app tier rises to 99.9999%, but the single load balancer and single database still cap the total near 99.8%
+      - Two app servers halve availability
+      - Parallel components multiply their availability
+    correct: 1
+    explanation: The chain is only as good as its weakest links in sequence. You have to remove every single point of failure, not just one.
+  - prompt: A failover is detected after 3 missed heartbeats sent every 2 seconds, and promotion takes 20 seconds. The service fails over 4 times a year. How much of a 99.99% budget (about 52 minutes) does that use?
+    options:
+      - About 2 minutes, roughly 4%
+      - All of it
+      - About 30 minutes
+      - None, failover is instant
+    correct: 0
+    explanation: Each failover is 6 s to detect plus 20 s to promote, about 26 s. Four of them is about 104 s, under 4% of the budget.
+  - prompt: Why does a two-node active-passive pair need a witness or a fencing mechanism?
+    options:
+      - To speed up heartbeats
+      - Because if the link between them breaks, both may decide the other is dead and both act as primary (split-brain)
+      - To store backups
+      - To balance load between them
+    correct: 1
+    explanation: Missed heartbeats cannot tell "the other node died" from "the link died". A third vote or fencing ensures only one side acts as primary.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import FailoverFlow from '#lib/diagrams/FailoverFlow.svelte';
 	import AvailabilitySeriesParallel from '#lib/diagrams/AvailabilitySeriesParallel.svelte';
 </script>
 
-Hardware fails, switches drop packets, disks die, and bad deployments happen. **High availability** is the discipline of keeping a service answering requests despite those failures—by eliminating single points of failure with spare capacity and automating the switch when something breaks.
+High availability means the service keeps answering when parts of it fail. You get there with spare copies of everything that can break, and a fast, safe way to switch to them.
 
 ## What it is
 
-High availability rests on two complementary patterns: **<Term id="failover">fail-over</Term>** (detecting that a healthy component has died and shifting traffic to a backup) and **<Term id="replication">replication</Term>** (maintaining redundant copies of data and compute so the backup actually has what it needs to serve requests). <Src id="primer" /> <Src id="wiki-ha" />
+Here is the problem. Your app runs on one server with one database. The server's disk fails at 2 a.m., and the site is down until someone wakes up, provisions a new machine, and restores last night's backup: maybe four hours, plus whatever was written since the backup. A single machine can be reliable, but sooner or later it reboots, loses a disk, or gets a bad deploy, and everything behind it stops. Any component whose failure takes the whole service down is a **single point of failure**, and availability patterns exist to remove them.
 
-Teams quantify availability as the percentage of time—or percentage of requests—a service succeeds, expressed in **"nines"** (for example, `99.99%` is called **four 9s**). <Src id="primer" /> Alongside uptime percentage, production availability designs always specify two recovery targets:
+There are two complementary patterns: <Src id="primer" />
 
-- **RTO (Recovery Time Objective):** The maximum tolerable downtime—how long it takes to detect a failure and restore service.
-- **RPO (Recovery Point Objective):** The maximum tolerable data loss measured in time—how many seconds of recently written data could be lost if the active node dies before replicating to its standby.
+- **<Term id="failover">Fail-over</Term>**: keep a spare ready and move traffic to it when the main one fails.
+- **<Term id="replication">Replication</Term>**: keep copies of the data on several machines, so the spare has something to serve.
+
+Fail-over without replication gives you a running server with no data; replication without failover gives you a safe copy that nobody is talking to. You need both.
+
+Availability is measured as the share of time the service answers correctly, usually written as a number of nines: 99.9% is "three nines", 99.99% is "four nines". A company often promises a figure to customers in a service level agreement (SLA), with refunds if it misses. The useful way to read a target is as a **downtime budget**: how many minutes a year you are allowed to be down. <Src id="primer" /> <Src id="wiki-ha" />
+
+| Availability | Per year | Per month | Per week | Per day |
+|---|---|---|---|---|
+| 99% (two 9s) | 3d 15h 39m | 7h 18m | 1h 41m | 14m 24s |
+| 99.9% (three 9s) | 8h 45m 57s | 43m 50s | 10m 5s | 1m 26s |
+| 99.99% (four 9s) | 52m 36s | 4m 23s | 1m 1s | 8.6s |
+| 99.999% (five 9s) | 5m 15s | 26s | 6s | 0.9s |
+
+Four nines allows about one 4-minute outage a month. That is too short for a human to notice an alert, log in, and fix things, which is why higher targets require automatic failover.
 
 ## How it works
 
-### Active-passive failover: heartbeats, standby modes, and split-brain
+### Active-passive
 
-In **active-passive** (also called primary-standby) failover, only the **active** server handles live client traffic while one or more **passive** servers sit on standby. The active and passive nodes exchange periodic **heartbeats** (or a coordinator checks health). If heartbeats stop arriving for a configured threshold, the passive node promotes itself, takes over the active's virtual <Term id="ip-address">IP address</Term> (or updates <Term id="dns">DNS</Term> / the <Term id="load-balancer">load balancer</Term>), and resumes service. <Src id="primer" />
+One server (the active, or primary) handles all traffic. A second (the passive, or standby) waits. The two exchange <Term id="heartbeat">heartbeats</Term>, small "I'm alive" messages every second or two. If the standby misses several in a row, it assumes the active is dead, takes over its <Term id="ip-address">IP address</Term> or role, and starts serving. <Src id="primer" />
+
+How long users are down depends on how ready the standby is:
+
+- **Hot standby** is running, has current data from replication, and can take over in seconds.
+- **Warm standby** is running but needs to catch up or start services, usually a minute or two.
+- **Cold standby** is switched off or not yet provisioned and needs minutes to hours.
 
 <FailoverFlow />
 
-How long clients experience an outage (your RTO) depends on the standby's warmth:
+Active-passive is simple and avoids two servers fighting over the same data, but the standby's capacity sits idle, and any writes the active accepted but had not yet replicated are lost when it dies.
 
-- **Hot standby:** The passive server is already booted, running the application, and continuously receiving replicated state. Failover takes seconds (just heartbeat timeout + IP/DNS cutover).
-- **Warm standby:** The server is running at reduced scale or with slightly lagging snapshots, requiring a brief catch-up or scale-up step (minutes).
-- **Cold standby:** Hardware or VMs are only provisioned and started after failure is detected, loading from backups (tens of minutes to hours).
+### Active-active
 
-The classic danger in active-passive failover is **split-brain**: if the heartbeat cable breaks while the old active server is still alive and reachable by clients, _both_ servers may believe they are active and accept conflicting writes. Production systems prevent this using a majority-quorum consensus coordinator (such as etcd or ZooKeeper) and **fencing** (revoking storage tokens or powering off the old node via STONITH—Shoot The Other Node In The Head) before promoting the standby.
+Every server handles traffic, and the load is spread across them. If one fails, the others absorb its share. For public-facing servers, <Term id="dns">DNS</Term> or a <Term id="load-balancer">load balancer</Term> needs to know about all of them; for internal servers, the calling services or a [service discovery](/modules/service-discovery) system do. <Src id="primer" />
 
-### Active-active failover: load sharing, headroom, and state sync
+This is the normal pattern for <Term id="stateless">stateless</Term> app servers: run several behind a [load balancer](/modules/load-balancers), and its health checks remove a dead one within seconds. It is much harder for databases, because two nodes that both accept writes to the same data can conflict; see [consistency patterns](/modules/consistency-patterns) and the [CAP theorem](/modules/cap-theorem). One important rule: each node must run below its limit, so the survivors can absorb a failed node's load. With 2 active nodes, each must stay under 50%.
 
-In **active-active** failover, two or more servers (or entire regions) handle live traffic simultaneously, spreading load across all of them. For public-facing tiers, <Term id="dns">DNS</Term> or a global <Term id="load-balancer">load balancer</Term> distributes traffic across every healthy pool; for internal tiers, clients or service discovery route across all active endpoints. <Src id="primer" />
+### Split-brain and fencing
 
-Active-active eliminates idle standby hardware and cuts failover time dramatically because every node is already warm and serving traffic. However, it introduces two hard engineering requirements:
+Missed heartbeats cannot tell "the other server died" from "the link between us died". In the second case, a naive standby promotes itself while the old primary is still running and accepting writes, and you have two primaries writing different data. This is <Term id="split-brain">split-brain</Term>, and it can corrupt data far worse than a short outage. <Src id="wiki-split" />
 
-1. **Shared-state synchronization:** For <Term id="stateless">stateless</Term> web/API servers, active-active is straightforward. For stateful databases, active-active requires multi-primary replication and conflict resolution (or partitioning users to home regions) so concurrent writes do not corrupt data.
-2. **Static-stability headroom:** Every surviving pool must have enough pre-provisioned spare capacity to absorb the dead pool's traffic immediately—without waiting for slow autoscaling during an outage. <Src id="aws-multiaz" />
+Two defences are standard. A third voter (a witness, or a coordination service such as etcd or ZooKeeper) means a node can only become primary with a majority of votes, so at most one side of a broken link can win, the majority rule [consensus and leader election](/modules/consensus-and-leader-election) formalises. <Term id="fencing">Fencing</Term> makes sure the old primary cannot keep writing: cut its power, revoke its access to the storage, or reject its writes because they carry an older term number.
 
-<SocraticStep
-label="Spot the active-active capacity trap"
-prompt="You run an active-active API across two data centers (US-East and US-West) with 50/50 DNS load balancing. To save money, you size each data center so it runs at 80% CPU utilization during peak evening traffic. One night, US-East loses power and health checks shift 100% of traffic to US-West. What happens next?"
-options={[
-'US-West is suddenly hit with 160% of its capacity, queues back up, latency spikes, health checks fail, and US-West crashes too—turning a single-region failure into a total outage',
-'US-West stays at 80% CPU because DNS caches half the requests',
-'Autoscaling adds 200 new servers in 5 milliseconds with zero errors'
-]}
-correct={0}
-nudge="If US-West is already at 80% utilization handling half of your traffic, what utilization does it need to handle 100% of your traffic when US-East disappears?"
-devilsAdvocate={{
-		prompt: 'Why is relying on a cloud provider\'s autoscaler (or spinning up new VMs) during a major AZ/region outage considered dangerous compared to pre-provisioned "static stability"?',
-		options: [
-			'During a real AZ outage, control-plane APIs are often degraded or flooded by every customer trying to launch replacement instances at once; static stability keeps pre-warmed N + 1 headroom already running so failover needs zero new launches',
-			'Because autoscalers cannot run in Linux'
-		],
-		correct: 0,
-		note: 'AWS calls this static stability: size a 2-AZ fleet at <= 50% peak utilization (or 3-AZ at <= 66%) so losing an entire zone requires zero control-plane scaling to survive.'
-	}}
->
+### Availability in numbers
 
-Active-active only delivers real availability if you provision **`N + 1` headroom** (at most **50% peak utilization** across 2 zones, or **66%** across 3 zones). Running at 80% across 2 zones gives you _cost efficiency_, not fault tolerance—the moment one zone fails, the surviving zone collapses under 2x load. <Src id="aws-multiaz" />
+A request usually passes through several components. How their availability combines depends on how they are arranged. <Src id="primer" />
 
-</SocraticStep>
-
-### Measuring availability: nines, error budgets, and series vs. parallel math
-
-Each additional "9" cuts your allowed downtime by a factor of 10—and typically increases engineering and infrastructure cost by roughly an order of magnitude. <Src id="primer" /> <Src id="sre-book" />
-
-| Availability | Name                | Downtime / year | Downtime / month | Downtime / week | Downtime / day |
-| ------------ | ------------------- | --------------- | ---------------- | --------------- | -------------- |
-| 99%          | Two 9s              | 3d 15h 39m      | 7h 18m           | 1h 40m          | 14m 24s        |
-| 99.9%        | Three 9s            | 8h 45m 57s      | 43m 49.7s        | 10m 4.8s        | 1m 26.4s       |
-| 99.95%       | Three-and-a-half 9s | 4h 22m 58s      | 21m 54.8s        | 5m 2.4s         | 43.2s          |
-| 99.99%       | Four 9s             | 52m 35.7s       | 4m 23s           | 1m 5s           | 8.6s           |
-| 99.999%      | Five 9s             | 5m 15.6s        | 26.3s            | 6.0s            | 0.86s          |
-
-Real systems are built from many components. Overall availability depends on whether components sit **in sequence (series)** or **in parallel (redundant)**: <Src id="primer" />
-
-- **In sequence (series):** Every component on the critical path must succeed for the request to succeed, so availability _decreases_: `A_total = A_1 × A_2 × ... × A_n`. Two `99.9%` components in series yield `0.999 × 0.999 = 99.8%` (doubling your downtime).
-- **In parallel (redundant):** The request succeeds as long as _at least one_ copy is up, so all copies must fail together for an outage: `A_total = 1 − (1 − A_1) × (1 − A_2)`. Two independent `99.9%` components in parallel yield `1 − (0.001 × 0.001) = 99.9999%` (six 9s).
+- **In sequence** (the request needs all of them), availability multiplies and goes down: A(total) = A(foo) × A(bar). Two 99.9% components in sequence give 99.8%.
+- **In parallel** (any one is enough), the chance that all fail at once multiplies, so availability goes up: A(total) = 1 − (1 − A(foo)) × (1 − A(bar)). Two 99.9% components in parallel give 99.9999%.
 
 <AvailabilitySeriesParallel />
 
-<SocraticStep
-label="Why six 9s on paper becomes three 9s in production"
-prompt="You place two 99.9% web servers in parallel behind a load balancer. On paper, `1 - (0.001 × 0.001) = 99.9999%` (31 seconds of downtime per year). Yet in production, your service still suffers 8 hours of downtime (99.9%). Which explanation best accounts for the gap?"
-options={[
-'The parallel formula assumes independent failures, but both servers share correlated failure modes (the same bad config push, the same availability zone power grid, or a single downstream 99.9% database in series)',
-'The parallel availability formula is mathematically incorrect',
-'Load balancers reduce availability to 50%'
-]}
-correct={0}
-nudge="Check the hidden assumption behind multiplying `(1 - A_1) × (1 - A_2)`: what if both servers run in the same rack, receive the same buggy deploy at the same second, or talk to one single database?"
-devilsAdvocate={{
-		prompt: 'Suppose your primary database uses asynchronous replication to a hot standby (100 ms replication lag) and fails over automatically in 5 seconds when the primary dies. What are your approximate RTO and RPO?',
-		options: [
-			'RTO ≈ 5 seconds of downtime, and RPO ≈ 100 ms (any writes committed on the primary in that last 100 ms before crash are lost)',
-			'RTO = 0 and RPO = 0 because the standby is hot'
-		],
-		correct: 0,
-		note: 'Hot standby shrinks RTO to seconds, but only synchronous replication shrinks RPO to zero.'
-	}}
->
-
-The parallel formula only holds when failures are **statistically independent**. In production, **correlated failures**—pushing a broken config to all servers simultaneously, placing both copies in the same power zone, or leaving a single un-replicated database in series—dominate real outages. True high availability requires isolating failure domains (multiple AZs, staged canary rollouts, and redundant tiers end to end). <Src id="sre-book" />
-
-</SocraticStep>
-
-### Replication, RPO, and RTO: the durability–availability link
-
-Failover alone cannot protect data if the standby does not have the latest writes. If the active database crashes before newly committed rows are replicated asynchronously to the passive standby, those rows are lost (**RPO > 0**). <Src id="primer" /> To achieve **RPO = 0**, you must replicate **synchronously** to at least one standby in another Availability Zone before acknowledging the write—accepting a small cross-AZ <Term id="latency">latency</Term> increase (~1–3 ms) in exchange for zero data loss on failover.
+The parallel formula assumes the copies fail independently. Two servers in the same rack, on the same power feed, running the same buggy release, are not independent, which is why real systems spread replicas across <Term id="availability-zone">availability zones</Term> (separate data centres in one region) and roll deployments out gradually.
 
 ## Worked example
 
-You are tasked with designing an e-commerce checkout API with a **99.99% (four 9s)** availability SLA. Let's walk through the math and architecture step by step.
+A checkout service needs **99.95% availability**, a budget of about **4 hours 23 minutes a year** (0.05% of 8,760 hours). Every request goes through a load balancer, an app server, and a database, in sequence. Assume each single component is **99.9%** available (about 8h 46m down a year).
 
-**Step 1, compute the downtime budget.** Before picking hardware, translate the target into concrete minutes so every architectural choice has a budget.
+**Step 1, one of everything.** Three components in sequence: 0.999 × 0.999 × 0.999 ≈ **99.7%**, about 26 hours of downtime a year. Six times over budget.
 
-<Checkpoint
-	prompt="A 99.99% (four 9s) availability target allows 0.01% downtime over a 365-day year (525,600 minutes). Roughly how many minutes of total downtime per year does four 9s allow?"
-	answer={52.6}
-	unit="minutes"
-	tolerance={0.05}
-	nudge="Multiply 525,600 minutes in a year by 0.0001 (which is 0.01% = 1 - 0.9999)."
-	explanation="525,600 × 0.0001 = 52.56 minutes per year (about 4.4 minutes per month). A single manual failover that takes 30 minutes at 3 a.m. burns more than half your annual budget!"
-/>
+**Step 2, add a second app server.** The app tier becomes 1 − 0.001 × 0.001 = 99.9999%. The total is 0.999 × 0.999999 × 0.999 ≈ **99.8%**, about 17.5 hours. Better, but the single load balancer and single database still dominate. Fixing one link of a chain does little while the others stay weak.
 
-**Step 2, audit the serial dependency chain.** Suppose a checkout request currently flows in **sequence** through four single-instance components, each `99.9%` available:
+**Step 3, make every tier redundant.** Use a managed load balancer that runs across two zones (about 99.99%), keep two app servers (99.9999%), and add a hot-standby database with automatic failover. The database pair is not a perfect parallel pair, because each failover itself causes a short outage. Say the database fails over **4 times a year**. Detection is 3 missed heartbeats at 2-second intervals, so **6 s**, and promotion takes **20 s**: about **26 s per failover**, or **104 s a year**. Add the small chance that both database nodes are down together, and the database tier is roughly 99.99%. Total: 0.9999 × 0.999999 × 0.9999 ≈ **99.98%**, about 1 hour 45 minutes a year. Under budget.
 
-1. Edge <Term id="load-balancer">Load Balancer</Term> (`0.999`)
-2. Checkout API server (`0.999`)
-3. Primary Postgres DB (`0.999`)
-4. Product Recommendations microservice (`0.999`)
+**Step 4, check what the budget is really spent on.** In practice, most downtime comes from bad deploys and configuration changes, not hardware. If the team ships 3 times a day and 1 deploy in 200 causes a 10-minute outage before rollback, that is about 5 bad deploys a year, or **50 minutes**, about a third of the roughly 158 minutes the redundant design left unspent. That is why availability work includes [canary releases](/modules/ci-cd-and-deployment) and fast rollback as much as redundant servers.
 
-Multiplying them in series gives `0.999^4 ≈ 99.60%`—over **35 hours** of downtime per year, missing our 52.6-minute budget by 40x!
-
-**Step 3, redesign to reach 99.99%.**
-
-- **Decouple non-critical serial dependencies:** Product recommendations are nice to have, not required to take payment. Wrap that call in a 50 ms timeout and circuit breaker that falls back to an empty list on error—removing it from the serial availability formula completely.
-- **Parallelize stateless tiers across 3 AZs:** Run redundant managed load balancers and a 3-AZ stateless API fleet provisioned at `<= 50%` peak CPU so losing an entire AZ requires zero autoscaling (**static stability**).
-- **Eliminate the database SPOF:** Deploy Multi-AZ Postgres with **synchronous replication** (`RPO = 0`) and automated health-checked failover completing in `< 30 seconds` (`RTO < 30s`). Even two unexpected failovers per year consume only ~1 minute of our 52.6-minute budget.
-- **Guard against correlated deploy failures:** Roll out code via canary deployments (1% -> 10% -> 50% -> 100%) with automatic rollback on elevated 5xx errors so a bad release never takes out all three zones simultaneously.
+**Step 5, the data cost.** The standby database receives changes asynchronously, typically 100 ms behind. At 300 writes/s, a primary that dies abruptly takes roughly 300 × 0.1 = **30 acknowledged writes** with it. If checkout cannot lose an order, make the replication synchronous for that table, accepting a few extra milliseconds per write, or write orders through a durable [queue](/modules/queues-and-back-pressure) that is replayed after failover.
 
 ## In the real world
 
-- **Amazon RDS Multi-AZ.** Maintains a hot standby in a physically separate Availability Zone with synchronous block-level replication (`RPO = 0`). If the primary host or AZ fails, AWS detects missed heartbeats and automatically flips the database DNS record to the standby in roughly 60 seconds without manual intervention.
-- **Netflix Multi-Region Active-Active.** Operates stateless services and replicated Cassandra clusters across multiple AWS regions with pre-provisioned headroom. Using automated traffic evacuation ("Kong" / Zuul regional failover) and Chaos Kong drills, Netflix can evacuate an entire failed AWS region in minutes without interrupting viewers.
-- **Cloudflare Anycast & BGP Failover.** Runs active-active edge <Term id="reverse-proxy">reverse proxies</Term> in 300+ cities advertising the same Anycast IP prefixes. If a data center loses power or fiber, BGP automatically withdraws its route and global internet routers shift user traffic to the next closest healthy PoP within seconds.
-- **Google SRE Error Budgets.** Rather than chasing an impossible 100% uptime, Google SRE treats the complement of the SLO (e.g., `0.01%` for four 9s = 52.6 min/year) as an **error budget**. While budget remains, teams ship features rapidly; if outages burn the budget, feature launches freeze until reliability is restored. <Src id="sre-book" />
+- **AWS RDS Multi-AZ.** Keeps a synchronous standby in a second availability zone. On failure, AWS repoints the instance's DNS name to the standby, typically in 60 to 120 seconds, so clients must reconnect and must not cache the DNS answer beyond its short <Term id="ttl">TTL</Term>. Multi-AZ DB clusters with two readable standbys cut that to under 35 seconds. <Src id="aws-rds-multiaz" />
+- **PostgreSQL with Patroni.** Patroni runs beside each PostgreSQL node and uses etcd, Consul, or ZooKeeper as the vote holder: the primary must keep renewing a leader key (`ttl` defaults to 30 s, `loop_wait` to 10 s). If it stops renewing, a replica with the least lag takes the key and promotes itself, and the old primary demotes itself when it notices it lost the key, which is its fencing. <Src id="patroni-docs" />
+- **Redis Sentinel.** A group of Sentinel processes watches the primary; once a `quorum` of them (set per monitored primary) agree it has been unreachable for `down-after-milliseconds`, they elect one Sentinel to promote a replica. Run at least three Sentinels on separate machines so a single failure cannot block or fake a decision. <Src id="redis-sentinel-docs" />
+- **Kubernetes.** A Deployment with several replicas is active-active for stateless pods; liveness and readiness probes (`periodSeconds` defaults to 10, `failureThreshold` to 3) restart broken pods and remove them from the load balancer, and a PodDisruptionBudget stops maintenance from taking down too many at once. <Src id="k8s-probes" /> See [Kubernetes](/modules/kubernetes).
 
 ## Trade-offs
 
-| Pattern                                 | Failover time (RTO)     | Hardware utilization                       | State complexity                        | Infrastructure cost |
-| --------------------------------------- | ----------------------- | ------------------------------------------ | --------------------------------------- | ------------------- |
-| Active-passive (cold)                   | Tens of minutes – hours | Low (standby off)                          | Low                                     | Lowest              |
-| Active-passive (hot)                    | Seconds – 1 minute      | 50% (standby idle)                         | Low – Medium                            | Medium              |
-| Active-active (single region, multi-AZ) | Near-zero               | High (must keep `N + 1` headroom)          | Medium                                  | Medium – High       |
-| Active-active (multi-region)            | Near-zero               | High (keep <= 50% per region for 2-region) | Very high (multi-region sync/conflicts) | Highest             |
+| | Active-passive | Active-active |
+|---|---|---|
+| Hardware use | Standby idle | All nodes serve |
+| Fail-over time | Seconds (hot) to hours (cold) | Near zero for stateless nodes |
+| Write conflicts | None, one writer | Must be designed for if nodes share writable data |
+| Typical use | Relational databases, legacy apps | Stateless app servers, caches, DNS |
 
-- **Every extra 9 costs roughly 10x more effort.** Jumping from `99.9%` to `99.99%` requires automated failover, multi-AZ redundancy, and zero-downtime deploys; jumping to `99.999%` (5 minutes/year) requires multi-region active-active, automated chaos testing, and hardware/network diversity that most businesses cannot justify.
-- **Active-active utilization vs. simplicity.** Active-active uses all servers during normal traffic, but requires shared-state coordination and strict headroom discipline; active-passive leaves standby hardware idle, but keeps stateful database writes simple on one primary.
-- **Automated failover vs. false-positive flaps.** Manual failover at 3 a.m. destroys a four-9s budget, but overly sensitive automated failover can trigger unnecessary flips during brief network blips—causing brief write stalls or split-brain if fencing is weak.
+- **Cost against nines.** Every extra nine costs roughly an order of magnitude more: more replicas, more zones or regions, more automation, more testing. Pick the target from what downtime actually costs the business.
+- **Fail-over speed against false alarms.** Aggressive heartbeats (miss 1 second and fail over) cut downtime, but a short network blip or a long garbage-collection pause then triggers an unnecessary failover, which is itself an outage. Most systems wait for several missed beats.
+- **Availability against durability.** Asynchronous replication keeps writes fast and the primary available, but loses the last few writes on failover. Synchronous replication loses nothing, but a slow or dead standby can stall writes. <Src id="primer" />
+- **Complexity.** Fail-over adds hardware, configuration, and failure modes of its own, such as split-brain. A failover path that has never been tested often fails when it is finally needed. <Src id="primer" />
 
 ## Interview tips
 
-- **Start from the availability target (the nines) and convert it to minutes.** Immediately translating `99.99%` into `~52 minutes/year` (~4.4 min/month) proves why manual failover is impossible and grounds every subsequent design choice.
-- **Walk the request path and count serial dependencies.** Show the interviewer how every required synchronous service hop multiplies availability downward, and explicitly move non-critical features (analytics, recommendations, emails) off the critical path via timeouts, fallbacks, or async queues.
-- **Mention static-stability headroom in active-active designs.** Pointing out that 2-region active-active must stay under 50% peak utilization (or 3-AZ under 66%) to survive failover without cascading overload is a strong senior signal.
-- **State both RTO and RPO when discussing database failover.** Clarify whether replication to the standby is synchronous (`RPO = 0`, slight write latency cost) or asynchronous (`RPO > 0`, risk of losing recent commits on crash).
+- Ask for the availability target, convert it to a downtime budget, then remove single points of failure until the math reaches it.
+- Count the chain: every service a request passes through in sequence lowers the total, including third-party APIs you call.
+- Say how failover is detected (heartbeats or health checks), how long it takes, and how split-brain is avoided (majority vote or fencing).
+- Mention that capacity must survive a failure: N + 1 nodes, one more than peak load needs, each running below the level where the others can absorb its load.
 
 **Common mistakes:**
 
-- **Assuming `1 - (1 - A)^2` applies when both servers share a failure domain.** Two servers in the same rack, on the same power supply, or receiving the same simultaneous deploy fail together.
-- **Forgetting a single point of failure in the chain.** Putting 10 stateless web servers in parallel behind a single un-replicated database or single load balancer caps the whole system at that single component's availability.
-- **Running active-active at 85% utilization and relying on autoscaling during an outage.** When one region fails, the surviving region melts down before autoscaling can finish booting new instances.
-- **Ignoring split-brain in active-passive failover.** Always mention quorum-backed leader election and fencing so a temporarily unreachable old active cannot resume writing alongside the new active.
+- Adding redundancy to one tier and forgetting the single database or load balancer behind it, as in step 2 of the worked example.
+- Treating two copies as independent when they share a rack, a zone, a power supply, or a deploy, so they fail together.
+- Running two active nodes at 70% each, so when one fails the other is pushed to 140% and also falls over.
+- Relying on manual failover for a four-nines target. A 4-minute monthly budget is gone before a human has read the page.
+- Building a two-node cluster with no witness, which cannot tell a dead peer from a broken link and invites split-brain.
 
 ## Common follow-up questions
 
-### Why doesn't putting two 99.9% servers in parallel always give you 99.9999% availability in production?
+### How do you go from 99.9% to 99.99%?
 
-<FollowUpProbe>
+Find what the current downtime is spent on and remove it. Usually that means automatic failover instead of manual, redundancy across availability zones rather than within one, safer deploys (canaries, automatic rollback), and removing hidden sequence dependencies such as a single config service every request calls. Each step is roughly ten times the effort of the last nine.
 
-Because the parallel formula `1 - (1 - A_1)(1 - A_2)` assumes failures are **statistically independent**. In real production systems, correlated failures dominate: a bad code deployment or config change pushed to both servers at once, a shared Availability Zone power/network outage, a poison-pill user request that crashes whichever server receives it, or a single shared database sitting in series behind both servers. Reaching four or five 9s requires isolating failure domains across AZs/regions, rolling out changes via canaries, and eliminating shared SPOFs.
+### How do clients find the new primary after a failover?
 
-</FollowUpProbe>
+One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the failover only helps clients that reconnect; see [handling failure](/modules/handling-failure) for timeout and retry design.
 
-### How do you prevent split-brain during active-passive failover?
+### What is the difference between availability and durability?
 
-<FollowUpProbe>
+Availability is whether the service answers right now; durability is whether data you were told was saved is still there later. A system can be available but lose recent writes (async failover), or durable but unavailable (a synchronous replica that is down stalls writes). Object stores advertise eleven nines of durability while promising far fewer nines of availability.
 
-Split-brain happens when heartbeats are interrupted by a network partition rather than a crash, causing the passive standby to promote itself while the old active is still alive and accepting writes. You prevent it by using an odd-sized **consensus quorum** (such as etcd or ZooKeeper) to grant leadership leases—so only one side of a partition can hold the lease—combined with **fencing** (monotonic fencing tokens verified by the storage tier, or STONITH power-off / network isolation of the old active) before the standby accepts writes.
+### When would you go multi-region?
 
-</FollowUpProbe>
+When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes. The mechanics of that step are covered in [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
 
-### Why do most production teams target 99.9% or 99.99% instead of 99.999% or 100%?
+### How do you know your failover works?
 
-<FollowUpProbe>
-
-First, **100% is impossible** because end-user ISPs, DNS resolvers, mobile networks, and client devices themselves have lower availability—your users cannot even perceive the difference between `99.999%` and `100%`. Second, every extra 9 multiplies infrastructure, multi-region complexity, and operational overhead by roughly an order of magnitude while shrinking your **error budget** to almost zero (5 minutes/year for five 9s), slowing down product velocity. Google SRE recommends picking the _lowest_ availability target that keeps users happy. <Src id="sre-book" />
-
-</FollowUpProbe>
-
-### How do you stop non-critical downstream services from dragging down your serial availability?
-
-<FollowUpProbe>
-
-Remove them from the synchronous critical path. For read dependencies like product recommendations, badges, or personalized banners, wrap calls in tight **timeouts**, **circuit breakers**, and **graceful fallbacks** (serving cached or default content when the dependency is degraded). For write side effects like sending confirmation emails, updating search indexes, or logging analytics, publish an event to a durable **message queue** asynchronously so an outage in the email service never blocks checkout.
-
-</FollowUpProbe>
+Test it on purpose. Teams run regular game days where they kill a primary or a zone in a controlled way, and some, like Netflix with Chaos Monkey, randomly terminate production instances all the time so that every service is forced to tolerate it. An untested failover is a hope, not a design.
 
 ## Go deeper
 
-- [Google SRE Book: Embracing Risk & Service Level Objectives](https://sre.google/sre-book/embracing-risk/): why 100% is the wrong target, how error budgets work, and how serial/parallel math shapes SLOs.
-- [AWS Builders' Library: Static Stability Using Availability Zones](https://aws.amazon.com/builders-library/static-stability-using-availability-zones/): why pre-provisioned headroom beats reactive autoscaling during real AZ failures.
-- [The System Design Primer: Availability patterns](https://github.com/donnemartin/system-design-primer#availability-patterns): concise interview cheat sheet for active-passive, active-active, and nines math.
+- [Google SRE book: Embracing risk](https://sre.google/sre-book/embracing-risk/): how Google picks availability targets and spends error budgets instead of chasing 100%.
+- [AWS Builders' Library: Static stability using Availability Zones](https://aws.amazon.com/builders-library/static-stability-using-availability-zones/): designing so that losing a zone needs no reaction at all, including the over-provisioning maths.
+- [GitHub October 21 post-incident analysis](https://github.blog/2018-10-30-oct21-post-incident-analysis/): a 43-second network partition, an automatic cross-region failover, and 24 hours of degraded service, told step by step.
+- [PostgreSQL: High availability, load balancing, and replication](https://www.postgresql.org/docs/current/high-availability.html): the official comparison of shared disk, log shipping, and synchronous replication options.

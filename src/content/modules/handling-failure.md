@@ -2,220 +2,243 @@
 slug: handling-failure
 title: Timeouts, retries and idempotency
 section: availability
-upgraded: true
-socratic: true
 readFirst:
-  - latency-vs-throughput
-  - http-https-tls
+  - availability-patterns
+  - queues-and-back-pressure
 sources:
   - id: aws-retries
     title: AWS Builders' Library, Timeouts, retries, and backoff with jitter
     url: https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
     license: All rights reserved
     use: reworded
-  - id: stripe-idem
-    title: Stripe API Docs, Idempotent requests
-    url: https://docs.stripe.com/api/idempotent_requests
+  - id: aws-jitter
+    title: AWS Architecture Blog, Exponential backoff and jitter
+    url: https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
     license: All rights reserved
     use: reworded
   - id: sre-cascading
-    title: Google SRE Book, Addressing Cascading Failures
+    title: Google SRE book, Addressing cascading failures
     url: https://sre.google/sre-book/addressing-cascading-failures/
     license: CC BY-NC-ND 4.0
     use: reworded
+  - id: stripe-idem
+    title: Stripe, Designing robust and predictable APIs with idempotency
+    url: https://stripe.com/blog/idempotency
+    license: All rights reserved
+    use: reworded
+  - id: fowler-cb
+    title: Martin Fowler, CircuitBreaker
+    url: https://martinfowler.com/bliki/CircuitBreaker.html
+    license: All rights reserved
+    use: reworded
 quiz:
-  - prompt: Why can a client never tell from a timeout alone whether a write succeeded on the server?
+  - prompt: A client calls an API and gets no response before its timeout. What does it know about the request?
     options:
-      - Timeouts only happen before the request leaves the client
-      - The request may have dropped on the way in, failed mid-processing, or succeeded while the response dropped on the way back
-      - TCP always rolls back timed-out HTTP requests
-      - Servers never commit writes if a client disconnects
+      - It definitely failed
+      - It definitely succeeded
+      - Nothing for certain; it may have failed, succeeded, or still be running
+      - The server is down
+    correct: 2
+    explanation: A timeout only says the answer did not arrive in time. The request may never have arrived, may have run and had its reply lost, or may still be running. That is why retries need idempotency.
+  - prompt: Why add jitter to exponential backoff?
+    options:
+      - To make retries faster on average
+      - So that clients that failed together do not all retry at the same instant and overload the server again
+      - To encrypt the retry
+      - Because timers are inaccurate
     correct: 1
-    explanation: A timeout only means you did not receive a reply in time; the server may have already committed the write.
-  - prompt: Why must exponential backoff include random jitter?
+    explanation: Without jitter, a thousand clients that failed at t=0 all retry at 100 ms, 200 ms, 400 ms, in synchronised waves. Randomising the delay spreads them out.
+  - prompt: In the worked example, a request passes through 3 layers and each layer retries up to 3 times (4 attempts). How many calls can the bottom database receive for one user request when it is failing?
     options:
-      - To encrypt retry headers
-      - To spread retries over time so thousands of clients do not slam a recovering service in synchronized waves
-      - To guarantee zero latency
-      - To bypass rate limiters
+      - "4"
+      - "12"
+      - "64"
+      - "3"
+    correct: 2
+    explanation: Attempts multiply across layers, 4 × 4 × 4 = 64. That amplification is why you retry at one layer only, or use a retry budget.
+  - prompt: How should a server handle a retried POST that carries an Idempotency-Key it has already completed?
+    options:
+      - Run it again
+      - Return the stored response from the first attempt without running it again
+      - Reject it with 500
+      - Ignore the key and create a new resource
     correct: 1
-    explanation: Without jitter, clients that failed together back off for identical intervals and hammer the backend in lockstep waves.
-  - prompt: Three services sit in a chain (A -> B -> C), and each layer retries 3 times on failure. How many attempts can hit C for a single user request?
+    explanation: The server records the key with the result. A repeat with the same key gets the same answer, so the side effect happens once.
+  - prompt: What does a circuit breaker do in its open state?
     options:
-      - 3
-      - 9
-      - 27
-      - 64
-    correct: 3
-    explanation: 1 initial + 3 retries = 4 attempts per layer; across 3 layers that is 4^3 = 64 attempts (retry amplification).
-  - prompt: How does an idempotency key make a POST /payments retry safe?
-    options:
-      - The server stores the key and outcome atomically with the payment and replays the saved response on duplicate keys
-      - The client hashes the user's password
-      - The load balancer drops every second POST request
-      - The database disables transactions
-    correct: 0
-    explanation: Persisting the idempotency key with the side effect ensures repeating the request returns the original result without double-charging.
-  - prompt: What is a retry budget?
-    options:
-      - A limit on how much money retries cost in cloud egress
-      - A cap on the fraction of total traffic (for example 10%) that a client is allowed to spend on retries, preventing retry storms during outages
-      - A maximum HTTP header size
-      - A fixed 30-second timeout
+      - Retries every call immediately
+      - Fails calls fast without contacting the dependency, until a cool-down passes
+      - Queues calls forever
+      - Sends calls to a random server
     correct: 1
-    explanation: Retry budgets let clients recover from isolated blips while preventing them from multiplying load during a real outage.
+    explanation: Open means "stop calling". After the cool-down it goes half-open and lets a few trial calls through to see whether the dependency recovered.
+  - prompt: Which of these errors should normally NOT be retried?
+    options:
+      - 503 Service Unavailable
+      - A connection reset
+      - 400 Bad Request
+      - 429 Too Many Requests, after the Retry-After delay
+    correct: 2
+    explanation: A 400 means the request itself is wrong, so sending it again gives the same answer. Retry transient errors only.
+  - prompt: A service's p99 latency to its database is 80 ms. A team sets the client timeout to 10 seconds. What is the main risk?
+    options:
+      - Too many retries
+      - When the database stalls, each caller holds a thread and a connection for 10 s, so the caller runs out of threads and fails too
+      - Requests finish too fast
+      - None, longer is always safer
+    correct: 1
+    explanation: A timeout far above the normal latency means a slow dependency ties up resources for a long time. Set it a little above the p99 or p99.9 instead.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RetryIdempotencyFlow from '#lib/diagrams/RetryIdempotencyFlow.svelte';
 </script>
 
-Over a network, requests do not just succeed or fail — they disappear into silence. Handling that silence without double-charging users or turning a small blip into a full outage requires three tools working together: **timeouts**, **bounded retries with backoff and jitter**, and **idempotency**.
+In a distributed system, every call to another machine can fail, hang, or succeed without telling you. Timeouts, retries, idempotency and circuit breakers are the four tools that let a service survive that without making things worse.
 
 ## What it is
 
->
+Here is the problem. Your checkout service calls a payment service, which is having a bad minute: some requests take 30 seconds, some never return. With no timeout, every checkout thread waits on a payment call that may never finish, the thread pool fills up, and checkout stops answering too, even for users who are only browsing. Add naive retries and it gets worse: every stuck request is sent again, so the struggling payment service gets two or three times its normal load and cannot recover. And when a payment did go through but its response was lost, the retry charges the customer twice.
 
-A **timeout** does not tell you a call failed; it only tells you **you stopped waiting**. In a distributed system, every remote call has three outcomes — success, explicit failure, and _unknown_ — and every safe retry design starts from accepting that ambiguity. <Src id="aws-retries" />
+Each tool fixes one part of that:
 
-The three building blocks work as one unit:
+- A **timeout** puts an upper bound on how long you wait, so one slow dependency cannot consume all your threads.
+- A **retry** sends the request again, because many failures are brief: a dropped packet, a server restarting, a [leader election](/modules/consensus-and-leader-election).
+- **Idempotency** makes a retry safe: an operation is idempotent if doing it twice has the same effect as doing it once. An <Term id="idempotency-key">idempotency key</Term> is the usual way to make a non-idempotent operation, such as "charge $40", behave that way.
+- A **<Term id="circuit-breaker">circuit breaker</Term>** stops calling a dependency that is clearly broken, so you fail fast instead of piling on.
 
-- **Timeouts** put an upper bound on how long a caller holds a thread, socket, or connection waiting on a stuck peer.
-- **Retries with exponential backoff and jitter** recover from brief transient blips without hammering an already-struggling dependency.
-- **<Term id="idempotency-key">Idempotency keys</Term>** make retrying a state-changing request safe so repeating `POST /charges` returns the original outcome instead of charging twice. <Src id="stripe-idem" />
+The one fact underneath all of this: when a call times out, **you do not know what happened**. The request might not have arrived, it might have run and had its reply lost, or it might still be running. Every design choice here follows from that uncertainty. <Src id="aws-retries" />
 
 ## How it works
 
-### Timeouts: bound the wait, or lose the whole caller
+### Timeouts
 
-Without a timeout, one stalled downstream dependency slowly pins every worker thread and <Term id="connection-pool">connection pool</Term> slot in the caller until the caller itself stops answering healthy requests. That is a **cascading failure**. <Src id="sre-cascading" />
+A timeout is a deadline on one call. There are usually two: a **connect timeout** (how long to wait for the TCP connection, often 1 second or less, since connecting inside a data centre takes about a millisecond) and a **request timeout** (how long to wait for the response).
 
-Good timeouts follow two rules:
+Pick the request timeout from measured latency, not a round number. AWS's approach is to choose an acceptable false-timeout rate, say 0.1%, and set the timeout at that <Term id="percentile">percentile</Term> of the dependency's latency, the p99.9. If the p99.9 is 120 ms, a 200 ms timeout gives a little headroom. A timeout of 30 seconds on a call that normally takes 50 ms protects nothing. <Src id="aws-retries" />
 
-1. **Separate connect timeout from request timeout.** Failing to open a TCP connection should time out fast (e.g. 200–500 ms); waiting for a full response should match the downstream's normal <Term id="tail-latency">p99 latency</Term> plus a small buffer (not 60 seconds "just in case").
-2. **Propagate deadlines down the call chain.** If the outer API has a 1,000 ms budget and already spent 700 ms, pass the remaining 300 ms deadline downstream (gRPC deadlines or HTTP deadline headers) so downstream services do not keep burning CPU on work the caller already abandoned.
+Timeouts should also shrink as a request goes deeper. If the user's request has a 1-second budget and the first hop spent 600 ms, the next call has 400 ms left, and waiting longer is pointless because the user has already been sent an error. Passing that remaining time along with each call is called <Term id="deadline-propagation">deadline propagation</Term>; gRPC does it natively.
 
-### Retries, exponential backoff, and jitter
+### Retries with backoff and jitter
 
-Retrying immediately on failure works for a single dropped packet, and fails catastrophically during an overload. If a database slows down and 10,000 clients all retry at once, traffic doubles instantly and keeps the database pinned down long after the original spike ended. <Src id="aws-retries" />
+Retry only failures that might go away: connection errors, timeouts, 503 Service Unavailable, 429 Too Many Requests (after its `Retry-After` delay, which [rate limiting](/modules/rate-limiting) sets). Do not retry errors that will repeat, such as 400 Bad Request, 401 Unauthorized, or 404 Not Found.
 
-Three rules keep retries safe:
+Wait between attempts, and wait longer each time. This is <Term id="exponential-backoff">exponential backoff</Term>: base × 2^attempt, capped. With a 100 ms base the delays are 100, 200, 400, 800 ms. Backoff alone has a flaw. If 1,000 clients all failed at the same instant (because the server restarted), they all retry at exactly 100 ms, then all at 200 ms, in synchronised waves that knock the server over again. The fix is <Term id="jitter">jitter</Term>: pick the delay at random. "Full jitter" picks uniformly between 0 and the backoff value, so the 1,000 retries spread evenly across the window. In AWS's simulations, full jitter cut the total work done by the clients roughly in half compared with backoff alone. <Src id="aws-jitter" />
 
-- **Retry only transient errors.** Retry timeouts, `429 Too Many Requests`, and `502`/`503`/`504`. Never retry `400 Bad Request`, `401 Unauthorized`, or `404 Not Found` — repeating an invalid request will fail forever.
-- **Exponential backoff with full jitter.** Wait `random(0, min(cap, base × 2^attempt))` between attempts. Exponential growth gives an overloaded service room to recover; **jitter** (randomness) breaks up synchronized retry waves so thousands of clients do not wake up on the exact same millisecond. <Src id="aws-retries" />
-- **Cap retries and add a retry budget.** Limit each request to 2–3 attempts AND cap retries globally to a small share of traffic (e.g. 10% of normal requests). When a dependency is genuinely down, a retry budget stops retries from multiplying load. <Src id="sre-cascading" />
+Cap the attempts too, usually 2 or 3 retries. A retry that will never succeed only adds load.
 
->
+### Retry amplification and retry budgets
 
-Retries across nested services multiply, not add. A 3-hop chain with 3 retries per hop turns 1 user request into **64 backend calls** — a retry storm that can turn a minor slowdown into a complete outage. Keep retries at a single layer, enforce strict retry budgets, and trip a **circuit breaker** when error rates cross a threshold so callers fail fast while the dependency recovers. <Src id="aws-retries" />
+Retries multiply across layers. If the web tier retries 3 times, and the service it calls retries 3 times, and that service's database client retries 3 times, one user request can become 4 × 4 × 4 = 64 database calls during an outage. That flood is a <Term id="retry-storm">retry storm</Term>, and it is a classic way that a small slowdown turns into a full outage. Google's SRE book recommends retrying at one layer only and using a **retry budget**: allow retries to add at most about 10% to normal traffic, and stop retrying once that is spent. <Src id="sre-cascading" />
 
-### Idempotency: making retries safe for writes
+### Idempotency keys
 
-`GET`, `PUT`, and `DELETE` are naturally idempotent when designed cleanly: calling `DELETE /items/42` twice leaves item 42 deleted. `POST /charges` is **not** naturally idempotent — calling it twice charges a card twice unless the server tracks an **<Term id="idempotency-key">idempotency key</Term>**. <Src id="stripe-idem" />
+Some operations are idempotent by nature: `GET`, `PUT /users/42 {name: "Ana"}`, `DELETE /items/7`. Sending them twice leaves the system in the same state. Others are not: `POST /charges` creates a new charge each time.
 
-1. The client generates a unique key per logical user action (for example a UUIDv4) and sends it in a header (`Idempotency-Key: k42`) on the first attempt and every retry of that same action.
-2. Inside the same database <Term id="transaction">transaction</Term> that applies the side effect (or via a unique constraint on `(client_id, idempotency_key)`), the server records the key and its serialized response.
-3. If the key arrives again, the server skips executing the side effect and replays the stored response. If the key arrives with a _different_ request payload, the server rejects it with `422` / `409` so client bugs cannot silently reuse old keys.
-4. Keys are retained for a bounded window (e.g. 24–72 hours) so the idempotency table does not grow forever.
+To make a POST safe to retry, the client generates a unique key (usually a <Term id="uuid">UUID</Term>, made the way [unique ID generation](/modules/unique-id-generation) describes) once per logical operation and sends it in a header, such as Stripe's `Idempotency-Key`. The server keeps a table of keys:
+
+1. On a new key, insert a row with status "in progress" (with a unique constraint on the key), run the operation, and store the response with the key.
+2. On a key that is already complete, return the stored response without doing anything.
+3. On a key that is still in progress (the first attempt has not finished), return 409 Conflict so the client tries again later.
+
+The key and the side effect must be committed together, ideally in one database transaction, or a crash between them breaks the guarantee, the same atomic-commit problem [distributed transactions](/modules/distributed-transactions) tackle across services. Keys are kept for a limited time; Stripe keeps them for 24 hours. <Src id="stripe-idem" />
 
 <RetryIdempotencyFlow />
 
+Message consumers need the same idea. Most queues give <Term id="at-least-once-delivery">at-least-once delivery</Term>, so a consumer will see some messages twice and must deduplicate by message ID. See [queues and back pressure](/modules/queues-and-back-pressure).
+
+### Circuit breakers
+
+A circuit breaker wraps calls to one dependency and tracks failures. It has three states: <Src id="fowler-cb" />
+
+- **Closed**: calls go through normally. If failures cross a threshold (say 50% of the last 20 calls), it trips.
+- **Open**: calls fail immediately, without touching the network, for a cool-down period such as 30 seconds. Callers can return a fallback: a cached value, a default, or a clear error.
+- **Half-open**: after the cool-down, a few trial calls go through. If they succeed, the breaker closes; if not, it opens again.
+
+The breaker protects both sides: the caller stops wasting threads and time on calls that will fail, and the dependency gets breathing room to recover.
+
+### Fallbacks and load shedding
+
+When a call fails for good, decide what the user sees. A product page can render without its recommendations; checkout cannot render without the price. Degrading gracefully is a product decision as much as an engineering one. On the receiving side, a server that is overloaded should reject excess work quickly (<Term id="load-shedding">load shedding</Term>) rather than accept it and time out on everything.
+
 ## Worked example
 
-A checkout flow spans three hops: **API Gateway → Order Service → Payment Service**. Peak traffic is **1,000 checkouts/s**. Normal Payment Service latency is 40 ms (p99 is 150 ms).
+A checkout service at **500 requests/s** calls a payment API. Normally the payment API answers in **p50 40 ms, p99 120 ms, p99.9 180 ms**. Checkout runs a pool of **200 worker threads**.
 
-**Step 1, set timeouts and deadlines.** The Gateway gives checkout a **1,000 ms** overall deadline. Order Service sets a **400 ms** timeout on Payment Service (comfortably above 150 ms p99, leaving room for 1 retry within the 1,000 ms budget). Without that 400 ms timeout, a hung payment provider would hold Order Service threads until all 200 worker threads filled up in 0.2 seconds.
+**Step 1, no timeout.** The payment API stalls and starts taking 30 s per call. By <Term id="littles-law">Little's law</Term>, threads busy = arrival rate × time held = 500 × 30 = 15,000 threads needed. Checkout has 200, so the pool fills in under half a second (200 / 500 = 0.4 s) and every checkout request, including ones that never touch payments, waits in line. The payment outage has become a checkout outage.
 
-**Step 2, compute retry amplification.** Suppose an engineer mistakenly configures **3 retries** (4 total attempts) at _both_ the Gateway and Order Service, and Payment Service starts timing out for 50% of calls.
+**Step 2, add a 250 ms timeout.** Now each stuck call frees its thread after 250 ms: 500 × 0.25 = 125 threads busy. That fits in the pool of 200. Checkout stays up and returns "payment unavailable, try again" quickly. In normal times, only calls slower than 250 ms, well under 0.1%, time out by mistake.
 
-<Checkpoint
-	prompt="Estimate retry amplification: if Gateway makes up to 4 attempts to Order Service, and Order Service makes up to 4 attempts to Payment Service, how many attempts can hit Payment Service for 1 failing checkout?"
-	answer={16}
-	unit="attempts"
-	tolerance={0.05}
-	nudge="Each of the Gateway's 4 attempts triggers up to 4 attempts from Order Service. Multiply 4 × 4."
-	explanation="4 × 4 = 16 attempts per failing checkout! Across 500 failing checkouts/s, that turns 1,000 req/s into 8,500 req/s hammering an already-sick Payment Service."
-/>
+**Step 3, add naive retries everywhere.** The mobile app retries 3 times, checkout retries 3 times, and the payment API's own database client retries 3 times. During the stall, one user tap can cause 4 × 4 × 4 = **64** database calls, and 500 requests/s becomes up to **32,000 calls/s** on a database that normally sees 500. It will not recover while that continues.
 
-Instead, the team removes retries from the Gateway, keeps **at most 2 retries** with exponential backoff + full jitter (`random(0, 100ms)`, `random(0, 200ms)`) at Order Service, and enforces a **10% retry budget** (at most 100 retries/s across the fleet) plus a **circuit breaker** that opens if Payment Service error rate exceeds 50% over 10 seconds.
+**Step 4, retry at one layer, with backoff, jitter and a budget.** Only checkout retries, at most 2 times, with full jitter on a 100 ms base (first retry waits 0 to 100 ms, second 0 to 200 ms), and a retry budget of 10%. The payment API now sees at most 500 × 1.1 = **550 calls/s**. A short blip, such as a 2-second leader election in the payment database, is absorbed: most retries land after it ends.
 
-**Step 3, guarantee zero double-charges.** Order Service generates `Idempotency-Key: order_98123` before calling Payment Service. Payment Service enforces `UNIQUE(merchant_id, idempotency_key)` in its relational database:
+**Step 5, the lost response.** A user's charge for $40 succeeds, but the response is lost and checkout times out. Checkout retries with the same `Idempotency-Key` it generated for this order. The payment API finds the key already stored with status "succeeded" and returns the original charge ID. The customer is charged once. Without the key, the retry would have created a second $40 charge, and at a 0.1% timeout rate on 500 requests/s that is about 43,000 double charges a day.
 
-1. On attempt 1, Payment Service inserts `(merchant_id, 'order_98123', status='in_progress')`, charges the card, and updates the row with `status='succeeded', response_body=...`. The HTTP reply drops.
-2. After 120 ms of jittered backoff, Order Service retries with `Idempotency-Key: order_98123`.
-3. Payment Service hits the unique key, sees `status='succeeded'`, and returns the stored `200 OK` without calling the card network again. If attempt 1 were still running (`status='in_progress'`), Payment Service returns `409 Conflict` (retryable) so two concurrent attempts never charge simultaneously.
+**Step 6, a full outage.** The payment provider goes down for 10 minutes. Checkout's circuit breaker sees 50% of the last 20 calls fail and opens. For the next 30 s, checkout returns "payments are temporarily unavailable" in under 1 ms instead of spending 250 ms × 3 attempts per user, and the provider receives no traffic from checkout at all. Every 30 s the breaker lets a few trial calls through; when the provider comes back, they succeed and the breaker closes.
 
 ## In the real world
 
-- **Stripe's Idempotency-Key header.** Stripe requires an `Idempotency-Key` header on mutating `POST` requests, stores keys for 24 hours, rejects parameter mismatches on reused keys, and uses atomic recovery points so partially completed multi-step charges resume cleanly on retry. <Src id="stripe-idem" />
-- **AWS SDKs and "Full Jitter".** The AWS Builders' Library benchmarks showed that _Full Jitter_ (`sleep = random(0, min(cap, base * 2^attempt))`) cuts total server work dramatically compared to unjittered exponential backoff, and modern AWS SDKs include adaptive token-bucket retry budgets by default. <Src id="aws-retries" />
-- **Envoy Proxy and gRPC.** Envoy supports per-route timeouts, `retry_budget` percentages (defaulting to 20% of active requests), and outlier detection (circuit breaking) out of the box; gRPC propagates end-to-end `grpc-timeout` deadlines automatically across every microservice hop.
-- **Google SRE retry budgets.** Rather than hard-coding "always retry 3 times", Google services track a per-client retry budget (~10% of requests) so retries heal transient blips while automatically shutting off during real outages. <Src id="sre-cascading" />
+- **AWS SDKs.** Every AWS SDK retries throttling and transient errors with exponential backoff and jitter by default. The "standard" retry mode allows 3 attempts in total and uses a client-side token bucket as a retry budget, so a client that sees many failures stops retrying.
+- **Stripe.** All `POST` requests accept an `Idempotency-Key` header. Stripe stores the key with the first response, status code included, and returns that same response for 24 hours; reusing a key with different parameters returns an error.
+- **Envoy and Istio.** The service mesh sidecar can set per-route timeouts and retries (`retry_on: 5xx,reset`, `num_retries`, `per_try_timeout`) and a retry budget (`budget_percent`, default 20% in Envoy). Outlier detection ejects a host after consecutive 5xx errors, which works like a per-host circuit breaker. See [service discovery](/modules/service-discovery).
+- **Resilience4j.** The common Java library (successor to Netflix Hystrix) provides a CircuitBreaker with `failureRateThreshold` (default 50%), a sliding window of calls (default 100), and `waitDurationInOpenState` (default 60 s), plus Retry, TimeLimiter and Bulkhead modules.
 
 ## Trade-offs
 
-| Mechanism             | Benefit                                                 | Cost / Failure Risk                                                                      |
-| --------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| **Tight timeout**     | Frees stuck threads fast; prevents cascading exhaustion | False timeouts on slow-but-healthy tail requests (causing unnecessary retries)           |
-| **Retries + jitter**  | Hides transient packet drops and brief failovers        | Adds latency; amplifies load without retry budgets or single-layer discipline            |
-| **Idempotency store** | Guarantees exactly-once side effects across retries     | Extra DB write/lookup on every mutating call; requires key expiry and payload validation |
-| **Circuit breaker**   | Stops hammering a dead dependency; lets it recover      | Can trip prematurely on noisy low-traffic endpoints if thresholds aren't tuned           |
+| Choice | You gain | You pay |
+|---|---|---|
+| Short timeout | Threads freed fast; failures surface quickly | More false timeouts on slow but healthy calls |
+| Long timeout | Fewer false timeouts | A stalled dependency ties up resources for longer |
+| More retries | More transient errors hidden from users | More load during real outages; higher worst-case latency |
+| Circuit breaker | Fast failure, dependency gets room to recover | A threshold to tune; trips on a brief blip can reject good traffic |
+| Idempotency keys | Safe retries for any operation | A key store, its storage and expiry, and care around in-progress keys |
+
+- **Retry versus latency.** Each retry adds its wait to the user's latency. Three retries on a 250 ms timeout can push a request close to a second. Retries hide small failures but make slow failures slower.
+- **Hedging versus load.** Instead of waiting for a timeout, some systems send a second copy of a slow request after the p95 latency and take whichever answers first. These <Term id="hedged-requests">hedged requests</Term> cut <Term id="tail-latency">tail latency</Term> at a computable cost: hedging at the p95 duplicates about 5% of requests, so it adds about 5% of load, and they need idempotent operations.
 
 ## Interview tips
 
-- Whenever you draw an RPC between two boxes, name **three things**: the timeout, the retry policy (exponential backoff + jitter + retry budget), and how writes stay idempotent.
-- Never retry blindly at every hop in a microservice chain; put retries at one layer and propagate deadlines downstream.
-- For payments, bookings, or orders, explicitly mention an `Idempotency-Key` stored with a unique constraint — interviewers listen for it.
-- Call out the `in_progress` concurrent-retry race: a second retry arriving while attempt 1 is still running must not execute in parallel.
+- Whenever your design calls another service, say what the timeout is and where it comes from (the dependency's p99 or p99.9).
+- Say which errors you retry, how many times, with exponential backoff and jitter, and at which single layer.
+- For any operation that changes money or state, say how it is made idempotent: a client-generated key and a unique constraint on the server.
+- Mention a circuit breaker and a fallback for non-critical dependencies, and load shedding for the server side.
 
 **Common mistakes:**
 
-- **Retrying `POST` without an idempotency key**, causing duplicate charges or orders whenever a reply drops.
-- **Using fixed-interval or unjittered backoff**, creating synchronized thundering herds against a recovering backend.
-- **Setting infinite or 60-second timeouts**, letting one slow downstream freeze the caller's entire thread pool.
-- **Retrying `4xx` client errors**, burning CPU and retry budgets on requests that can never succeed.
+- Retrying at every layer, so failures are amplified 64 times instead of absorbed.
+- Retrying without jitter, which turns a restart into synchronised waves of load.
+- Using no timeout, or a default of 30 to 60 seconds, so one slow dependency exhausts every thread.
+- Retrying non-idempotent writes without a key, which causes double charges, duplicate emails and duplicate orders.
+- Storing the idempotency key in a different transaction from the side effect, so a crash between them leaves the system unsure whether the work ran.
 
 ## Common follow-up questions
 
-### What if a retry arrives while the first attempt is still in progress?
+### Is exactly-once delivery possible?
 
-<FollowUpProbe>
-
-Insert the idempotency record with `status = 'in_progress'` _before_ executing the side effect using a unique constraint on `(client_id, idempotency_key)`. If a concurrent retry hits that unique constraint while the first call is still running, return `409 Conflict` (or `425 Too Early`) telling the caller to back off and retry shortly, rather than running both in parallel.
-
-</FollowUpProbe>
-
-### How do you make an idempotent call to an external third-party API (like a bank) that doesn't share your database?
-
-<FollowUpProbe>
-
-Generate a deterministic idempotency key in your own database _before_ calling the external API, and pass that same key to the external provider (e.g. Stripe's `Idempotency-Key`). If the external API does not support idempotency keys, record the intent as `pending`, call the provider, and run an asynchronous reconciliation job that queries the provider's status endpoint before ever issuing a second charge.
-
-</FollowUpProbe>
-
-### How does a circuit breaker differ from a retry budget?
-
-<FollowUpProbe>
-
-A **retry budget** caps _retries_ (e.g. at most 10% extra traffic) while still allowing fresh primary requests through. A **circuit breaker** trips when downstream failures exceed a threshold and fast-fails _even primary requests_ for a cooldown period (sending occasional probe requests in half-open state) so an overloaded dependency can actually recover.
-
-</FollowUpProbe>
+Not over an unreliable network: a sender cannot tell a lost message from a lost acknowledgement, so it must either risk sending twice or risk losing it. What systems offer is exactly-once *effect*: at-least-once delivery plus an idempotent receiver that deduplicates by key. Kafka's "exactly-once" is this idea applied inside Kafka, with transactional writes and idempotent producers.
 
 ### How long should you keep idempotency keys?
 
-<FollowUpProbe>
+Long enough to cover every retry a client could reasonably make, plus margin. Stripe uses 24 hours. Keep them in the same database as the data they protect so they commit together, and expire old rows with a TTL or a nightly delete. A key reused after expiry is treated as a new request, so clients should not retry a day later.
 
-Long enough to outlast any client retry window — typically 24 to 72 hours (Stripe uses 24 hours). Store a `created_at` / `expires_at` timestamp and prune old keys in background batches (or use TTL-backed storage) so the table stays small and fast.
+### What is the difference between a timeout and a circuit breaker?
 
-</FollowUpProbe>
+A timeout bounds one call. A circuit breaker looks across many calls and decides to stop making them. With only timeouts, every request during an outage still waits the full timeout; with a breaker, after the first few failures the rest fail in microseconds.
+
+### Where do you put retries: the client, a sidecar, or the server?
+
+At one layer, as close to the failure as is practical, and usually the one with the most context, such as the service that knows the operation is idempotent. If a service mesh retries, application code should not also retry the same call. Browsers and mobile apps should retry rarely and with long backoff, because there are millions of them.
+
+### What is a bulkhead?
+
+Separate pools of threads or connections per dependency, named after the walls in a ship's hull. If the recommendations service hangs, it can only exhaust its own pool of 20 threads, not the 200 that checkout needs for payments.
 
 ## Go deeper
 
-- [AWS Builders' Library: Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/): Marc Brooker's definitive guide on retry amplification, full jitter, and retry budgets.
-- [Stripe Engineering: Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency): atomic recovery points, concurrent request locking, and key expiry in a real payments API.
-- [Google SRE Book: Addressing Cascading Failures](https://sre.google/sre-book/addressing-cascading-failures/): deadline propagation, load shedding, and why retries without budgets worsen outages.
+- [AWS Builders' Library: Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/): how Amazon picks timeouts from latency percentiles and why it retries at a single layer.
+- [AWS Architecture Blog: Exponential backoff and jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/): the simulation comparing no jitter, full jitter, equal jitter and decorrelated jitter, with graphs.
+- [Stripe: Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency): idempotency keys from the API designer's side, including what to do with in-progress requests.
+- [Google SRE book: Addressing cascading failures](https://sre.google/sre-book/addressing-cascading-failures/): retry budgets, deadlines, load shedding, and how one overloaded server takes a fleet down.

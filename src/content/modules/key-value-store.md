@@ -2,318 +2,324 @@
 slug: key-value-store
 title: Design a key-value store
 section: case-studies
-upgraded: true
-socratic: true
 readFirst:
+  - approach-a-design-interview
+  - back-of-the-envelope
   - consistent-hashing
   - replication
-  - consistency-patterns
-  - consensus-and-leader-election
 sources:
-  - id: wiki-dynamo
-    title: Wikipedia, Dynamo (storage system)
-    url: https://en.wikipedia.org/wiki/Dynamo_(storage_system)
-    license: CC BY-SA 4.0
+  - id: dynamo
+    title: "Dynamo: Amazon's Highly Available Key-value Store (SOSP 2007)"
+    url: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+    license: ACM, cited
     use: reworded
-  - id: wiki-chash
-    title: Wikipedia, Consistent hashing
-    url: https://en.wikipedia.org/wiki/Consistent_hashing
-    license: CC BY-SA 4.0
+  - id: cassandra-consistency
+    title: Apache Cassandra docs, Consistency levels
+    url: https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml/consistency.html
+    license: Apache 2.0
     use: reworded
-  - id: wiki-lsm
-    title: Wikipedia, Log-structured merge-tree
-    url: https://en.wikipedia.org/wiki/Log-structured_merge-tree
-    license: CC BY-SA 4.0
+  - id: riak-vclock
+    title: Riak docs, Vector clocks
+    url: https://docs.riak.com/riak/kv/latest/learn/concepts/causal-context/index.html
+    license: Apache 2.0
     use: reworded
-  - id: wiki-merkle
+  - id: merkle
     title: Wikipedia, Merkle tree
     url: https://en.wikipedia.org/wiki/Merkle_tree
     license: CC BY-SA 4.0
     use: reworded
-  - id: wiki-gossip
-    title: Wikipedia, Gossip protocol
-    url: https://en.wikipedia.org/wiki/Gossip_protocol
-    license: CC BY-SA 4.0
-    use: reworded
-  - id: wiki-quorum
-    title: Wikipedia, Quorum (distributed computing)
-    url: https://en.wikipedia.org/wiki/Quorum_(distributed_computing)
-    license: CC BY-SA 4.0
+  - id: judy
+    title: Cassandra docs, Anti-entropy repair (Merkle trees)
+    url: https://cassandra.apache.org/doc/latest/cassandra/managing/operating/repair.html
+    license: Apache 2.0
     use: reworded
 quiz:
-  - prompt: Why use consistent hashing to place keys on nodes?
+  - prompt: With N=3, R=2 and W=2, why does a read always see the latest acknowledged write?
     options:
-      - Adding a node moves only a small share of the keys
-      - It keeps every key on every node in the cluster
-      - It sorts keys so range scans run very fast
-      - It removes the need to replicate any data
-    correct: 0
-    explanation: With hash mod N, changing N moves almost every key; on a ring only the neighbours' keys move.
-  - prompt: With N = 3 replicas, which W and R make every read overlap the latest write?
+      - Because writes are serialised through a leader
+      - Because R + W = 4 is greater than N = 3, so the read and write node sets must overlap by at least one node
+      - Because replicas sync every second
+      - Because the coordinator caches the value
+    correct: 1
+    explanation: "The pigeonhole argument: two sets of 2 nodes out of 3 must share a node, and that node holds the newest acknowledged version."
+  - prompt: A node is down, so a sloppy quorum writes to the next node on the ring with a hint. What happens when the node returns?
     options:
-      - W = 2 and R = 2
-      - W = 1 and R = 1
-      - W = 1 and R = 2
-      - W = 3 and R = 0
-    correct: 0
-    explanation: R + W > N means every read set shares at least one replica with every write set.
-  - prompt: What is hinted handoff?
+      - The hint is discarded and the data is repaired by anti-entropy
+      - The holder replays the hint to the recovered node, then deletes it
+      - The write is undone
+      - Nothing, the write never reached three replicas
+    correct: 1
+    explanation: Hinted handoff restores the intended replica quickly; anti-entropy covers whatever hints were lost.
+  - prompt: Two concurrent writes produce two versions with neither descending from the other. What should a Dynamo-style store return?
     options:
-      - A stand-in node keeps writes for a down replica and hands them back
-      - The client tells the coordinator which replica to read from
-      - A leader hands off its role during a planned restart
-      - Each write is sent to all nodes, not just the replicas
-    correct: 0
-    explanation: Writes keep succeeding during short outages, and the hint is delivered when the replica recovers.
-  - prompt: What do Merkle trees speed up in anti-entropy repair?
+      - The one with the larger timestamp
+      - The lexicographically larger value
+      - Both siblings, so the application can merge them
+      - An error
+    correct: 2
+    explanation: Vector clocks detect concurrency but cannot order it causally; Dynamo surfaces the siblings and lets the application (a shopping cart, say) merge them.
+  - prompt: Why is a Merkle tree used during anti-entropy instead of comparing every key?
     options:
-      - Finding which key ranges differ without comparing every key
-      - Encrypting replicas so they can be stored safely
-      - Electing a leader for each partition of keys
-      - Compressing values before they go to disk
-    correct: 0
-    explanation: Replicas compare hashes top-down and only descend into ranges whose hashes differ.
-  - prompt: Why do many key-value stores use an LSM tree on disk?
+      - It encrypts the keys
+      - Two replicas compare hashes level by level, so they descend only into subtrees that differ
+      - It stores the values
+      - It replaces the ring
+    correct: 1
+    explanation: Comparing root hashes tells you in one comparison whether a range matches; only differing subtrees are walked, so repair costs track the divergence, not the dataset.
+  - prompt: A single hot key takes 200,000 writes a second. Which approach actually helps?
     options:
-      - Writes become sequential appends, which disks handle fast
-      - It makes every read touch exactly one file
-      - It needs no memory at all to work
-      - It stores keys in insertion order for scans
-    correct: 0
-    explanation: Writes go to a log and an in-memory table, then flush as sorted files that are merged in the background.
-  - prompt: When would you replace leaderless quorums with Raft per partition?
+      - Raising the replication factor to five so more nodes share it
+      - Giving the key more replicas and batching its writes at the coordinator
+      - Enlarging the vector clock so each write is easier to order
+      - Waiting for larger SSTable files to make compaction rarer
+    correct: 1
+    explanation: The key's partition is one node's problem; replicas spread the read load and batching cuts the write rate, while more replicas alone make every write more expensive. A larger clock or bigger SSTables change nothing about one key's throughput.
+  - prompt: Adding one node to a ring of 40 with 150 virtual nodes each moves roughly what share of the data?
     options:
-      - When you need linearisable reads and writes
-      - When you need writes to succeed during any partition
-      - When you want the lowest possible write latency
-      - When the dataset fits on one single machine
-    correct: 0
-    explanation: Consensus gives one agreed order per partition, at the cost of availability on the minority side.
+      - All of it
+      - About 1/41, the new node's share of the ring
+      - About half
+      - Nothing until compaction
+    correct: 1
+    explanation: Virtual nodes give each node many small ranges, so joining takes roughly its fair share from every existing node rather than one big block.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
-	import KvQuorumFlow from '#lib/diagrams/KvQuorumFlow.svelte';
+	import KeyValueStoreFlow from '#lib/diagrams/KeyValueStoreFlow.svelte';
 </script>
 
-Designing a distributed key-value store is the interview question that checks whether the distributed-systems modules fit together in your head. You already know [consistent hashing](/modules/consistent-hashing), [replication](/modules/replication), [quorums](/modules/consistency-patterns) and [consensus](/modules/consensus-and-leader-election). This walk-through does not re-teach them; it shows where each one goes, what it costs, and how they interact when nodes fail.
+A key-value store is a database with one operation — get and put by key — and it earns its keep by being simple enough to spread over hundreds of machines and keep answering while machines fail. This walkthrough builds a Dynamo-style store: no leader, no single point of failure, always writable, and configurable consistency. It follows the four steps from [How to approach a design interview](/modules/approach-a-design-interview), and the whole walkthrough is the worked example.
 
 ## What it is
 
-A key-value store does two things: `put(key, value)` and `get(key)`. Amazon's Dynamo, Apache Cassandra, Riak, Redis Cluster, etcd and DynamoDB all offer this interface, and they disagree sharply on what happens under failure. <Src id="wiki-dynamo" />
+The problem: you need a store for session data, shopping carts, and feature values that must stay writable during a partition, must never lose an acknowledged write, and must serve a million reads a second. A single relational primary can do the first two but not the scale; a leader-based cluster can do the scale but refuses writes during an election.
 
-The interesting part is not the API but the choices behind it. Where does each key live? How many copies? What does a read return while a replica is down? Who wins when two clients write the same key? A good answer makes each choice explicitly and connects it to the requirements.
+A **Dynamo-style** store makes the opposite trade. Every node can accept a write, data is replicated to N nodes chosen by a hash ring, and consistency is a client choice: ask for enough replicas on each read and write (R and W) and you get strong consistency for that key at that moment; ask for fewer and you get speed. The cost is that concurrent writes can conflict, so the store needs a way to detect that and a policy for resolving it. <Src id="dynamo" /> [Consistent hashing](/modules/consistent-hashing) explains the ring and [Replication](/modules/replication) the general replica model; this case study puts them together.
 
 ## Requirements
 
-**Step 1, pin down scope.** Ask which way the interviewer leans, then state assumptions. This walk-through designs a Dynamo-style store and then contrasts a consensus-based one.
+**Step 1 is to pin down scope before drawing anything.** Ask the interviewer, then state what you will assume.
 
 Functional requirements:
 
-- `put(key, value)` and `get(key)`, with keys up to 256 bytes and values up to 1 MB (typically a few KB).
-- `delete(key)`.
-- No range scans or multi-key transactions.
+- `get(key)`, `put(key, value, conditions)`, and `delete(key)`, with values up to 1 MB.
+- Conditional put: only write if the key is absent, or if the current version matches one the client has seen.
+- Optional per-key TTL, and batch get for a list of keys.
+- A client can tune consistency per request (a strong or a fast read/write).
 
 Non-functional requirements:
 
-- **Scale:** billions of keys, tens of terabytes, growing.
-- **Availability:** writes must succeed even when some nodes or a whole zone are down. A shopping cart that refuses to save is worse than one that briefly shows a stale item.
-- **Latency:** single-digit milliseconds at the 99th percentile.
-- **Tunable consistency:** callers can choose stronger reads when they need them.
-- **Durability:** no acknowledged write is lost when a node dies.
+- **Always writable**: a node, a rack, or an entire region being unreachable must not stop writes for keys whose replicas survive.
+- **Durability**: an acknowledged write survives the loss of any single node, and ideally a whole rack.
+- **Low tail latency**: p99 under about 100 ms inside a region, because one user request fans out to several store calls.
+- **Elastic**: adding or removing a node moves a fraction of the data, not all of it.
+- **Horizontally scalable**: a million requests a second on a thousand nodes, with throughput growing roughly linearly.
+
+Out of scope: secondary indexes, range scans, transactions across keys, and multi-region active-active writes (the last one is its own design; see [Multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery)).
 
 ## Capacity estimates
 
-- **Data.** 2 billion keys × 5 KB average = **10 TB** of logical data.
-- **Replication.** Three copies (N = 3) for durability across zones: 30 TB on disk.
-- **Traffic.** 200,000 reads and 50,000 writes per second at peak.
+Show the arithmetic. See [Back-of-the-envelope numbers](/modules/back-of-the-envelope).
 
-<Checkpoint
-	prompt="Each node has 4 TB of disk, and you fill disks only to 75% to leave room for compaction and growth. How many nodes hold 30 TB of replicated data?"
-	answer={10}
-	unit="nodes"
-	tolerance={0}
-	nudge="Usable space per node is 4 TB × 0.75. Divide 30 TB by that."
-	explanation="4 × 0.75 = 3 TB usable per node; 30 ÷ 3 = 10 nodes, before adding headroom for failures."
-/>
+- **Requests.** 1,000,000 operations a second, split about **80% read, 20% write** — 800,000 gets and 200,000 puts. That ratio matters: read cost is what to optimise for.
+- **Keys and values.** 100 billion keys at an average value of 1 KB is **100 TB of logical data**. At 40 bytes per key, the key space itself is 4 TB, which has to fit in memory as an index.
+- **Replication.** Three replicas on commodity nodes with 8 TB of NVMe each: 100 TB × 3 = 300 TB raw, so **40 nodes** with a little headroom. If you use erasure coding instead, the overhead drops to about 1.5×, but repair traffic and latency get worse; replication wins for a latency-sensitive store.
+- **Per-node index.** 100 billion keys ÷ 40 nodes = 2.5 billion keys per node × 40 bytes ≈ **100 GB of index**, which fits in 256 GB of RAM with room for the block cache.
+- **Write bandwidth.** 200,000 puts/s × 1 KB = 200 MB/s of client data, and with three replicas about **600 MB/s of network traffic** spread over 40 nodes: 15 MB/s each, trivial for a 10 Gbps link.
+- **Read bandwidth.** 800,000 gets/s × 1 KB = 800 MB/s, or 6.4 Gbps, with R=2 sending two copies: about **1.6 GB/s** of combined response traffic. This is the number that sizes the inter-node network links.
+- **Per-node load.** 1M ÷ 40 = 25,000 requests a second per node, which is 25 requests every millisecond. The index is in RAM, so an index lookup is several microseconds and one indexed disk read is tens; the queue of 25 per millisecond is what the node schedules, and the ring must spread keys so no node gets far more than its share.
 
-Add at least one node per zone of headroom, so a lost node does not push the rest past 75%. Throughput rarely decides the node count here: 250,000 operations a second over 10 to 12 nodes is about 20,000 to 25,000 per node, comfortable for a store that serves most reads from memory and writes sequentially.
+The dataset is small by big-data standards. The reasons this is a hard design are replication correctness under failure, conflict handling, and keeping the ring balanced as nodes come and go.
 
 ## API
 
-The client API is tiny:
+Three operations, plus the consistency dial.
 
-```text
-get(key, consistency = "quorum")        -> (value, context)
-put(key, value, context, consistency = "quorum")
-delete(key, context)
+**Put**
+
+```http
+PUT /v1/kv/user:88213:cart
+X-Consistency: strong
+If-None-Match: *
+
+{ "items": [ { "sku": "A-19", "qty": 2 } ], "ttl_s": 2592000 }
+
+200 OK
+{ "version": ["n3@184", "n7@91"], "quorum": { "acks": 3, "required": 2 } }
 ```
 
-`consistency` lets a caller pick `one`, `quorum` or `all` per request. `context` carries version information (a vector clock or a version number) from a read into the following write, so the store can tell whether the write supersedes what the client saw or conflicts with someone else's write. <Src id="wiki-dynamo" />
+**Get**
 
-Internally, nodes also expose replica-to-replica calls: store a replica, hand off a hint, and exchange Merkle tree hashes for repair.
+```http
+GET /v1/kv/user:88213:cart
+X-Consistency: strong
+
+200 OK
+{ "value": { "items": [ { "sku": "A-19", "qty": 2 } ] },
+  "context": { "version": ["n3@184", "n7@91"] } }
+```
+
+**Delete**
+
+```http
+DELETE /v1/kv/user:88213:cart
+If-Match: {"version":["n3@184","n7@91"]}
+
+204 No Content
+```
+
+The `context` is the vector clock of the value; the client sends it back on a read-modify-write so the store can detect a concurrent change. If a read finds two versions that cannot be ordered, it returns both as **siblings** with `"conflict": true`, and the client merges. `version` also carries the node id and counter, which is what makes a retried put idempotent: the same version sent twice is stored once.
 
 ## Data model
 
-Each stored record is:
+The store keeps no schema. What it does keep is a version vector and a durable log per key.
 
 ```text
-key          bytes (up to 256 B)
-value        bytes (up to 1 MB)
-version      vector clock or (timestamp, node id)
-tombstone    true if deleted
+key            ->  {
+  value:        bytes,                  # up to 1 MB
+  vclock:       [(node_id, counter), ...],
+  ts:           wall-clock time,        # for expiry and debugging, never for ordering
+  tombstone:    bool,                   # a delete is a write with no value
+  expires_at:   timestamp | null
+}
 ```
 
-A **tombstone** marks a delete instead of removing the row at once. Without it, a replica that missed the delete would later "repair" the key back to life from its old copy. Tombstones are purged after a grace period longer than any repair cycle.
+The ring is the index:
 
-On disk, each node stores records in an **<Term id="lsm-tree">LSM tree</Term>**: writes go to a commit log and an in-memory sorted table (memtable); full memtables flush to immutable sorted files (SSTables), and background compaction merges them. <Src id="wiki-lsm" /> Writes are sequential and fast. Reads check the memtable, then SSTables from newest to oldest, using a per-file Bloom filter to skip files that cannot hold the key.
+```text
+position = md5(key) mod 2^128           # each node holds 150 vnodes on the ring
+preference_list(key) = the first N distinct physical nodes clockwise from position
+```
+
+On disk each node is a log-structured store: a commit log for durability, a <Term id="memtable">memtable</Term> in memory that buffers recent writes, and immutable <Term id="sstable">SSTable</Term> files (sorted runs of key-value pairs) with a <Term id="bloom-filter">Bloom filter</Term> per file, exactly as [Storage engines](/modules/storage-engines) describes. A get checks the memtable, then each SSTable's Bloom filter, and reads only the files that might contain the key. [Probabilistic data structures](/modules/probabilistic-data-structures) covers the filter sizing.
 
 ## High-level design
 
-**Step 2, draw the boxes.** Every node is identical: no master. Any node can act as **coordinator** for a request.
+**Step 3, the boxes.**
 
-1. **Partitioning.** Keys are hashed onto a ring; each node owns many small ranges (virtual nodes), so load spreads evenly and a new node takes a little from everyone. <Src id="wiki-chash" />
-2. **Replication.** A key is stored on the first N distinct nodes clockwise from its hash: its **preference list**. Place them in different zones.
-3. **Coordination.** The client (or a smart client library) sends the request to a node in the key's preference list. The coordinator forwards it to all N replicas and waits for W acknowledgements on a write or R responses on a read.
-4. **Membership.** Nodes learn who is in the cluster and who is alive through a **gossip** protocol: every second, each node exchanges its view with a random peer. <Src id="wiki-gossip" />
+1. **Client library** — hashes the key, picks a coordinator, keeps the version context, and applies the consistency setting.
+2. **Coordinator** — any node can act as one for a request: it looks up the key's preference list and fans out to those replicas.
+3. **Replicas** — the N nodes that own the key's position on the ring; each holds the value, the vector clock, and a commit log.
+4. **Hint store** — where a stand-in replica parks writes destined for an unreachable node.
+5. **Anti-entropy service** — compares Merkle trees of key ranges between replicas and repairs divergences.
+6. **Membership and gossip** — nodes exchange ring state and liveness; no external coordinator decides the ring.
 
-<KvQuorumFlow />
+<KeyValueStoreFlow />
+
+**Step 4, the paths.**
+
+A **write**: the client hashes the key and sends the put to a coordinator. The coordinator computes the preference list, sends the write to all N replicas in parallel with the new vector clock, and waits for W acknowledgements. Each replica appends to its commit log and memtable and returns its new version. If a replica is unreachable, the coordinator writes to the next node on the ring with a **hint** naming the intended owner; that is <Term id="sloppy-quorum">sloppy quorum</Term>-style availability in the Dynamo paper's terms. When W acks arrive, the client gets its answer.
+
+A **read**: the coordinator asks the R replicas in the preference list. Each returns its value and vector clock. The coordinator picks the causally newest version, and if some responses were stale it sends the newest value back to them — **read repair**, which fixes divergence on the spot. If two versions are concurrent siblings, both are returned. If fewer than R replicas answer, a read that asked for a quorum fails loudly rather than return whatever the rest had, because the client paid for the guarantee and did not get it; a fast read at R=1 never hits this case, which is the trade the dial exists for.
 
 ## How it works
 
-This is where the earlier modules meet. Consistent hashing decides **which** nodes hold a key. Replication decides **how many**. <Term id="quorum">Quorums</Term> decide **how many must answer** before the coordinator replies, and that choice decides the consistency a client sees. Under failure, sloppy quorums and hinted handoff trade some of that consistency for availability, and anti-entropy repair restores it later.
+The design has one idea at its centre: **no node is special**. A request is routed by arithmetic (hash the key, walk the ring), so any node can coordinate any request, and any node can hold any key's replica. Nothing elects a leader, so nothing has to wait for an election. That is why the store stays writable while a machine, a rack, or a link is broken.
 
-With N = 3, W = 2, R = 2, every read set shares at least one replica with every write set, because R + W > N. <Src id="wiki-quorum" /> A read then sees the latest acknowledged write as long as the quorum is made of the key's real replicas. [Consistency patterns](/modules/consistency-patterns) explains why that is still not full linearisability; here it is enough to know which knobs exist and what they cost.
-
-<SocraticStep
-	label="Predict the stale read"
-	prompt="N = 3, W = 1, R = 1. A client writes `cart:42` and gets an acknowledgement. Its next read goes to a different coordinator. Can it see the old cart?"
-	options={[
-		'Yes; the read may hit a replica the write has not reached',
-		'No; one acknowledgement means all replicas have the write',
-		'No; reads always go to the replica that took the write'
-	]}
-	correct={0}
-	nudge="With W = 1, how many replicas are guaranteed to have the write? With R = 1, how many are asked?"
-	devilsAdvocate={{
-		prompt: 'So should every store use W = 3 and R = 1?',
-		options: [
-			'Then one slow or dead replica blocks every write',
-			'Yes, it is always the safest and fastest choice'
-		],
-		correct: 0,
-		note: 'W = N makes writes wait for the slowest replica and fail when any is down. Quorum on both sides (2 and 2) balances latency, availability and freshness.'
-	}}
->
-
-R + W = 2, which is not more than N = 3, so the read and write sets may not overlap. The write is on one replica; the read asks another. Fast, but stale reads are possible until replication catches up. Raise R or W until R + W > N when callers need to see their own writes.
-
-</SocraticStep>
+Around that idea sit three mechanisms that make it safe. **Quorums** let a client convert replication into a consistency guarantee per request. **Vector clocks** let the store notice that two writes happened concurrently, instead of silently picking one. And **anti-entropy** repairs the divergence that failures leave behind, using Merkle trees to find it without scanning the data. Each of the deep dives below takes one.
 
 ## Deep dives
 
-### 1. Partitioning and rebalancing
+### 1. The ring, replication, and quorum arithmetic
 
-Hashing `key mod 10` would move about 90% of keys when an eleventh node joins. On a ring, a new node takes over only the ranges next to its positions, about 1/11 of the data. <Src id="wiki-chash" /> Virtual nodes (for example 256 positions per physical node) spread that transfer across every existing node instead of one neighbour, and let bigger machines take more positions.
+Consistent hashing gives every key a position on a 128-bit circle, and the key's replicas are the first N distinct physical nodes clockwise from it. With 150 virtual positions per node, the load is spread evenly — a node with one position would own a 1/n share *on average* but with wild variance, and virtual nodes cut the variance by an order of magnitude. Adding a node of 150 vnodes takes roughly 1/(n+1) of every other node's keys, so a 41st node takes about 2.4% of the data. That is the whole reason the ring beats `hash(key) % n`: modulo remaps almost every key, while the ring remaps only the new node's share.
 
-Rebalancing streams whole ranges between nodes in the background, throttled so it does not starve live traffic. Until a range finishes moving, both old and new owners serve it.
+Replication factor N and quorum sizes R and W are the consistency dial. The key inequality is **R + W > N**. With N=3, R=2, W=2, a read of 2 nodes and a write of 2 nodes must overlap on at least one node, and that node has the newest acknowledged write, so the read sees it. The cost is that one slow replica delays every read, and that with N=3 you tolerate exactly one failed replica for both reads and writes.
 
-### 2. Writes, reads and conflicts
+Other settings trade differently. N=3, R=1, W=3 is fast to read and slower to write, tolerates no write failure. N=3, R=1, W=1 is fastest both ways and gives no guarantee at all — good for session caches and view counters, unacceptable for a cart. N=5, R=3, W=3 tolerates two failures but pays five copies of every write. Cassandra exposes exactly these choices as `ONE`, `QUORUM`, `LOCAL_QUORUM`, and `ALL`, where `QUORUM` is `floor(N/2)+1`. <Src id="cassandra-consistency" />
 
-On a write, the coordinator stamps a new version, sends the record to all N replicas, and replies once W have written it to their commit log. On a read, it asks all N (or R), returns the newest version among the R replies, and if replies disagree, writes the newest back to the stale replicas: **read repair**.
+The subtlety is that R + W > N presumes the replica sets in the read and the write are the same. A **sloppy quorum** breaks that premise: if a replica is down, the write goes to a stand-in node, so a normal read of the original replica set can miss it. That is why hinted handoff must complete before the guarantee holds, and why a client that needs the guarantee should combine it with read repair — the read repairs the stale replica it did find, but only if it also sees the newest value somewhere in its R responses. In practice, the guarantee is "after the hint is delivered" and "if at least R of the intended replicas are reachable".
 
-Concurrent writes to the same key from two clients produce versions neither of which supersedes the other. Two choices, both from [Consistency patterns](/modules/consistency-patterns):
+### 2. Detecting conflicts: vector clocks and siblings
 
-- **Last write wins (LWW)**: keep the higher timestamp. Simple, and Cassandra's default, but it silently drops one write and depends on clocks.
-- **Vector clocks**: detect the conflict and return both siblings to the client, which merges them (Dynamo's shopping cart takes the union of items). <Src id="wiki-dynamo" /> Nothing is lost, but every client must handle merging.
+Two nodes can accept writes to the same key while a network partition isolates them. When the partition heals, which value wins? A wall-clock timestamp is the tempting answer: last-write-wins. It is wrong in a subtle way. Clocks on different machines drift by milliseconds, so a write that happened later can carry an earlier timestamp, and an older value silently overwrites a newer one. Cassandra accepts this risk, and its default conflict policy is LWW by timestamp, which is why it warns that clock drift matters. <Src id="cassandra-consistency" />
 
-### 3. Handling failures
+A vector clock detects concurrency without needing a global clock. Each node keeps a counter, and every stored value carries the set of counters it descends from. When a node receives a write, it increments its own counter. Comparing two clocks tells you one of three things: A dominates B (B happened before A), B dominates A, or neither dominates — they are **concurrent**, and the store cannot say which "wins" because there is no fact of the matter.
 
-**Temporary failure: sloppy quorum and hinted handoff.** If one of a key's three replicas is down, the coordinator writes to the next healthy node on the ring instead, with a **hint** saying who the data really belongs to. The write still gets W acknowledgements and succeeds. When the real replica returns, the stand-in hands the data back and deletes its copy. <Src id="wiki-dynamo" /> The cost: during the outage, a quorum may include stand-ins, so R + W > N no longer guarantees the read overlaps the write.
+Dynamo chose to surface that ambiguity instead of hiding it. A read that sees concurrent versions returns both as siblings, and the application merges them. For a shopping cart, merging is the right semantic: union the item sets, and the customer never loses an item they added on either side of a partition. For a settings blob, "last writer wins by timestamp" might be acceptable. The store offers the facts; the application decides what they mean. <Src id="dynamo" /> <Src id="riak-vclock" />
 
-**Permanent failure: anti-entropy.** Hints can be lost if the stand-in also fails. In the background, replicas compare their data using **Merkle trees**: a tree of hashes over key ranges. Two replicas compare root hashes; if they match, the range is identical. If not, they descend only into the children that differ, so finding a few mismatched keys among millions takes a handful of hash exchanges. <Src id="wiki-merkle" />
+Vector clocks have a cost: the clock grows with the number of nodes that have ever written the key. Real systems cap the clock and drop the oldest entries, which reintroduces a small ambiguity window, or use a dotted version vector that names the exact write rather than the whole history (Riak's approach). For a design interview, naming the growth problem and the cap is enough. <Src id="riak-vclock" />
 
-**Failure detection.** Gossip spreads heartbeats; a node that has not been heard from for several rounds is marked suspect. Marking a node down is a local decision for routing; removing it from the ring permanently is an operator or automation decision, so a brief network blip does not trigger a huge data migration.
+### 3. Hinted handoff and anti-entropy
 
-### 4. The alternative: consensus per partition
+Two repair mechanisms, on different timescales.
 
-If the requirement is "never return a stale read, and two writers must never both succeed", leaderless quorums are the wrong tool. Instead, give each partition a **Raft group** of three replicas: one leader orders all writes, a majority must acknowledge each, and reads go through the leader. This is how etcd, TiKV and CockroachDB's storage layer work. See [Consensus and leader election](/modules/consensus-and-leader-election).
+**Hinted handoff** handles short outages in seconds. When a replica is unreachable, the coordinator writes to the next node on the ring and stores a hint in a local log: "this value belongs to node 7". The write count still reaches W, so the client is not blocked. When node 7 returns, each node holding hints for it replays them in order, then deletes them. Handoff is fast, bounded, and cheap — but it is best-effort. A node down for longer than the hint retention window (a few hours in practice) loses its hints, and the coordinator's disk fills if it is not bounded.
 
-The cost is the one [CAP](/modules/cap-theorem) predicts: during a partition, the minority side cannot accept writes for that range, and every write pays a round trip to the leader. Choose per use case: shopping carts and session data lean leaderless; configuration, locks and account balances lean consensus.
+**Anti-entropy** handles long outages and silent corruption. Each replica keeps a **Merkle tree** over a key range: leaves are hashes of small chunks of sorted key-value data, and each parent is the hash of its children. <Src id="merkle" /> Comparing two replicas' roots takes one hash per range. If the roots match, the ranges agree and nothing is read. If they differ, the comparison descends only into the children that differ, so the work tracks the divergence rather than the data size.
+
+The practical details are what make it work at scale. A tree covers a bounded range (Dynamo kept a separate Merkle tree for each key range, the keys of one virtual node) so a rebuild is affordable and two replicas can compare a range at a time. Repair runs on a schedule, one range at a time, to avoid loading the cluster. And it competes with live traffic, so a naive full-cluster repair during peak is a self-inflicted outage; Cassandra's `nodetool repair` documentation says much the same and recommends incremental repair. <Src id="judy" />
+
+Anti-entropy is not optional. Without it, a long outage leaves replicas permanently diverged, and quorum reads return whichever version happens to dominate the R responses. It is also the only thing that catches a lost hint or a corrupted SSTable that did not produce an error.
 
 ## Bottlenecks and scaling
 
-- **Hot keys.** One celebrity key can overload its three replicas. Cache it in front of the store, or split the value into several keys (`key#1`…`key#8`) and merge on read.
-- **Large values.** 1 MB values make every replica write and repair expensive. Put large blobs in [object storage](/modules/object-storage) and store the pointer.
-- **Compaction.** LSM compaction competes with live I/O. Throttle it, and keep disks below about 75% full so merges have room.
-- **Tail latency.** With R = 2 of 3, the coordinator can ask all three and use the first two replies, hiding one slow replica. Send to the fastest replicas first based on recent latency.
-- **Zone failure.** With one replica per zone across three zones and W = R = 2, losing a whole zone still leaves a quorum of real replicas.
-- **Adding capacity.** Add nodes before disks reach the threshold; each new node pulls a small share of ranges from all others.
+- **Hot keys.** One key taking 200,000 requests a second is one partition's problem. Replicate a hot key more widely and read from any replica, coalesce duplicate reads at the coordinator into one backend fetch, and add a small in-process cache in front of the coordinator for the few keys that dominate. Sharding the key itself (a counter into 10 sub-counters summed at read) is the extreme fix.
+- **Fan-out amplification.** Each client read becomes R replica reads and each write N replica writes. At 1M client requests a second, replicas see several million. Keep the coordinator hop cheap and pipelined, and prefer R and W of 2 over 3 when the durability requirement allows; the network, not the disk, is usually the limit.
+- **Rebalancing.** Adding a node moves its share of keys, and those keys are cold on the new node until it warms. Stream the data in ranges while the new node takes reads from the previous owners, then flip. With vnodes the move is many small ranges, so it proceeds without a latency cliff.
+- **Hint floods.** A whole rack going down produces hints for every key it owned. Bound the hint store by size and age, drop the oldest when full, and rely on anti-entropy for what was dropped. Without a bound, the coordinator's disk fills and it fails too.
+- **Large values.** A 1 MB value means a 1 MB write to three nodes and a 1 MB response from two. Cap values well below the intended page size (Dynamo capped values at 1 MB) and store large blobs in object storage with the key holding a pointer.
+- **Tombstones.** Deletes are writes, and an old tombstone must outlive the longest possible repair gap or a deleted key can reappear. Expiring tombstones too early is a real and well-known bug; set the grace period longer than the repair window.
 
 ## Trade-offs
 
-- **Leaderless quorums vs consensus:** quorums stay writable through failures and have no leader bottleneck, but reads can be stale and conflicts need resolving; consensus gives one order and linearisable reads at the cost of availability on the minority side.
-- **Quorum sizes:** low W and R give speed and availability; R + W > N gives fresher reads; W = N makes writes fragile.
-- **LWW vs vector clocks:** LWW is simple but loses concurrent writes; vector clocks keep them but push merging to clients.
-- **Sloppy quorum:** keeps writes flowing during outages, but weakens the overlap guarantee until hints are delivered.
-- **LSM vs B-tree storage:** LSM trees write fast and compress well but cost read and compaction work; B-trees read faster but write in place.
+| | Dynamo-style (leaderless) | Leader-based (Raft / PostgreSQL) |
+| --- | --- | --- |
+| Writes during a partition | Accepted on the majority side, sometimes both | Only on the side with a quorum; the other side rejects |
+| Consistency | Per-request choice (R, W) | Strong by default |
+| Failover | No election, any node coordinates | Election or promotion, with a pause |
+| Conflicts | Possible siblings; the app merges | Never; one writer |
+| Operations | Repair, hints, ring balance | Backup, failover, follower lag |
+
+- **Availability against simplicity.** Leaderless buys always-writable behaviour and pays in repair machinery, conflict semantics, and a client that must handle siblings. If the workload tolerates a brief failover, a Raft-based store such as etcd is far simpler to reason about — but it is not built for a million requests a second.
+- **Replication against erasure coding.** Three replicas cost 3× storage but give instant failover and cheap repair. Erasure coding cuts storage to about 1.5× and makes every repair read many nodes.
+- **Strong against eventual consistency.** Quorum reads at R=2 cost one extra round trip's worth of work but return the latest value; R=1 returns faster and can be stale. Exposing the dial is better than choosing one policy for every key.
 
 ## Interview tips
 
-- Name the four pieces and their homes: consistent hashing (placement), replication (copies), quorums (consistency), gossip and Merkle trees (failure and repair).
-- State N, W and R and say what R + W > N buys you, and what sloppy quorums take away.
-- Explain deletes with tombstones.
-- Contrast with a Raft-per-partition design, and say which you would pick for which data.
-- Do the capacity arithmetic: logical data × N ÷ usable disk per node.
+- Start with the ring, then say N, R, and W out loud with the R + W > N argument.
+- Say "any node can be the coordinator" and explain why that removes failover.
+- Raise conflicts before the interviewer does: vector clocks, siblings, and who merges.
+- Name hinted handoff for short outages and Merkle-tree anti-entropy for long ones; they answer different questions.
+- Quantify the elastic claim: adding node 41 moves about 1/41 of the data.
 
 **Common mistakes:**
 
-- Using `hash mod N` for placement.
-- Claiming quorums give strong consistency under all failures.
-- Deleting keys outright, so repair brings them back.
-- Forgetting how conflicts are resolved.
+- Using `hash(key) % n` instead of a ring, which remaps every key when n changes.
+- Assuming R + W > N still holds while writes go to stand-in nodes; the guarantee waits for hints.
+- Resolving conflicts with wall-clock timestamps and calling it consistent.
+- Letting the vector clock grow without bound.
+- Skipping anti-entropy because hinted handoff exists; a long outage leaves replicas permanently parted.
+- Expiring tombstones before the repair window closes, so deleted keys come back.
 
 ## Common follow-up questions
 
-### How would you support range scans?
+### How would you support range scans or secondary indexes?
 
-<FollowUpProbe>
+A pure hash ring cannot answer "all keys between a and b": the hashes destroy order. Options are to store keys ordered within a partition (Cassandra's clustering columns), to maintain a second index as a derived column-family and query it by value with its own ring, or to keep the ordered access in a separate store such as Elasticsearch. Each trades write amplification for query flexibility.
 
-Hash partitioning scatters adjacent keys, so a range touches every node. For scans, partition by key range instead (as Bigtable, HBase and TiKV do), splitting ranges when they grow and moving them to balance load. The cost is hot spots for sequential keys such as timestamps, which you fix by prefixing or salting keys.
+### What happens to a write if the coordinator dies mid-request?
 
-</FollowUpProbe>
+The client times out and retries against another coordinator. The retry is safe because the version is derived from the value's context, not from a fresh counter: the replica that already stored it recognises the same version and does not create a duplicate. If the client's retry uses the old context, the second write becomes a sibling and the app merges.
 
-### How do you add a node without downtime?
+### How do you delete data reliably?
 
-<FollowUpProbe>
+A delete writes a tombstone with a new version, replicated like any write, and the tombstone lives for a grace period longer than the maximum time any replica can be out of contact plus the repair interval. Only then is it purged during compaction. The grace period is the whole safety margin; shortening it for space savings is how keys regain deleted values.
 
-The new node joins the ring with its virtual-node positions, announced through gossip. It streams the ranges it now owns from their current owners while those owners keep serving them, and writes during the move go to both. Once a range is copied and caught up, ownership switches and the old copy is dropped.
+### How does the store behave across two regions?
 
-</FollowUpProbe>
+Dynamo's design assumed a single data centre with LAN latencies. For two regions, either write to one region and replicate asynchronously (losing the always-writable property across regions), or extend the ring so replicas live in both regions and accept cross-region quorum latency. Most production systems pick per-region quorums (`LOCAL_QUORUM`) and replicate between regions in the background, which is fast and eventually consistent across regions.
 
-### What happens to a write if the coordinator crashes mid-request?
+### Would you use this store for bank balances?
 
-<FollowUpProbe>
-
-The client times out without knowing whether the write landed on zero, one or W replicas. It retries through another coordinator. Because the store keeps versions, a retried write with the same value is harmless; read repair and anti-entropy converge any replicas that got the first attempt. Clients that must not double-apply effects use idempotent values or a request ID.
-
-</FollowUpProbe>
-
-### Why does Redis Cluster not need any of this?
-
-<FollowUpProbe>
-
-It makes different choices: each hash slot has one primary and asynchronous replicas, with failover when the primary dies. That is simpler and faster, but an acknowledged write can be lost if the primary fails before replicating. It suits caches and data you can rebuild, not a source of truth that needs every write kept.
-
-</FollowUpProbe>
+No. Quorum reads give you a per-request guarantee, not serialisable transactions, and sibling conflicts on money are unacceptable. Transactions and a double-entry ledger — as in [the payment system case study](/modules/payment-system) — need a leader or a [consensus protocol](/modules/consensus-and-leader-election). Use this design for data that can be merged or overwritten, such as carts, sessions, and feature flags.
 
 ## Go deeper
 
-- [DeCandia et al., Dynamo: Amazon's highly available key-value store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): the paper behind leaderless quorums, hinted handoff and vector clocks.
-- [Apache Cassandra documentation, Dynamo](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html): how a production store implements these ideas.
-- [Ongaro and Ousterhout, In search of an understandable consensus algorithm (Raft)](https://raft.github.io/raft.pdf): the consensus alternative.
-- [Wikipedia, Log-structured merge-tree](https://en.wikipedia.org/wiki/Log-structured_merge-tree): the storage engine under most of these stores.
+- [Dynamo: Amazon's Highly Available Key-value Store](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): the paper this design is named after, covering the ring, vector clocks, hinted handoff, and Merkle trees.
+- [Apache Cassandra, consistency levels](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml/consistency.html): how R and W are exposed in a real store, and what `QUORUM` and `LOCAL_QUORUM` actually guarantee.
+- [Riak, causal context](https://docs.riak.com/riak/kv/latest/learn/concepts/causal-context/index.html): vector clocks and siblings in a production system, with the practical limits on clock size.
+- [Wikipedia, Merkle tree](https://en.wikipedia.org/wiki/Merkle_tree): the hash tree behind anti-entropy, and why comparing roots localises mismatch.
+- [Cassandra docs, anti-entropy repair](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/repair.html): how Merkle-tree repair is run at scale and why incremental repair exists.

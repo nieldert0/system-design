@@ -8,7 +8,7 @@ subskills:
   - id: politeness
     title: Politeness and the frontier
     sectionAnchor: deep-dives
-    intro: 'Obey robots.txt and limit each host''s request rate. Front queues order URLs by priority; back queues hold one host each, with a heap of next-allowed times. Throughput comes from crawling many hosts at once.'
+    intro: "Obey robots.txt and limit each host's request rate. Front queues order URLs by priority; back queues hold one host each, with a heap of next-allowed times. Throughput comes from crawling many hosts at once."
   - id: seen-urls
     title: Seen URLs and duplicate content
     sectionAnchor: deep-dives
@@ -85,7 +85,7 @@ probes:
       - text: 'Queues compress the pages before they are stored'
         misconceptionTag: queue-compresses
         followUp:
-          prompt: 'Is compression a queue''s job, or buffering work?'
+          prompt: "Is compression a queue's job, or buffering work?"
           options:
             - 'Buffering work'
             - 'Compression'
@@ -176,7 +176,7 @@ probes:
       - text: 'Hashing full URLs is too slow for a crawler'
         misconceptionTag: hash-speed
         followUp:
-          prompt: 'Is the concern hashing speed, or who enforces each host''s limit?'
+          prompt: "Is the concern hashing speed, or who enforces each host's limit?"
           options:
             - 'Who enforces the limit'
             - 'Hashing speed'
@@ -184,7 +184,7 @@ probes:
       - text: 'Full URL hashes would put each host on one worker'
         misconceptionTag: reversed-effect
         followUp:
-          prompt: 'If you hash full URLs, do one host''s pages spread out or stay together?'
+          prompt: "If you hash full URLs, do one host's pages spread out or stay together?"
           options:
             - 'They spread across workers'
             - 'They stay on one worker'
@@ -247,7 +247,7 @@ probes:
       - text: 'Nothing; each URL really is a different page'
         misconceptionTag: urls-unique
         followUp:
-          prompt: 'Does a tracking parameter change the article''s content?'
+          prompt: "Does a tracking parameter change the article's content?"
           options:
             - 'No, the content is the same'
             - 'Yes, every time'
@@ -301,7 +301,7 @@ probes:
     prompt: 'What does sending `If-None-Match` on a recrawl save?'
     options:
       - text: 'An unchanged page returns 304 with no body'
-      - text: 'The DNS lookup for the page''s host'
+      - text: "The DNS lookup for the page's host"
         misconceptionTag: dns-skip
         followUp:
           prompt: 'Is If-None-Match a DNS feature or an HTTP header?'
@@ -398,7 +398,7 @@ teachIt:
         - '"Every link found is added to the frontier, even ones already crawled."'
         - '"Links are normalised and checked against the seen set before entering the frontier."'
       correct: 0
-      explanation: 'Without a seen check the crawler loops through the web''s cycles forever.'
+      explanation: "Without a seen check the crawler loops through the web's cycles forever."
   politeness:
     prompt: 'Explain how a crawler stays polite while still fetching hundreds of pages a second.'
     rubric:
@@ -464,13 +464,13 @@ capstone:
       tolerance: 0.05
       explanation: '300,000,000 ÷ 2,600,000 ≈ 115 pages per second.'
     - type: choice
-      prompt: 'How do you stop one site''s links from flooding it with requests?'
+      prompt: "How do you stop one site's links from flooding it with requests?"
       options:
         - 'Per-host back queues with a next-allowed time'
         - 'One global FIFO queue for every URL'
         - 'Random sleeps in each fetcher thread'
       correct: 0
-      explanation: 'Per-host queues and a ready-time heap enforce each site''s rate exactly.'
+      explanation: "Per-host queues and a ready-time heap enforce each site's rate exactly."
     - type: choice
       prompt: 'The same article appears under many tracking URLs. What catches it?'
       options:

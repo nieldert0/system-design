@@ -120,7 +120,7 @@ probes:
       - text: 'Edits must be approved by every user first'
         misconceptionTag: user-approval
         followUp:
-          prompt: 'Do users approve a business''s opening hours?'
+          prompt: "Do users approve a business's opening hours?"
           options:
             - 'No'
             - 'Yes'
@@ -135,7 +135,7 @@ probes:
     angle: connect
     difficulty: standard
     type: choice
-    prompt: 'Why keep business details out of the search service''s memory?'
+    prompt: "Why keep business details out of the search service's memory?"
     options:
       - text: 'Details are large and rich; search needs only a few fields'
       - text: 'The search service is not allowed to use any memory'
@@ -266,7 +266,7 @@ probes:
     prompt: 'What makes a good cache key for nearby search?'
     options:
       - text: 'Geohash cell, radius bucket and category'
-      - text: 'The user''s exact latitude and longitude'
+      - text: "The user's exact latitude and longitude"
         misconceptionTag: exact-coords
         followUp:
           prompt: 'How often do two users send identical coordinates?'
@@ -284,7 +284,7 @@ probes:
           correct: 0
     correct: 0
     devilsAdvocate:
-      prompt: 'A cell entry holds places beyond the user''s radius. Is that a bug?'
+      prompt: "A cell entry holds places beyond the user's radius. Is that a bug?"
       options:
         - 'No; the exact filter runs on each request'
         - 'Yes; cached entries must match one user exactly'
@@ -468,7 +468,7 @@ capstone:
       options:
         - 'In memory on every search server'
         - 'Only in the primary database'
-        - 'In each user''s browser'
+        - "In each user's browser"
       correct: 0
       explanation: '640 MB is small; replicating it removes a hop and a single point of failure.'
     - type: choice
@@ -476,7 +476,7 @@ capstone:
       options:
         - 'Cell, radius bucket and category'
         - 'Exact latitude and longitude'
-        - 'The user''s account ID'
+        - "The user's account ID"
       correct: 0
       explanation: 'Cells are shared between nearby users; exact positions are not.'
     - type: choice

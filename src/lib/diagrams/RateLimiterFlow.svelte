@@ -13,7 +13,7 @@
 			name: 'Normal flow: under the limit',
 			steps: [
 				{ caption: 'A request arrives at the rate limiter, which identifies the caller by API key, user or IP.', moves: [{ from: 'client', to: 'gw' }] },
-				{ caption: "It atomically increments the caller's counter for the current window in Redis and reads the new count.", moves: [{ from: 'gw', to: 'redis', label: 'INCR' }] },
+				{ caption: "It runs one atomic check-and-update script in Redis: read the window's position, decide, and only then record the request.", moves: [{ from: 'gw', to: 'redis', label: 'INCR' }] },
 				{ caption: 'Under the limit: the request is forwarded to the API service.', moves: [{ from: 'gw', to: 'api' }] }
 			]
 		},

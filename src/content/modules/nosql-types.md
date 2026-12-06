@@ -2,8 +2,6 @@
 slug: nosql-types
 title: NoSQL types
 section: databases
-upgraded: true
-socratic: true
 readFirst:
   - relational-and-acid
   - consistency-patterns
@@ -13,287 +11,221 @@ sources:
     url: https://github.com/donnemartin/system-design-primer#nosql
     license: CC BY 4.0
     use: reworded
-  - id: ddia-models
-    title: Martin Kleppmann, Designing Data-Intensive Applications — Data Models and Query Languages
-    url: https://dataintensive.net/
-    license: All rights reserved
+  - id: wiki-nosql
+    title: Wikipedia, NoSQL
+    url: https://en.wikipedia.org/wiki/NoSQL
+    license: CC BY-SA 4.0
     use: reworded
-  - id: dynamo-paper
-    title: DeCandia et al., Dynamo — Amazon's Highly Available Key-value Store
-    url: https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
-    license: All rights reserved
-    use: reworded
-  - id: bigtable-paper
-    title: Chang et al., Bigtable — A Distributed Storage System for Structured Data
-    url: https://research.google/pubs/bigtable-a-distributed-storage-system-for-structured-data/
-    license: All rights reserved
+  - id: wiki-lsm
+    title: Wikipedia, Log-structured merge-tree
+    url: https://en.wikipedia.org/wiki/Log-structured_merge-tree
+    license: CC BY-SA 4.0
     use: reworded
 quiz:
-  - prompt: Compared with traditional ACID relational databases, what does the BASE model emphasize?
-    options:
-      - Strict serializable consistency at the cost of downtime during partitions
-      - Basic availability, soft state, and eventual consistency — favoring availability and horizontal scale
-      - Eliminating all replication across nodes
-      - Storing all data in a single SQL table
-    correct: 1
-    explanation: BASE stands for Basically Available, Soft state, Eventual consistency, prioritizing availability and partition tolerance over immediate global consistency.
-  - prompt: Which NoSQL family has the abstraction of a distributed hash table with O(1) lookups by key?
+  - prompt: Which NoSQL type is essentially a distributed hash table?
     options:
       - Graph database
       - Key-value store
-      - Wide-column store
+      - Wide column store
       - Document store
     correct: 1
-    explanation: Key-value stores like Redis and DynamoDB excel at O(1) reads and writes when you know the primary key.
-  - prompt: Which NoSQL family stores self-contained JSON/BSON aggregates and lets you query and index nested fields?
+    explanation: You get and put values by key, usually in O(1).
+  - prompt: What does a document store add over a key-value store?
+    options:
+      - Joins across documents
+      - The database understands the document's structure, so you can query and index fields inside it
+      - Strong consistency everywhere
+      - Fixed schemas
+    correct: 1
+    explanation: Values are JSON-like documents the database can look inside.
+  - prompt: Which type is designed for traversing relationships such as friends of friends?
     options:
       - Key-value store
-      - Document store
-      - Wide-column store
       - Graph database
+      - Wide column store
+      - Object store
     correct: 1
-    explanation: Document stores like MongoDB, CouchDB, and Firestore group an entity and its nested attributes into a single document.
-  - prompt: Why do wide-column stores like Cassandra and ScyllaDB sustain far higher write throughput than traditional B-tree relational databases?
+    explanation: Each hop follows a stored edge instead of running a join.
+  - prompt: What does BASE stand for?
     options:
-      - They skip writing data to disk
-      - They use an LSM-tree write path (append to commit log + in-memory memtable, flushed sequentially as immutable SSTables) instead of random in-place B-tree page updates
-      - They only run on one machine
-      - They forbid partition keys
+      - Batch, Async, Sharded, Eventual
+      - Basically available, soft state, eventual consistency
+      - Binary, Atomic, Serial, Exact
+      - Backup, Archive, Store, Erase
     correct: 1
-    explanation: Turning random writes into sequential appends via an LSM-tree eliminates random disk seek bottlenecks on write-heavy workloads.
-  - prompt: Why are graph databases like Neo4j much faster than SQL tables for 4-hop "friends of friends" or fraud-ring traversals?
+    explanation: It describes systems that favour availability over immediate consistency.
+  - prompt: In the worked example, a chat app partitions messages by channel_id only. Why do the largest channels become a problem?
     options:
-      - They compress JSON into CSV
-      - Index-free adjacency stores direct pointers between connected nodes, making each traversal hop O(1) instead of repeated O(log N) B-tree index joins
-      - They disable durability
-      - They keep all queries in the browser
+      - Cassandra cannot store large rows
+      - All of a channel's messages live in one partition on the same few nodes, which grows without bound and takes all that channel's traffic
+      - Messages are lost on compaction
+      - Reads need a join
     correct: 1
-    explanation: Following direct adjacency pointers avoids multiplying join fanout across huge B-tree join tables.
-  - prompt: In a document store like MongoDB, when should you reference another collection by ID instead of embedding an array inside the parent document?
+    explanation: Adding a time bucket to the partition key, such as (channel_id, day), caps partition size and spreads a busy channel over many partitions.
+  - prompt: Why does the messages table use a `timeuuid` clustering key instead of a random UUID?
     options:
-      - When the child array is bounded and always read with the parent (like 5 order line items)
-      - When the child array grows without bound (like 500,000 comments on a viral post) or is updated independently by many users
-      - Never; you should always embed everything in one document
-      - Always; embedding is deprecated in document stores
+      - A random UUID would repeat across channels
+      - The timestamp baked into a `timeuuid` makes rows sort in time order inside the partition, so "latest 50" is one ordered read
+      - "`timeuuid` takes less space than any other id"
+      - Only `timeuuid` can be a primary key in Cassandra
     correct: 1
-    explanation: Embedding unbounded arrays hits document size limits (e.g., 16 MB in MongoDB) and causes severe write amplification on every append.
-  - prompt: In most NoSQL databases, how do you model tables and handle relationships?
+    explanation: Cassandra stores rows sorted by clustering key, so the key's type decides the on-disk order; a time-ordered id makes the newest-50 query a single scan from one end.
+  - prompt: The team needs "messages in channel X between two dates" and "all messages by user Y". In a wide column store, what is the usual way to support the second query?
     options:
-      - Normalize into 3rd Normal Form and rely on ad hoc multi-table joins at query time
-      - Design schemas around known query access patterns, denormalize data for fast reads, and handle any remaining joins in application code
-      - Store every entity in a single global key
-      - Rely on the CDN to execute joins
+      - A join at read time
+      - A second table partitioned by user_id that the app writes to as well
+      - Scanning every partition
+      - It cannot be supported
     correct: 1
-    explanation: Query-first modeling and denormalization let NoSQL stores serve reads in a single partition lookup at the cost of maintaining duplicated data on writes.
+    explanation: You model one table per query and write to both; the data is duplicated on purpose.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import NoSqlShapes from '#lib/diagrams/NoSqlShapes.svelte';
 </script>
 
-"NoSQL" is not one kind of database — it is an umbrella term for **four completely different data models**: key-value, document, wide-column, and graph. Each gives up some of SQL's ad hoc join flexibility so it can be dramatically faster, simpler, or more horizontally scalable for one specific access pattern.
+"NoSQL" covers four quite different kinds of database: key-value, document, wide column and graph. Each gives up some of what a relational database offers, usually joins and multi-row transactions, to be very good at one access pattern at a scale one relational server cannot reach.
 
 ## What it is
 
-**<Term id="nosql">NoSQL</Term>** databases store data outside the rigid row-and-table relational model, choosing one of four specialized shapes: **key-value stores**, **document stores**, **wide-column stores**, or **graph databases**. <Src id="primer" /> Instead of normalizing data into third normal form and joining tables dynamically at read time, NoSQL systems flip the workflow: **you design your data model around your exact read queries**, <Term id="denormalization">denormalize</Term> data so a read hits one key or one partition, and handle any cross-entity joins in application code. <Src id="ddia-models" />
+Here is the problem. A chat app stores 2 billion messages a day. Writes arrive at about 23,000 a second and peak at 70,000, every read is "the latest 50 messages in this channel", and the service must keep taking writes when a whole data centre goes down. A single relational primary cannot take that write rate, and [sharding](/modules/federation-sharding-denormalization) it by hand means building routing, rebalancing and failover yourself. Most of what relational databases are good at, such as joins and ad hoc queries, this workload never uses.
 
-Historically, NoSQL systems were contrasted with <Term id="acid">ACID</Term> relational databases using the **<Term id="base">BASE</Term>** model, which leans toward availability (<Term id="ap">AP</Term>) over strict consistency (<Term id="cp">CP</Term>) during network partitions: <Src id="primer" />
+**<Term id="nosql">NoSQL</Term>** is the family of databases built for cases like this. They store data as keys and values, documents, wide rows, or graphs instead of tables joined by foreign keys. Data is usually [denormalized](/modules/federation-sharding-denormalization), any joins are done in application code, and most systems were built from the start to spread data across many machines. Many favour <Term id="eventual-consistency">eventual consistency</Term> over full <Term id="acid">ACID</Term> transactions, though that line has blurred: MongoDB and DynamoDB now offer multi-item transactions. <Src id="primer" /> <Src id="wiki-nosql" />
 
-- **Basically available:** Every non-failing node continues answering requests, even if some replicas are unreachable.
-- **Soft state:** Internal state may keep evolving in the background (through asynchronous <Term id="replication">replication</Term>, anti-entropy repair, or read repair) without new client input.
-- **<Term id="eventual-consistency">Eventual consistency</Term>:** Once writes stop, all replicas converge to the same value — typically within milliseconds.
+The properties of the classic NoSQL stores are often summed up as **<Term id="base">BASE</Term>**, a deliberate contrast with ACID: <Src id="primer" />
 
-That binary "SQL = ACID, NoSQL = BASE" divide has softened in modern production systems: DynamoDB and MongoDB now offer optional multi-item ACID transactions and <Term id="strong-consistency">strong consistency</Term>, while PostgreSQL offers `JSONB` columns with GIN indexes. Still, each database's underlying storage engine dictates what it excels at — and where it falls apart.
+- **Basically available**: the system keeps answering, even when some nodes fail.
+- **Soft state**: replicas may hold different values for a while, so the state can change without new input as replicas catch up.
+- **Eventual consistency**: if writes stop, all replicas converge on the same value.
+
+In [CAP theorem](/modules/cap-theorem) terms, BASE systems lean towards availability during a network partition. Many let you choose per request how much consistency to pay for.
 
 ## How it works
 
-### 1. Key-value stores (abstraction: distributed hash table)
-
-A **key-value store** maps an opaque key to an opaque value blob (`GET(key)`, `PUT(key, value)`, `DELETE(key)`), delivering **O(1)** point lookups in sub-millisecond to single-digit-millisecond time. <Src id="primer" /> Keys are distributed across nodes via <Term id="consistent-hashing">consistent hashing</Term> so the cluster scales out horizontally with almost no cross-node coordination. <Src id="dynamo-paper" />
-
-- **What it shines at:** Session tokens, user preferences, shopping carts, rate-limit counters, feature flags, and in-memory <Term id="cache">cache</Term> layers (Redis, Memcached, Amazon DynamoDB, etcd).
-- **What it gives up:** Because values are opaque (or lightly structured), you cannot run ad hoc queries like "find all users in Paris aged 25–34" without maintaining your own secondary lookup keys in application code.
-
-### 2. Document stores (abstraction: key-value store with queryable JSON/BSON values)
-
-A **document store** keeps an entire business aggregate — such as a product listing with specs, variants, and tags — inside one self-contained JSON or BSON document. <Src id="primer" /> Unlike a plain key-value store, the engine understands the internal structure of the document, letting you query and create secondary indexes on nested fields (e.g., `specs.battery_mah > 4000`). <Src id="ddia-models" />
-
-- **What it shines at:** Catalogs, content management systems, user profiles, and event payloads whose attributes vary from item to item (**schema-on-read** — new fields don't require `ALTER TABLE` migrations). Examples: MongoDB, CouchDB, Firestore.
-- **Locality advantage:** Fetching a single document reads one contiguous object from disk instead of joining five normalized SQL tables.
-- **What it gives up:** Multi-document joins (`$lookup`) and multi-document transactions across shards are slower and more fragile than single-node relational joins.
-
-### 3. Wide-column stores (abstraction: nested sorted map)
-
-A **wide-column store** (also called a column-family store) organizes data as a sparse, multi-dimensional sorted map: `partition_key -> clustering_key -> (column_name, value, timestamp)`. <Src id="primer" /> <Src id="bigtable-paper" /> The **partition key** determines _which server_ holds the row (via consistent hashing), and the **clustering key** determines the _physical sort order on disk_ within that partition.
-
-Under the hood, wide-column stores like Apache Cassandra, ScyllaDB, HBase, and Google Bigtable use **LSM-trees** (Log-Structured Merge-trees) rather than in-place B-trees: every write appends sequentially to a commit log and an in-memory **memtable**, which periodically flushes sequentially to disk as immutable **SSTables**. Because sequential disk appends avoid random disk seeks, a wide-column cluster absorbs **hundreds of thousands to millions of writes per second** across commodity nodes with linear <Term id="scalability">scalability</Term>.
-
-- **What it shines at:** Time-series telemetry, chat message history, activity feeds, IoT sensor logs, and write-heavy append workloads queried by `(partition_key, time_range)`.
-- **What it gives up:** You **must** query by the partition key. Querying on an unindexed column triggers a cluster-wide scatter-gather scan (`ALLOW FILTERING` in Cassandra), which destroys <Term id="tail-latency">tail latency</Term>. Supporting a new query pattern typically means creating a second denormalized table and writing to both.
-
-### 4. Graph databases (abstraction: nodes and typed directed edges)
-
-A **graph database** stores entities as **nodes** (vertices) and relationships as first-class **edges** (arcs), both carrying key-value properties. <Src id="primer" /> Its superpower is **index-free adjacency**: each node physically stores direct pointers to its connected neighbors. <Src id="ddia-models" />
-
-In a relational database, a 4-hop query ("find users within 4 degrees of a known fraudster who share a device or bank account") performs four self-joins on a massive edge table, paying repeated O(log N) B-tree index lookups that explode as fanout grows. With index-free adjacency, each hop follows a direct pointer in **O(1)** time — making traversal cost proportional only to the _size of the local neighborhood visited_, not the total size of the database.
-
-- **What it shines at:** Social networks, recommendation engines, fraud-ring detection, identity resolution, and permission/dependency graphs (Neo4j, Amazon Neptune, JanusGraph).
-- **What it gives up:** Graph databases are notoriously difficult to <Term id="sharding">shard</Term> cleanly across many machines (almost any partition cuts across edges, turning fast local pointer hops into slow network RPCs) and are poor fits for bulk tabular analytics.
-
 <NoSqlShapes />
 
-### Designing partition keys in wide-column stores
+The diagram puts the same small amount of data into all four shapes at once, as a preview; each section below takes one type in turn and explains how it stores and finds that data.
 
-<SocraticStep
-	label="Design a Cassandra partition key for chat history"
-	prompt="You are storing 50 billion chat messages in Cassandra / ScyllaDB. Your main read query is: 'Fetch the latest 50 messages in `channel_id = 918`.' Active channels receive millions of messages over several years. Which `PRIMARY KEY` design avoids both scatter-gather reads AND unbounded multi-gigabyte partitions?"
-	options={[
-		'`PRIMARY KEY ((channel_id, bucket_month), message_id)` with `CLUSTERING ORDER BY (message_id DESC)`',
-		'`PRIMARY KEY (message_id)`',
-		'`PRIMARY KEY (channel_id, message_id)` with no time bucket'
-	]}
-	correct={0}
-	nudge="With `PRIMARY KEY (message_id)`, messages for channel 918 scatter across every node in the cluster. With `PRIMARY KEY (channel_id, message_id)`, all 5 years of messages for a busy channel pile into ONE giant partition that grows forever. How do you keep each partition bounded while still reading a channel's newest messages from a single node?"
-	devilsAdvocate={{
-		prompt: 'What happens if a channel only had 10 messages this month and the user asks for the latest 50 messages?',
-		options: [
-			'The application reads 10 rows from the current month’s bucket, sees fewer than 50, and issues one fast follow-up query to `(channel_id, previous_month)` — a tiny price to keep every partition safely under ~100 MB',
-			'Cassandra automatically joins all 12 months in memory'
-		],
-		correct: 0,
-		note: 'Composite partition keys `(entity_id, time_bucket)` bound partition size while preserving single-node sequential range reads.'
-	}}
->
+### Key-value stores
 
-Grouping by `(channel_id, bucket_month)` puts all messages for one channel in a given month on **one partition**, physically sorted by `message_id DESC` (using time-ordered Snowflake/TimeUUID IDs). Reading the latest 50 messages is a single sequential slice on one node, while monthly bucketing prevents any busy channel from growing into a multi-gigabyte "wide partition" that causes compaction stalls and OOM crashes. <Src id="bigtable-paper" />
+The model is a hash table: `put(key, value)`, `get(key)`, `delete(key)`. The database does not look inside the value, so it can store and serve it in O(1), from memory or SSD. Some stores keep keys sorted, which lets you fetch a range of keys efficiently. Key-value stores suit simple, fast-changing data such as sessions, counters, feature flags, and the [cache](/modules/cache-strategies-and-eviction) layer in front of other databases. Anything beyond lookup by key, such as "all sessions for user 42", has to be built by the application, for example by maintaining a second key that lists them. The [key-value store walkthrough](/modules/key-value-store) builds one of these from scratch. <Src id="primer" />
 
-</SocraticStep>
+Examples: Redis (in memory), Amazon DynamoDB, etcd, RocksDB (embedded).
 
-### Embedding vs. referencing in document stores
+### Document stores
 
-<SocraticStep
-	label="Embed or reference in a document store?"
-	prompt="You are building an e-commerce + social app on MongoDB (16 MB max document size). You have two relationships: (A) an `Order` with 3–10 `line_items`, and (B) a viral `Post` that can accumulate 500,000 `comments`. How should you model both?"
-	options={[
-		'Embed `line_items` inside the `Order` document (bounded, always read together), and store `comments` in a separate `comments` collection referencing `post_id` (unbounded, paginated)',
-		'Embed both `line_items` and all 500,000 `comments` inside their parent documents for maximum read speed',
-		'Put `line_items` in a separate collection and embed all 500,000 `comments` inside `Post`'
-	]}
-	correct={0}
-	nudge="Ask two questions: (1) Is the child list strictly bounded in size? (2) Is it always fetched and updated together with the parent? What happens to a single 16 MB document when 500,000 users append comments concurrently?"
-	devilsAdvocate={{
-		prompt: 'Suppose you embed `shipping_address` inside `Order` AND also store it on `User`. If the user later moves to a new city and edits their `User` profile, should historical `Order` documents update?',
-		options: [
-			'No — an order is a point-in-time snapshot, so embedding `shipping_address` inside `Order` is actually a feature, not a consistency bug',
-			'Yes — every historical receipt should rewrite its shipping address'
-		],
-		correct: 0,
-		note: 'Embedding shines for bounded 1-to-few aggregates and point-in-time snapshots; referencing shines for unbounded 1-to-many or many-to-many relationships.'
-	}}
->
+A document store is a key-value store where the value is a document, usually JSON or a binary form of it, and the database understands its structure. You can query on fields inside documents (`{ "address.city": "Osaka" }`), build indexes on them, and update a single field. A document holds everything about one object, so an order with its line items and shipping address is one document read in one go, instead of three tables joined. Documents in the same collection can have different fields, which suits data whose shape changes often or varies per record, such as product catalogues with different attributes per category. <Src id="primer" />
 
-In document stores, **embed** when the child data is bounded, owned by the parent, and read together (like order line items or a point-in-time address snapshot). **Reference** by ID when the child list is unbounded (comments, followers), updated independently by many writers, or shared across many parents. <Src id="ddia-models" />
+The cost is relationships between documents. If many orders reference one customer, you either copy customer fields into each order (fast reads, updates must touch every copy) or store an id and do a second lookup, effectively a join in code.
 
-</SocraticStep>
+Examples: MongoDB, Couchbase, Firestore, Amazon DocumentDB.
+
+### Wide column stores
+
+The model is a nested map: **row key → (column name → value)**. Columns are grouped in *column families*, the closest thing to a table. Each row can have different columns, often thousands, and each value carries a timestamp used for versioning and for resolving conflicting writes. <Src id="primer" />
+
+In Cassandra's version, the primary key has two parts. The **<Term id="partition-key">partition key</Term>** is hashed with [consistent hashing](/modules/consistent-hashing) to decide which nodes store the row; the **clustering columns** sort rows within that partition on disk. So "all messages in channel 7, newest first" is one partition read sequentially, which is extremely fast. Bigtable and HBase keep row keys in sorted order instead, so you can scan a range of keys. <Src id="primer" />
+
+Under the hood most wide column stores use an **<Term id="lsm-tree">LSM tree</Term>**. Writes go to an append-only commit log and an in-memory table, which is flushed to an immutable sorted file when it fills. Background *compaction* merges files. Writes never update data in place, so they are sequential and fast; a read may have to check several files, which [Bloom filters](/modules/probabilistic-data-structures) keep cheap, since a few bits per key can say a key is definitely absent and the file is skipped without a read. <Src id="wiki-lsm" /> These stores are built for very large datasets, high write rates and high availability. The engine underneath is covered in [storage engines](/modules/storage-engines). <Src id="primer" />
+
+The rule of data modelling is **one table per query**. You list your queries first, then design a table whose partition key and sort order answer each one with a single partition read. A second query pattern usually means a second table holding the same data, written by the application at the same time.
+
+Examples: Apache Cassandra, ScyllaDB, HBase, Google Bigtable.
+
+### Graph databases
+
+The model is a graph: nodes are records, edges are relationships, and both can carry properties. Each node stores direct references to its neighbours, so following a relationship costs about the same however big the graph is, unlike a join, which must search an index. That makes many-hop questions practical: friends of friends who like jazz, how a fraudulent card connects to others, which services depend on a failing one. <Src id="primer" />
+
+Graph databases are weaker at scanning or aggregating the whole dataset and are harder to spread across machines, because cutting a graph into shards cuts edges.
+
+Examples: Neo4j (query language Cypher), Amazon Neptune, JanusGraph.
+
+### Tunable consistency
+
+Leaderless stores (no single node is in charge, so a client may write to any replica) such as Cassandra and Dynamo-style systems keep each item on N replicas and let each request choose how many must answer. If a write waits for W replicas and a read asks R replicas, then when **R + W > N** the read set and the write set must overlap, so at least one replica in every read has the latest write. With N = 3, W = 2 and R = 2, that **<Term id="quorum">quorum</Term>** rule holds and the system tolerates one replica being down for both reads and writes. With W = 1 and R = 1, it is faster and more available but may return stale data. See [consistency patterns](/modules/consistency-patterns).
 
 ## Worked example
 
-You are designing the storage layer for a real-time team messaging platform (like Discord or Slack) with **50 million daily active users**. At peak load, users send **200,000 messages per second**, and each message record (IDs, sender, timestamp, UTF-8 body, metadata) averages **500 bytes**.
+The chat app: **2 billion messages a day** (about 23,000/s on average, **70,000/s** at peak), each a row of about 500 bytes. Reads are "latest 50 in a channel", about 200,000/s. Data is kept for one year. We use Cassandra with replication factor 3 across three availability zones. This is the message history of a [chat system](/modules/chat-system).
 
-**Step 1, size the write throughput.** Before picking a database, calculate the raw incoming write bandwidth at peak.
+**Step 1, volume.** 2 billion × 500 bytes = **1 TB a day**, about 365 TB a year, and 1.1 PB with three replicas before compression. At roughly 2 TB of data per node, that is around 550 nodes, or fewer with compression. This is the scale at which a wide column store pays off.
 
-<Checkpoint
-	prompt="At 200,000 messages/second with an average message size of 500 bytes, how many megabytes per second (MB/s) of raw message data arrive at peak?"
-	answer={100}
-	unit="MB/s"
-	tolerance={0.05}
-	nudge="Multiply `200,000 messages/s × 500 bytes` to get bytes/s, then divide by `1,000,000` (1 MB) to get MB/s."
-	explanation="`200,000 × 500 = 100,000,000 bytes/s = 100 MB/s` of raw writes — roughly `8.64 TB/day` (or `~26 TB/day` with 3x replication)!"
-/>
+**Step 2, first schema.**
 
-**Step 2, match each access pattern to the right store (polyglot persistence).** One database will not serve every requirement cleanly:
+```sql
+CREATE TABLE messages (
+  channel_id bigint, message_id timeuuid, user_id bigint, body text,
+  PRIMARY KEY ((channel_id), message_id)
+) WITH CLUSTERING ORDER BY (message_id DESC);
+```
 
-- **Message history (`200,000 writes/s`, `~8.6 TB/day`, queried by `(channel_id, latest 50)`):** A **wide-column store** (Cassandra or ScyllaDB) with `PRIMARY KEY ((channel_id, bucket_10d), message_id)` and `CLUSTERING ORDER BY (message_id DESC)`. Its LSM-tree absorbs 100 MB/s of sequential appends across a horizontally sharded ring, and reading a channel's latest 50 messages is a single-partition range slice.
-- **Online presence, typing indicators, and unread counts (`1M+ ops/s`, tiny ephemeral state):** An in-memory **key-value store** (Redis Cluster) with TTLs and atomic `HINCRBY` counters.
-- **Billing, workspaces, and role permissions (low write volume, strict <Term id="acid">ACID</Term> integrity, complex relational queries):** Stay on **PostgreSQL**! Never abandon relational SQL for the parts of your system that genuinely need foreign keys and multi-row transactions.
+The `timeuuid` type is a UUID with the timestamp baked into its leading bits, so ids sort in time order; a random UUID would scatter messages at random through the partition instead. This is the trade-off [unique ID generation](/modules/unique-id-generation) weighs.
 
-**Step 3, handle what you gave up.** Because Cassandra cannot run ad hoc full-text search across all channels (`WHERE body LIKE '%budget%'`), message writes are asynchronously streamed (via Kafka) into a dedicated **search engine** (Elasticsearch / OpenSearch) to power full-text search without touching the write-optimized message store.
+"Latest 50" is one partition read, sorted newest first. But the biggest channel gets **5,000 messages a minute**, about **7 million a day**, which at 500 bytes each adds over **3.5 GB every day**. Its single partition grows by that much each day forever, always lives on the same 3 nodes, and every compaction of it gets slower. A partition key with unbounded growth is the classic Cassandra mistake.
+
+**Step 3, bucket the partition.** Change the key to `PRIMARY KEY ((channel_id, day), message_id)`. Each partition now holds at most one day, about 3.5 GB for the busiest channel and kilobytes for most. Reading the latest 50 asks today's bucket first and falls back to yesterday's if it has fewer than 50. Busy channels now spread over a new set of nodes each day. For the very largest channels, bucket by hour.
+
+**Step 4, consistency choice.** Writes at `LOCAL_QUORUM` wait for 2 of 3 replicas, so the slowest of the two has to answer before the client hears back; reads at `LOCAL_QUORUM` read 2 of 3. Since 2 + 2 > 3, a user always sees their own message after sending it, and because the quorum is *local* to each zone, the cluster keeps writing during the loss of a whole zone. Using `ONE` for both removes the second round trip and could show a message, then hide it on refresh, then show it again, because read and write replica sets no longer have to overlap.
+
+**Step 5, a second query.** Moderators need "all messages by user Y this week". The `messages` table cannot answer that without scanning every partition. Following one table per query, the app also writes each message to `messages_by_user`, keyed `((user_id, week), message_id)`. Writes double to 200,000/s at peak and storage doubles for that table, in exchange for a single-partition read. If the two writes can diverge, a *logged batch* makes both happen or neither: Cassandra writes the whole batch to a log on one replica first, so a crash halfway through can be replayed or dropped as a unit rather than leaving one table updated.
 
 ## In the real world
 
-- **Discord (MongoDB -> Cassandra -> ScyllaDB):** Discord originally stored messages in MongoDB, migrated to Cassandra when trillions of messages outgrew a single replica set's RAM and write capacity, and later migrated from Cassandra to **ScyllaDB** (a C++ Cassandra-compatible wide-column store) to eliminate JVM garbage-collection <Term id="tail-latency">tail-latency</Term> pauses and add request coalescing for hot channels.
-- **Amazon DynamoDB:** Born from Amazon's 2007 Dynamo paper <Src id="dynamo-paper" />, DynamoDB blends key-value and wide-column concepts (`Partition Key` + optional `Sort Key`). On Prime Day, DynamoDB routinely serves **100+ million requests per second** with single-digit millisecond p99 latency because every query targets a known partition key.
-- **Fraud detection and social graphs (Neo4j, LinkedIn Liquid):** Payment processors and social networks maintain graph stores alongside relational ledgers so they can traverse 3–6 hops of shared credit cards, IP addresses, and device fingerprints in milliseconds to block coordinated fraud rings before checkout completes.
-- **PostgreSQL + `JSONB`:** Many startups reach for MongoDB for "schema flexibility," only to discover two years later that they need joins and transactions. Postgres `JSONB` with GIN indexes gives you document-style flexibility inside an ACID relational engine — making SQL the safer default until you hit a genuine horizontal write-scale or multi-hop graph bottleneck.
+- **Redis.** In-memory key-value store with data structures (strings, hashes, lists, sorted sets, streams). Persistence is `appendonly yes` for a log of writes, with `appendfsync everysec` (the default) risking about a second of writes on a crash, or RDB snapshots on a schedule. Redis Cluster splits keys into 16,384 hash slots.
+- **Amazon DynamoDB.** Managed key-value and document store. Each item has a partition key and optional sort key; a single partition serves up to 3,000 read units and 1,000 write units a second, so a hot partition key throttles even when the table has spare capacity. Reads are eventually consistent by default; `ConsistentRead=true` costs twice as much. Global secondary indexes give extra query patterns, updated asynchronously.
+- **MongoDB.** Document store with secondary indexes on any field, an aggregation pipeline, and multi-document transactions since 4.0. The write concern `w: "majority"` (the default since 5.0) waits for a majority of the replica set; read concern `"majority"` returns only majority-committed data. A single document is capped at 16 MB.
+- **Apache Cassandra.** Wide column store with tunable consistency per query (`ONE`, `QUORUM`, `LOCAL_QUORUM`, `ALL`). Replication is set per keyspace, for example `NetworkTopologyStrategy` with 3 replicas per data centre. The documentation recommends keeping partitions under about 100 MB, and `compaction` strategies (size-tiered, leveled, time-window) trade write cost against read cost; time-window compaction suits time-series data with a TTL.
 
 ## Trade-offs
 
-| Family      | Core abstraction         | Excels at                                   | Struggles with                                | Real-world examples             |
-| ----------- | ------------------------ | ------------------------------------------- | --------------------------------------------- | ------------------------------- |
-| Key-value   | Distributed hash table   | O(1) lookups by key, sub-ms caching, TTLs   | Queries by non-key attributes, range joins    | Redis, Memcached, DynamoDB      |
-| Document    | Queryable JSON/BSON tree | Flexible nested aggregates, schema-on-read  | Cross-document joins, unbounded nested arrays | MongoDB, CouchDB, Firestore     |
-| Wide-column | Nested sorted map (LSM)  | Massive write throughput, time-range slices | Ad hoc filters (`ALLOW FILTERING`), updates   | Cassandra, ScyllaDB, Bigtable   |
-| Graph       | Nodes + direct edge ptrs | Deep multi-hop traversals (friends, fraud)  | Horizontal sharding, bulk tabular analytics   | Neo4j, Amazon Neptune           |
+| Type | Great at | Weak at | Examples |
+|---|---|---|---|
+| Key-value | Fast lookups by key | Queries by anything else | Redis, DynamoDB |
+| Document | Flexible, nested objects read together | Relationships across documents | MongoDB, Couchbase |
+| Wide column | Huge, write-heavy data, reads by partition | Ad hoc queries, aggregates | Cassandra, HBase |
+| Graph | Multi-hop relationship queries | Whole-dataset scans, sharding | Neo4j, Neptune |
 
-- **Query flexibility vs. horizontal write scale:** SQL lets you invent new `JOIN` and `GROUP BY` queries next quarter without migrating data. NoSQL trades that ad hoc flexibility for predictable single-partition latency at massive scale — meaning new query patterns often require building a new denormalized table and backfilling it.
-- **Read speed vs. write amplification (denormalization):** Duplicating a user's display name into 500 posts makes reading a feed one lookup, but renaming that user triggers 500 background updates and brief inconsistency.
-- **Polyglot persistence vs. operational complexity:** Running Postgres + Redis + Cassandra + Elasticsearch + Neo4j gives each workload an ideal engine, but every extra database adds another on-call failure mode, backup pipeline, and data-sync lag. Add a specialized NoSQL store only when the access pattern genuinely demands it.
+- Most give up joins and multi-row transactions for scale, speed or flexibility, and the application takes on the work.
+- You design the schema around your queries, so a new query pattern can mean a new table and a backfill.
+- Tunable consistency is a feature and a trap: weaker settings are faster but let users see stale data.
 
 ## Interview tips
 
-- **Never just say "I'll use NoSQL."** Always name the exact **family**, a concrete **engine**, and the **primary key / access pattern**: e.g., *"A wide-column store like Cassandra/ScyllaDB keyed by `((channel_id, bucket_10d), message_id)` to absorb 200k writes/s and serve recent-message slices in one partition read."*
-- **Default to relational SQL unless you can justify leaving it:** Show maturity by saying *"Billing and user accounts stay in Postgres for ACID; only the 200k/s append-only message history moves to a wide-column store."*
-- **Call out partition-key pitfalls:** Proactively mention **hot partitions** (celebrity keys) and **unbounded partitions** (solved with time bucketing or write salting).
-- **Explain how you handle what you gave up:** If you pick a wide-column or key-value store, state how you handle secondary search (async CDC to Elasticsearch), cross-entity joins (in application code or precomputed views), and eventual consistency (read-your-own-writes or UI tolerance).
+- Name the type, not just "NoSQL": "a wide column store like Cassandra for the message history, partitioned by channel and day".
+- Justify it with the access pattern: lookup by key, a document read whole, a time range in a partition, or relationship hops.
+- State the partition key and check it for unbounded growth and hot keys.
+- Say how you handle what you gave up: joins in the app, duplicate tables per query, eventual consistency in the UI.
 
 **Common mistakes:**
 
-- **Choosing Cassandra or DynamoDB for ad hoc reporting** with arbitrary `WHERE` filters across unindexed columns.
-- **Picking a low-cardinality partition key** (like `status` or `country`), funneling 80% of cluster traffic onto one hot shard.
-- **Embedding unbounded arrays** (comments, audit logs, followers) inside a single MongoDB document.
-- **Assuming NoSQL means "no schema"** — NoSQL still has a schema, it is just enforced in application code and tightly coupled to your query patterns.
+- Choosing a partition key that grows forever or concentrates traffic, such as `channel_id` alone for a chat app.
+- Expecting ad hoc queries to work. A filter on a column that is not part of the key scans the whole cluster or is refused.
+- Treating "NoSQL" as one thing and comparing it to SQL as a whole, instead of choosing a specific type for a specific access pattern.
+- Using `ONE` for both reads and writes and then being surprised that users do not see their own writes.
 
 ## Common follow-up questions
 
-### Why do wide-column stores like Cassandra handle massive write throughput much better than traditional B-tree relational databases?
+### How do you do a join in a NoSQL database?
 
-<FollowUpProbe>
+Mostly, you avoid needing one. Embed related data in the same document or partition when it is read together, duplicate fields that are read often, and keep one table per query. When you must combine data, fetch from both in application code, which is fine for small sets and expensive for big ones. If most of your queries are joins, that is a sign the data belongs in a relational database.
 
-Traditional relational databases update **B+ tree** pages in place on disk, which turns high-concurrency random inserts into random disk I/O and page splits. Wide-column stores (Cassandra, ScyllaDB, HBase, Bigtable) use **LSM-trees**: incoming writes simply append sequentially to an on-disk commit log and insert into an in-memory **memtable**, which is later flushed sequentially to immutable **SSTables** and merged in the background (compaction). Combined with leaderless consistent-hashing partitioning across dozens of nodes, write throughput scales nearly linearly as you add machines.
+### What is a hot partition and how do you fix it?
 
-</FollowUpProbe>
+One partition key that gets far more traffic than the rest, for example one celebrity's feed or today's date as a key. Because all its data lives on the same few replicas, those nodes saturate while others idle, and in DynamoDB the partition gets throttled. Fix it by adding a component to the key, such as a time bucket or a random suffix from 0 to 9, and reading all suffixes when needed, or by caching the hot item.
 
-### What is a "hot partition" in DynamoDB or Cassandra, and how do you fix it?
+### Why are writes so fast in Cassandra?
 
-<FollowUpProbe>
+Because a write is an append to the commit log plus an insert into an in-memory table, with no read and no in-place update. Sorting and merging happen later in compaction. That makes writes sequential I/O, so a node can take tens of thousands per second. The cost moves to reads, which may consult several files, and to compaction, which uses background disk and CPU.
 
-A **hot partition** happens when a skewed partition key sends a disproportionate share of reads or writes to a single node/shard (for example, partitioning tweets by `author_id` when a celebrity with 50M followers posts, or partitioning by `date` so all of today's writes hit one node). You fix write hot partitions with **key salting / write sharding** (appending a random suffix `0..K-1`, e.g., `channel_id#3`, and scattering writes across `K` partitions, then merging `K` partitions on read) and fix read hot partitions by placing an in-memory **cache** (Redis/DAX) or **request coalescing** in front of the hot key.
+### Can NoSQL databases do transactions?
 
-</FollowUpProbe>
-
-### When should you embed data inside a document vs. reference it by ID in a document store like MongoDB?
-
-<FollowUpProbe>
-
-**Embed** when the child relationship is strictly **bounded** (one-to-few, like 3–10 line items on an order), always read together with the parent, or represents a point-in-time snapshot that should not mutate later. **Reference** by ID into a separate collection when the child list is **unbounded** (comments on a viral post, IoT readings), updated concurrently by many users, or shared across many parents — avoiding the 16 MB document cap and rewrite amplification.
-
-</FollowUpProbe>
-
-### Why shouldn't you default to NoSQL for a new greenfield application?
-
-<FollowUpProbe>
-
-Early-stage products change their query patterns constantly. Relational databases (like PostgreSQL) let you normalize data once, preserve strong ACID invariants, and answer brand-new queries later simply by adding an index — plus `JSONB` already covers semi-structured attributes. Adopting a NoSQL store too early locks you into query-specific denormalized tables, shifts join and consistency complexity into application code, and adds operational overhead long before you ever hit a single-node SQL scaling wall.
-
-</FollowUpProbe>
+Some, within limits. MongoDB has multi-document ACID transactions, DynamoDB has `TransactWriteItems` for up to 100 items, and Cassandra has lightweight transactions (`IF NOT EXISTS`, using Paxos, the [consensus protocol](/modules/consensus-and-leader-election) that makes replicas agree) for compare-and-set on one partition, at several times the latency of a normal write. None are designed for every request to be a big transaction; if that is your workload, use SQL.
 
 ## Go deeper
 
-- [Martin Kleppmann: Designing Data-Intensive Applications (Chapter 2, Data Models and Query Languages)](https://dataintensive.net/): the definitive comparison of relational, document, and graph data models, plus when locality and denormalization win.
-- [DeCandia et al.: Dynamo — Amazon's Highly Available Key-value Store (SOSP 2007)](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): the foundational paper behind consistent hashing, sloppy quorums, and modern key-value / wide-column systems.
-- [Discord Engineering: How Discord Stores Trillions of Messages](https://discord.com/blog/how-discord-stores-trillions-of-messages): real-world case study walking through MongoDB -> Cassandra -> ScyllaDB, partition bucketing, and hot-partition coalescing.
+- [Dynamo: Amazon's Highly Available Key-value Store (SOSP 2007)](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): the paper behind leaderless replication, quorums and vector clocks.
+- [Bigtable: A Distributed Storage System for Structured Data (OSDI 2006)](https://research.google/pubs/bigtable-a-distributed-storage-system-for-structured-data/): the original wide column design, with sorted row keys and SSTables.
+- [Cassandra: Data modeling](https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/index.html): the query-first method, partition sizing and denormalized tables, worked through.
+- [Discord: How Discord stores trillions of messages](https://discord.com/blog/how-discord-stores-trillions-of-messages): a real chat history on Cassandra then ScyllaDB, with channel-and-bucket partitioning and hot-partition fixes.

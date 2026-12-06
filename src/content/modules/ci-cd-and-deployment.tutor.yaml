@@ -120,7 +120,7 @@ probes:
           correct: 0
     correct: 1
     devilsAdvocate:
-      prompt: 'Doesn''t deploying ten times a day mean ten times as many chances to break things?'
+      prompt: "Doesn't deploying ten times a day mean ten times as many chances to break things?"
       options:
         - 'Yes; failures rise with deploy count'
         - 'No; small changes fail less and undo fast'
@@ -227,7 +227,7 @@ probes:
     angle: explain
     difficulty: hard
     type: choice
-    prompt: 'Why compare the canary''s error rate with the old version at the same time, rather than with a fixed threshold?'
+    prompt: "Why compare the canary's error rate with the old version at the same time, rather than with a fixed threshold?"
     options:
       - text: 'A fixed threshold is too hard to configure'
         misconceptionTag: config-hard
@@ -241,7 +241,7 @@ probes:
       - text: 'Old versions always have a higher error rate'
         misconceptionTag: old-worse
         followUp:
-          prompt: 'Is the old version''s rate a baseline, or always worse?'
+          prompt: "Is the old version's rate a baseline, or always worse?"
           options:
             - 'A baseline'
             - 'Always worse'
@@ -345,7 +345,7 @@ probes:
             - 'No, slower'
             - 'Yes, faster'
           correct: 0
-      - text: 'Turn off the widget''s flag, then fix it calmly'
+      - text: "Turn off the widget's flag, then fix it calmly"
     correct: 2
     microExplanation: 'A flag is a kill switch for one feature: off in seconds, no deploy, and the healthy parts of the release stay live.'
     referenceAnchor: how-it-works
@@ -355,7 +355,7 @@ probes:
     angle: connect
     difficulty: standard
     type: choice
-    prompt: 'A release sent 40,000 welcome emails with a wrong link. Why can''t a rollback fix this?'
+    prompt: "A release sent 40,000 welcome emails with a wrong link. Why can't a rollback fix this?"
     options:
       - text: 'The emails are already sent; only a fix forward helps'
       - text: 'Rollbacks only work with blue-green deployments'

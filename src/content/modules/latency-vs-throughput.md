@@ -2,8 +2,6 @@
 slug: latency-vs-throughput
 title: Latency vs throughput
 section: start-here
-upgraded: true
-socratic: true
 readFirst:
   - performance-vs-scalability
 sources:
@@ -26,6 +24,21 @@ sources:
     title: Wikipedia, Network throughput
     url: https://en.wikipedia.org/wiki/Network_throughput
     license: CC BY-SA 4.0
+    use: reworded
+  - id: tail-at-scale
+    title: The Tail at Scale (Dean and Barroso, CACM 2013), Google
+    url: https://research.google/pubs/the-tail-at-scale/
+    license: cited
+    use: reworded
+  - id: kafka-producer-configs
+    title: Producer Configs, Apache Kafka
+    url: https://kafka.apache.org/40/generated/producer_config.html
+    license: cited
+    use: reworded
+  - id: nginx-http-core
+    title: Module ngx_http_core_module, NGINX
+    url: https://nginx.org/en/docs/http/ngx_http_core_module.html
+    license: cited
     use: reworded
 quiz:
   - prompt: A service handles 2,000 requests per second, and each request takes 50 ms. What is 2,000 requests per second?
@@ -89,9 +102,6 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import LatencyThroughput from '#lib/diagrams/LatencyThroughput.svelte';
 	import QueueWalkthrough from '#lib/diagrams/QueueWalkthrough.svelte';
 </script>
@@ -129,13 +139,11 @@ In system design terms: **requests in flight = throughput × latency**. If each 
 
 ### Latency grows as a system fills up
 
->
-
 A server at 30% load answers almost at once, because a new request rarely finds another one ahead of it. At 90% load, a new request usually arrives while others are being served and has to wait. A handy rule of thumb from simple queueing models is:
 
-_average latency ≈ service time / (1 − utilisation)_
+*average latency ≈ service time / (1 − utilisation)*
 
-where service time is how long the work itself takes and <Term id="utilisation">utilisation</Term> is the fraction of time the server is busy. At 50% busy, latency is twice the service time. At 90%, ten times. At 99%, a hundred times. Real systems differ in the details, but the shape, a curve that bends sharply upward as you approach 100%, holds almost everywhere. That is why pushing a system to full utilisation is the usual way to get high throughput _and_ bad latency.
+where service time is how long the work itself takes and <Term id="utilisation">utilisation</Term> is the fraction of time the server is busy. At 50% busy, latency is twice the service time. At 90%, ten times. At 99%, a hundred times. Real systems differ in the details, but the shape, a curve that bends sharply upward as you approach 100%, holds almost everywhere. That is why pushing a system to full utilisation is the usual way to get high throughput *and* bad latency. Adding capacity is the cure: a second server doubles the slots, so the queue drains and latency falls back toward the service time even though each request is no faster.
 
 <QueueWalkthrough />
 
@@ -152,7 +160,7 @@ Handy metrics, as the Primer lists them: <Src id="primer-numbers" />
 - Read sequentially from SSD at 1 GB/s
 - Read sequentially from main memory at 4 GB/s
 - 6-7 world-wide round trips per second
-- 2,000 round trips per second within a data center
+- 2,000 round trips per second within a data centre
 
 [Back-of-the-envelope numbers](/modules/back-of-the-envelope) has the full table and shows how to use it.
 
@@ -172,26 +180,15 @@ From 50% to 90% busy, throughput rose by 80% but average latency rose by 400%. T
 
 **Step 3, size the fleet.** To keep p99 under 100 ms, aim for average latency of roughly 25 ms, which means about 60% busy, or 480 requests/s per server. At 4,000 requests/s that is 4,000 / 480 ≈ **9 servers**, and 10 or 11 to survive losing one. Sizing from the throughput ceiling alone (4,000 / 800 = 5 servers) would have met the throughput number and blown the latency target.
 
-**Step 4, check with Little's law.**
+**Step 4, check with Little's law.** Ten servers at 4,000 requests/s run at 400 per server, which is 50% busy, so step 2's rule gives about 10 ms / (1 − 0.5) = 20 ms each. Then 4,000 × 0.02 = **80 requests are in flight** across the fleet. Of those, only 4,000 × 0.01 s = **40 are being served** on a core at any moment (40 of 80 cores, matching 50% busy); the other 40 are waiting in queues, which is why latency (20 ms) is double the service time (10 ms). Running at 50% instead of the 60% plan is the headroom for losing a server. Keep the two numbers apart: requests in flight count everything in the system, utilisation counts only the slots doing work.
 
-<Checkpoint
-	prompt="Apply Little's law first: at 4,000 req/s and 20 ms (0.02 s) average latency, how many requests are in flight across the fleet?"
-	answer={80}
-	unit="requests"
-	tolerance={0.05}
-	nudge="Little's law is `in_flight = throughput × latency`. Multiply 4,000 req/s by 0.02 s."
-	explanation="4,000 × 0.02 = 80 requests in flight (40 actively running on cores, 40 waiting in queues)."
-/>
-
-Ten servers at 4,000 requests/s run at 400 per server, which is 50% busy, so step 2's rule gives about 10 ms / (1 − 0.5) = 20 ms each. Then 4,000 × 0.02 = **80 requests are in flight** across the fleet. Of those, only 4,000 × 0.01 s = **40 are being served** on a core at any moment (40 of 80 cores, matching 50% busy); the other 40 are waiting in queues, which is why latency (20 ms) is double the service time (10 ms). Running at 50% instead of the 60% plan is the headroom for losing a server. Keep the two numbers apart: requests in flight count everything in the system, utilisation counts only the slots doing work.
-
-**Step 5, fan-out.** The web page that calls this API also calls 19 other backends in parallel, each with a 1% chance of a slow (p99) response. The chance all 20 are fast is 0.99^20 ≈ 0.82, so about **18% of page loads** hit at least one slow backend. To make the page's p99 good, each backend needs a much better tail, for example p99.9, or the page needs a fix such as <Term id="hedged-requests">hedged requests</Term>: send a duplicate request to a second replica if the first has not answered within the p95 time, and take whichever answer comes first.
+**Step 5, fan-out.** The web page that calls this API also calls 19 other backends in parallel, each with a 1% chance of a slow (p99) response. The chance all 20 are fast is 0.99^20 ≈ 0.82, so about **18% of page loads** hit at least one slow backend. To make the page's p99 good, each backend needs a much better tail, for example p99.9, or the page needs a fix such as <Term id="hedged-requests">hedged requests</Term>: send a duplicate request to a second replica if the first has not answered within the p95 time, and take whichever answer comes first, one of the timeout and retry techniques in [handling failure](/modules/handling-failure).
 
 ## In the real world
 
-- **Google's "The Tail at Scale".** Dean and Barroso's paper showed that in a service fanning out to 100 servers, a 1-in-100 slow server makes 63% of user requests slow, and described hedged and tied requests as fixes. Google's search and Bigtable use these to cut tail latency at the cost of a few percent more load.
-- **Kafka producer batching.** Kafka trades latency for throughput through two settings: `linger.ms` (how long the producer waits to fill a batch; it has long defaulted to 0 and is 5 ms in recent versions) and `batch.size` (default 16 KB). Raising `linger.ms` to 10 to 50 ms often multiplies throughput, and adds that much latency to each message.
-- **Nginx and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. Nginx enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency.
+- **Google's "The Tail at Scale".** Dean and Barroso's paper showed that in a service fanning out to 100 servers, a 1-in-100 slow server makes 63% of user requests slow, and described hedged and tied requests as fixes. Google's search and Bigtable use these to cut tail latency at the cost of a few percent more load. <Src id="tail-at-scale" />
+- **Kafka producer batching.** Kafka trades latency for throughput through two settings: `linger.ms` (how long the producer waits to fill a batch; it has long defaulted to 0 and is 5 ms in recent versions) and `batch.size` (default 16 KB). Raising `linger.ms` to 10 to 50 ms often multiplies throughput, and adds that much latency to each message; [batch and stream processing](/modules/batch-and-stream-processing) tunes the same trade-off in pipelines. <Src id="kafka-producer-configs" />
+- **NGINX and TCP's Nagle algorithm.** Nagle's algorithm batches small TCP writes to save packets, which adds latency to interactive traffic. NGINX enables `tcp_nodelay` on keep-alive connections by default to turn it off, choosing latency over a little network efficiency. <Src id="nginx-http-core" />
 - **Service level objectives.** Google's SRE practice writes latency targets as percentiles with a throughput context, such as "99% of requests under 300 ms, measured over 28 days", and alerts when the error budget burns too fast. Prometheus histograms and the `histogram_quantile` function are the common way to compute those percentiles.
 
 ## Trade-offs
@@ -200,7 +197,7 @@ Ten servers at 4,000 requests/s run at 400 per server, which is 50% busy, so ste
 - **Queues** absorb bursts and keep throughput steady, but every item waiting in the queue adds latency. [Queues and back-pressure](/modules/queues-and-back-pressure) covers how to keep them bounded.
 - **Running hot** (high utilisation) gets the most work out of each server but makes latency spiky. Leaving headroom costs money and buys predictable latency.
 - **Parallelism** (more servers or threads) raises throughput. It only lowers latency when one request can be split across them.
-- **Caching** and **moving data closer** (a <Term id="cdn">CDN</Term>, a replica in the user's region) lower latency, and often raise throughput too because the slow backend does less work.
+- **Caching** and **moving data closer** (a <Term id="cdn">CDN</Term>, a replica in the user's region) lower latency, and often raise throughput too because the slow backend does less work; [content delivery networks](/modules/cdn) covers the edge case.
 - **Hedged requests** cut tail latency but add load, so cap them at a few percent of traffic.
 
 ## Interview tips
@@ -222,35 +219,19 @@ Ten servers at 4,000 requests/s run at 400 per server, which is 50% busy, so ste
 
 ### How would you lower latency without hurting throughput?
 
-<FollowUpProbe>
-
 Remove work rather than reorder it: cache hot results, add an index, move data closer to users with a CDN or regional replica, and cut sequential round trips by batching or parallelising calls within one request. These shrink service time, which lowers latency and, by Little's law, raises throughput for the same number of workers.
-
-</FollowUpProbe>
 
 ### Why does latency spike long before CPU reaches 100%?
 
-<FollowUpProbe>
-
 Because arrivals are bursty. Even at 70% average load, short bursts briefly exceed capacity and build a queue, and the closer the average gets to 100%, the longer those queues take to drain. Other shared resources (a connection pool, a lock, disk I/O) can also saturate before CPU does.
-
-</FollowUpProbe>
 
 ### What is the difference between p99 and maximum latency, and which should you target?
 
-<FollowUpProbe>
-
 p99 is the latency that 99% of requests beat; the maximum is the single worst request, often a garbage-collection pause or a retry, and it is too noisy to target. Most teams set objectives on p99 or p99.9 and investigate the maximum only when it is part of a pattern.
-
-</FollowUpProbe>
 
 ### When is it right to trade latency for throughput?
 
-<FollowUpProbe>
-
 When nobody is waiting on each individual item: log shipping, analytics pipelines, email sending, bulk imports. There, large batches and deep queues are cheap. For anything a user is waiting on, keep batches small and queues short.
-
-</FollowUpProbe>
 
 ## Go deeper
 

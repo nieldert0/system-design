@@ -475,7 +475,7 @@ capstone:
       prompt: 'Six new pods stay Pending for 4 minutes every morning. What helps most?'
       options:
         - 'Keep spare node capacity, or scale nodes early'
-        - 'Lower each pod''s CPU request to 0.1'
+        - "Lower each pod's CPU request to 0.1"
         - 'Remove the readiness probe so pods start sooner'
       correct: 0
       explanation: 'Pods wait for nodes; headroom or scheduled node scaling closes the gap. Faking requests just overpacks nodes.'

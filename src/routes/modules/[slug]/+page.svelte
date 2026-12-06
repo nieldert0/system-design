@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { setContext } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { findModule, neighbours, written } from '#lib/content.js';
-	import { allModules } from '#lib/outline.js';
+	import { findModule, neighbours } from '#lib/content.js';
 	import { SITE_NAME } from '#lib/site.js';
 	import { sectionIcon } from '#lib/icons.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
@@ -82,11 +81,7 @@
 <svelte:head><title>{data.meta.title} · {SITE_NAME}</title></svelte:head>
 
 {#snippet modLink(mod: { slug: string; title: string })}
-	{#if written.has(mod.slug)}
-		<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug: mod.slug })}>{mod.title}</a>
-	{:else}
-		<span class="text-ink-10">{mod.title}<span class="sr-only"> (planned)</span></span>
-	{/if}
+	<a class="underline underline-offset-2" href={resolve('/modules/[slug]', { slug: mod.slug })}>{mod.title}</a>
 {/snippet}
 
 <article class="relative max-w-[68ch]">
@@ -206,10 +201,10 @@
 
 	{#if !nav.next}
 		<div class="mt-8 rounded-lg bg-raised p-5 text-sm shadow-card">
-			<p class="text-ink-12">That's everything written so far.</p>
+			<p class="text-ink-12">You've reached the end of the outline.</p>
 			<p class="mt-1 text-ink-11">
-				{allModules.length - written.size} more modules are planned.
-				<a class="underline underline-offset-2" href={resolve('/')}>See the roadmap</a>
+				Pick a timeline on the <a class="underline underline-offset-2" href={resolve('/study-plan')}>study plan</a>, or go back to the
+				<a class="underline underline-offset-2" href={resolve('/')}>start</a>.
 			</p>
 		</div>
 	{/if}

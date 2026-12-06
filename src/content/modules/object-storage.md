@@ -2,8 +2,6 @@
 slug: object-storage
 title: Object storage
 section: databases
-upgraded: true
-socratic: true
 readFirst:
   - sql-vs-nosql
   - cdn
@@ -17,250 +15,194 @@ sources:
     title: The System Design Primer, SQL tuning (avoid storing large BLOBs)
     url: https://github.com/donnemartin/system-design-primer#sql-tuning
     license: CC BY 4.0
-    use: copied
-  - id: wiki-s3
-    title: Wikipedia, Amazon S3
-    url: https://en.wikipedia.org/wiki/Amazon_S3
-    license: CC BY-SA 4.0
     use: reworded
   - id: wiki-erasure
     title: Wikipedia, Erasure code
     url: https://en.wikipedia.org/wiki/Erasure_code
     license: CC BY-SA 4.0
     use: reworded
-  - id: wiki-block
-    title: Wikipedia, Block-level storage
-    url: https://en.wikipedia.org/wiki/Block-level_storage
-    license: CC BY-SA 4.0
+  - id: aws-s3-prefix
+    title: "Best practices design patterns: optimizing Amazon S3 performance"
+    url: https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html
+    license: cited
     use: reworded
 quiz:
-  - prompt: What is object storage?
+  - prompt: How is an object addressed in object storage?
     options:
-      - A relational database tuned for storing very large rows
-      - Whole objects addressed by key, with metadata, in a flat namespace
-      - A virtual disk that is attached to a single virtual machine
-      - An in-memory cache that spills to disk when it gets full
+      - By a path in a directory tree on one disk
+      - By a key in a flat namespace inside a bucket
+      - By a row id in a table
+      - By a block number
     correct: 1
-    explanation: S3, Google Cloud Storage and Azure Blob Storage all store whole objects under keys in buckets.
-  - prompt: Where should user-uploaded photos usually live?
+    explanation: Slashes in keys look like folders, but the namespace is flat.
+  - prompt: How do you change part of a large object?
     options:
-      - In a BLOB column in the main database
-      - In object storage, with the key in the database
-      - On the local disk of the app server that got them
-      - In Redis, so they can be served quickly
+      - Seek and overwrite the bytes in place
+      - Write a whole new version of the object
+      - Append with a SQL UPDATE
+      - Lock the object first
     correct: 1
-    explanation: Avoid storing large BLOBs in the database; store the location of the object instead.
-  - prompt: How do you change one byte of a 2 GB object?
+    explanation: Objects are immutable; a PUT replaces the whole object.
+  - prompt: Why use a pre-signed URL for uploads?
     options:
-      - Seek to the byte and overwrite it in place
-      - Write a new version of the whole object
-      - Run an UPDATE statement against the bucket
-      - Append a patch that the store merges later
+      - To encrypt the file
+      - So the client uploads straight to object storage with short-lived permission, without the file passing through your servers
+      - To make the file public forever
+      - To compress the upload
     correct: 1
-    explanation: Objects are written whole. Data that changes in small pieces belongs in a database or on a block device.
-  - prompt: How can clients upload large files without passing them through your servers?
+    explanation: Your API grants permission; the bytes go directly to the storage service.
+  - prompt: Where should a 50 MB video live, and where should its metadata live?
     options:
-      - Stream them over a WebSocket to the app server
-      - Use a short-lived pre-signed URL for one key
-      - Give every client the bucket's access keys
-      - Make the bucket publicly writable for uploads
+      - Both in the database
+      - The video in object storage, its key, owner and size in the database
+      - Both in object storage
+      - The video in the database, the metadata in object storage
     correct: 1
-    explanation: A pre-signed URL grants time-limited permission for one operation on one key, signed by your server.
-  - prompt: Why do large stores use erasure coding instead of three full copies?
+    explanation: Store the location of large objects, not the bytes, in the database.
+  - prompt: In the worked example, users upload 2 million photos a day at an average of 3 MB, with 4 resized versions adding 1 MB in total. About how much new storage is that per month?
     options:
-      - Similar durability for much less raw disk
-      - It makes every single read faster
-      - It removes the need for spare disks
-      - It lets objects be edited in place
-    correct: 0
-    explanation: Splitting an object into data and parity fragments survives several lost disks at around 1.4× overhead instead of 3×.
-  - prompt: Why is a 5 GB video uploaded with multipart upload?
+      - About 24 TB
+      - About 240 TB
+      - About 2.4 TB
+      - About 2.4 PB
+    correct: 1
+    explanation: 2 million × 4 MB = 8 TB a day, × 30 ≈ 240 TB a month.
+  - prompt: In the worked example, why does putting a CDN in front of the bucket cut the egress bill so sharply?
     options:
-      - A failed part is retried alone and parts go in parallel
-      - Object stores refuse any request larger than 1 MB
-      - It compresses the video before it is stored
-      - It makes the object editable after upload
-    correct: 0
-    explanation: Parts upload in parallel and independently, so a dropped connection costs one part, not the whole file.
+      - CDNs compress images to zero bytes
+      - With a 95% hit ratio, only 5% of downloads reach object storage, and CDN delivery is cheaper per GB than direct egress
+      - Object storage stops charging when a CDN is used
+      - The CDN stores the database too
+    correct: 1
+    explanation: Most reads are served from edge caches, so origin traffic falls by 20 times.
+  - prompt: Photos older than 90 days are almost never viewed. Why move them to an infrequent-access class with a lifecycle rule rather than straight to an archive class?
+    options:
+      - Archive classes do not exist
+      - Old photos still get occasional views, and archive classes add hours of restore delay and retrieval fees, while infrequent-access stays instant
+      - Infrequent-access is more durable
+      - Lifecycle rules only support one class
+    correct: 1
+    explanation: Cheaper storage classes trade storage price against retrieval time and cost; pick by how the data is read.
 ---
 
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
-	import SocraticStep from '#lib/components/SocraticStep.svelte';
-	import Checkpoint from '#lib/components/Checkpoint.svelte';
-	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PresignedUploadFlow from '#lib/diagrams/PresignedUploadFlow.svelte';
 </script>
 
-Object storage is where large files live: images, videos, backups, logs, data-lake tables. It is cheap, very durable and scales almost without limit, but you cannot edit an object in place, and each request is slower than a local disk. Knowing where those limits bite is what separates "put it in S3" from a design that works.
+Object storage keeps files as whole objects under a key, in a service that scales to any size and replicates for you. It is where user uploads, media, backups and [data-lake files](/modules/batch-and-stream-processing) belong, rather than in your database or on your web servers' disks.
 
 ## What it is
 
-**<Term id="object-storage">Object storage</Term>** keeps data as whole objects. Each object has its data, some metadata and a unique key, and lives in a flat namespace (a bucket) rather than a folder tree. Amazon S3, Google Cloud Storage and Azure Blob Storage are common examples, and MinIO and Ceph offer the same model on your own hardware. <Src id="wiki-obj" />
+Here is the problem. Users upload photos to your app. If you save them on the web server's disk, the next request may hit a different server that does not have the file, the disk fills up, and when the server dies the photos die with it. If you store them as `BLOB` columns in the database (a binary large object, an opaque pile of bytes the database stores and returns but cannot index or query by field), a 3 MB photo makes a row thousands of times bigger than normal rows, backups and replicas balloon, and the database's memory, which should be holding hot rows, fills with image bytes. The Primer's advice is to avoid storing large BLOBs and store *where to get the object* instead. <Src id="primer" />
 
-It helps to place it next to the other two kinds of storage: <Src id="wiki-block" />
+**<Term id="object-storage">Object storage</Term>** is that place. It keeps data as **objects**: the bytes, some metadata (content type, size, custom tags), and a unique **key**. Objects live in a **bucket**, a flat namespace rather than a folder tree. A key like `photos/2026/11/abc.jpg` looks like a path, but the slashes are just characters; the service shows them as folders for convenience. Amazon S3, Google Cloud Storage and Azure Blob Storage are the common services, and MinIO and Ceph provide the same model on your own hardware. <Src id="wiki-obj" />
 
-- **Block storage** is a raw disk (an EBS volume, a local SSD). One machine mounts it, a filesystem or database sits on top, and any byte can be rewritten. Lowest <Term id="latency">latency</Term>, but tied to one host and sized in advance.
-- **File storage** (NFS, EFS) shares a folder tree between machines, with locks, renames and partial writes. Convenient, but hard to scale to billions of files.
-- **Object storage** gives up in-place edits, renames and real directories in exchange for an HTTP API, practically unlimited size and very high durability.
+It differs from the other two kinds of storage you meet:
 
-The "folders" you see in a bucket browser are an illusion: `photos/2026/cat.jpg` is one key that happens to contain slashes, and the console groups keys by prefix. Renaming a "folder" means copying and deleting every object under it.
+- **Block storage** (a disk or a cloud volume such as EBS) gives a server raw blocks to put a filesystem on. Fast and editable in place, but attached to one machine at a time.
+- **File storage** (NFS, EFS) gives a shared filesystem with directories and in-place edits, shared by a few servers.
+- **Object storage** gives an HTTP API to whole objects, reachable from anywhere, with practically unlimited capacity, but no in-place edits and higher latency per request.
 
 ## How it works
 
-### The API: put, get, delete, list
+### The API
 
-You `PUT` an object under a key, `GET` it back by key (optionally a byte range), `DELETE` it, and `LIST` keys by prefix. There is no in-place edit: to change an object you write a new one under the same key, which replaces it whole. Metadata such as content type, cache headers and custom tags travel with the object. <Src id="wiki-obj" />
+You `PUT` an object under a key, `GET` it back by key, `DELETE` it, and `LIST` keys by prefix. There is no in-place edit: to change an object you write a new one under the same key, which replaces it. With **versioning** turned on, the old version is kept and can be restored. <Src id="wiki-obj" />
 
-Databases should not hold large files. Avoid storing large BLOBs, store the location of where to get the object instead. <Src id="primer" /> The database row keeps the key, size, owner and checksum; the bytes live in the bucket.
+`GET` supports byte ranges (`Range: bytes=0-1048575`), so a video player can stream part of a file. This is what makes [video streaming](/modules/video-streaming) possible from a bucket. Large uploads use **<Term id="multipart-upload">multipart upload</Term>**: split the file into parts (for example 100 MB each), upload them in parallel and retry only the parts that fail, then ask the service to stitch them together into one object.
 
-Since late 2020, S3 gives strong read-after-write consistency: once a `PUT` returns, any `GET` or `LIST` sees the new object. Older guides describe eventual consistency for overwrites and listings; that changed, but other stores and S3-compatible systems may still differ, so check before you rely on it. <Src id="wiki-s3" />
+Since December 2020, S3 gives strong read-after-write consistency: once a `PUT` succeeds, every `GET` and `LIST` sees it. Older guides warning about eventual consistency on S3 are out of date. Google Cloud Storage and Azure Blob are also strongly consistent for object reads.
 
-### Durability: replication and erasure coding
+### Durability
 
-Behind the API, the service splits and copies each object across many disks and, in most regions, across several data centers (availability zones). That is how providers quote durability figures such as eleven nines (99.999999999%) per year. <Src id="wiki-s3" />
+Behind the API, the service stores each object redundantly across many disks, racks and, by default, several data centres (availability zones), a building block of [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery). Some systems keep full copies; most large ones use **<Term id="erasure-coding">erasure coding</Term>**, which splits an object into, say, 10 data fragments plus 4 parity fragments spread over 14 disks. Any 10 fragments can rebuild the object, so it survives losing 4 disks while using 1.4 times the space, against 3 times for three full copies. Background processes check fragments and repair lost ones continuously. That is how S3 is designed for 99.999999999% (eleven nines) durability: store 10 million objects and you would expect to lose one about every 10,000 years. <Src id="wiki-obj" /> <Src id="wiki-erasure" />
 
-The simple way is <Term id="replication">replication</Term>: three full copies, so three disks can hold the object and two can fail. It costs 3× the raw disk. Large stores mostly use **erasure coding** instead. The object is cut into *k* data fragments and the system computes *m* parity fragments; any *k* of the *k + m* rebuild the object. With 10 data and 4 parity fragments, any 4 can be lost, and the overhead is 14 / 10 = 1.4×. <Src id="wiki-erasure" />
+Durability is not availability. The same S3 Standard class is designed for 99.99% availability, so requests can briefly fail even though no data is lost, and clients retry.
 
-The trade is CPU and repair traffic: reading a lost fragment back means fetching *k* others and recomputing. That is fine for large, rarely rewritten objects, which is exactly what object storage holds.
+### The upload flow
 
-### Uploads: pre-signed URLs and multipart
+Uploads should not stream through your application servers, which would tie up a worker for the whole upload and pay for the bandwidth twice. Instead, the client uploads straight to the bucket with a **<Term id="presigned-url">pre-signed URL</Term>**: a URL that carries a signature granting one specific operation, such as `PUT` to one key, until a short expiry.
 
-Sending every upload through your app servers wastes their bandwidth and memory. Instead, a typical upload flow:
-
-1. The client asks your API for permission to upload.
-2. The API checks who the user is and returns a short-lived **pre-signed URL** for one key.
+1. The client asks your API for permission to upload, sending the file type and size.
+2. The API checks the user may upload, picks a key such as `uploads/{user_id}/{uuid}.jpg`, and returns a pre-signed `PUT` URL valid for about 15 minutes.
 3. The client uploads the file directly to object storage.
-4. The API saves the key and metadata in the database (after the client confirms, or when the bucket emits an "object created" event).
-5. Reads go through a <Term id="cdn">CDN</Term> with object storage as the origin.
+4. The client, or an event from the bucket, tells the API the upload finished; the API saves the key, owner and size in the database.
+5. Reads go through a [CDN](/modules/cdn), with the bucket as the <Term id="origin-server">origin</Term>.
 
 <PresignedUploadFlow />
 
-A pre-signed URL embeds the operation, the key, an expiry and a signature made with your server's credentials. Whoever holds it can do that one thing until it expires, so keep expiries short (minutes) and never sign a key the user chose freely.
+The bucket can send an event on each new object (S3 Event Notifications to a queue or a function), which is the usual way to start processing such as resizing images or transcoding video, in a [message queue](/modules/queues-and-back-pressure) worker.
 
-Large files use **multipart upload**: the client splits the file into parts, uploads them in parallel, and then asks the store to stitch them into one object. A dropped connection costs one part, not the whole file. On S3, parts are at least 5 MB (except the last), and one upload can have up to 10,000 parts. <Src id="wiki-s3" /> Abandoned multipart uploads still take space until you abort them, so add a lifecycle rule that cleans them up.
+### Storage classes and lifecycle
 
-### Storage classes, lifecycle and versioning
-
-Not all data is read equally often. Storage classes trade storage price against retrieval cost and speed: a hot class for data read daily, an infrequent-access class that is cheaper to keep but charges per retrieval, and archive classes (such as S3 Glacier) that are cheapest to keep but can take minutes to hours to restore. **Lifecycle rules** move objects between classes by age, for example "after 30 days go to infrequent access, after a year go to archive, after seven years delete". <Src id="wiki-s3" />
-
-**Versioning** keeps every past version of an object when it is overwritten or deleted. It protects against bugs and ransomware that overwrite data, at the cost of paying to store old versions, so pair it with a rule that expires non-current versions after a while.
-
-<SocraticStep
-	label="Predict the bill"
-	prompt="A team moves 500 TB of logs to the archive class to save money. A month later, an incident review needs to scan all of them twice. What surprises them?"
-	options={[
-		'Archive retrieval is slow and charged per GB, so the scans cost more than the savings',
-		'Archive objects are deleted after 30 days, so the logs are gone',
-		'Nothing, because archive classes cost less for every operation'
-	]}
-	correct={0}
-	nudge="Cheap to keep is one half of the price. What does it cost to get the data back out?"
-	devilsAdvocate={{
-		prompt: 'So should logs never go to an archive class?',
-		options: [
-			'Archive data you rarely read; keep the recent window hot',
-			'Never archive; standard storage is always cheaper overall'
-		],
-		correct: 0,
-		note: 'Most log reads hit the last few weeks. Keep that window in a hot class, archive the rest, and budget for the rare full restore.'
-	}}
->
-
-Colder classes are cheaper per GB-month because the provider expects you not to read the data. They charge for retrieval, often have a minimum storage duration, and archive tiers need a restore step before you can read at all. Pick the class from the read pattern, not only from the size.
-
-</SocraticStep>
+Not all data is read equally, so services offer **<Term id="storage-class">storage classes</Term>** that trade price per GB against retrieval time and fees. On S3, roughly: Standard (instant, about $0.023 per GB-month in us-east-1), Standard-IA, the infrequent-access class (instant, about half the storage price, plus a per-GB retrieval fee and a 30-day minimum), and the Glacier classes (from milliseconds to 12 hours to retrieve, down to about $0.001 per GB-month for Deep Archive). **Lifecycle rules** move objects between classes or delete them by age automatically, for example "after 90 days move to IA, after a year delete".
 
 ## Worked example
 
-A photo-sharing app gets 10 million uploads a day, averaging 2 MB each after resizing.
+A photo-sharing app gets **2 million uploads a day**, averaging **3 MB** each. Each photo also gets 4 resized versions, which add about **1 MB** in total. Viewers download **100 million** images a day, mostly the 200 KB feed size.
 
-- New data per day: 10,000,000 × 2 MB = 20,000,000 MB = **20 TB** (using 1 TB = 1,000,000 MB).
-- New data per year: 20 TB × 365 = **7,300 TB**, about 7.3 PB.
+**Step 1, storage growth.** 2 million × 4 MB = **8 TB a day**, about **240 TB a month**, nearly 3 PB a year. In a database that would be impossible; in a bucket it is just a larger bill. At about $0.023 per GB-month, the first month's 240 TB costs about $5,500 a month to keep, and each month adds another $5,500 to the monthly bill.
 
-<Checkpoint
-	prompt="If the store kept three full copies of every object, how many TB of raw disk would one day of uploads use?"
-	answer={60}
-	unit="TB"
-	tolerance={0}
-	nudge="Multiply one day of logical data by the number of copies."
-	explanation="20 TB × 3 copies = 60 TB of raw disk per day."
-/>
+**Step 2, upload traffic.** 2 million a day is 23 per second on average, perhaps **100 per second** at peak. Through the API servers, that is 100 × 3 MB = 300 MB/s of uploads, with each upload holding a worker for several seconds on a slow phone connection. With pre-signed URLs, the API only handles 100 small JSON requests a second, and the bytes go straight to the bucket.
 
-With 10 + 4 erasure coding, the same day uses 20 TB × 1.4 = **28 TB**, saving 32 TB of disk every day while surviving four lost fragments instead of two lost copies. That is why providers can sell durable storage cheaply.
+**Step 3, read traffic.** 100 million × 200 KB = **20 TB a day** downloaded. Served directly from S3, internet *egress*, the traffic leaving the cloud provider for the open internet, is around $0.09 per GB for the first tiers, so about **$1,800 a day**. With a CDN in front and a 95% <Term id="hit-ratio">hit ratio</Term>, only 1 TB a day goes from the bucket to the CDN, and transfer from S3 to CloudFront is free. Most of the 20 TB is served by the CDN at lower per-GB prices for this volume, and users get images from a nearby edge in tens of milliseconds instead of a cross-continent fetch.
 
-Now the request side. If the average photo is viewed 50 times, that is 500 million `GET`s a day, or 500,000,000 / 86,400 ≈ **5,800 reads per second** on average, more at peak. Object stores handle that, but each request is billed and each one is tens of milliseconds away. A <Term id="cdn">CDN</Term> in front with a 95% <Term id="hit-ratio">hit ratio</Term> cuts origin reads to about 290 per second and serves the rest from edges near users.
+**Step 4, cooling data.** Analytics show photos older than 90 days get under 1% of views. A lifecycle rule moves them to Standard-IA, roughly halving their storage cost. Archive classes would be cheaper still, but a user scrolling back to a 2-year-old photo would wait hours, so archive is only for raw originals nobody views, and backups.
 
-Finally, the lifecycle. Most photos are viewed in their first week. A rule that moves photos older than 90 days to an infrequent-access class cuts the per-GB price of most of the 7.3 PB, while recent photos stay hot.
+**Step 5, the metadata.** The database holds one row per photo, about 200 bytes: `id, user_id, key, width, height, created_at`. 2 million rows a day is 400 MB a day, trivial for PostgreSQL. Listing a user's photos is an indexed database query, not a bucket `LIST`, which is slow and paged at 1,000 keys per call.
 
 ## In the real world
 
-- **Amazon S3** launched in 2006 and became the default model; Google Cloud Storage, Azure Blob Storage, Cloudflare R2 and MinIO all speak an S3-compatible API, so the same client code often works against each. <Src id="wiki-s3" />
-- **Data lakes** keep tables as Parquet files in buckets and query them with engines such as Spark, Trino or Athena. Table formats like Apache Iceberg and Delta Lake add transactions on top, because the store itself only offers whole-object writes.
-- **Backups and databases** use object storage as the cheap durable tier: Postgres write-ahead log archiving, snapshot exports and many streaming systems' tiered storage all push older data to buckets.
-- **Public-bucket leaks** are a common breach: a bucket left world-readable exposes everything in it. Providers now block public access by default, and serving through a CDN with signed URLs keeps the bucket itself private.
+- **Amazon S3.** Designed for eleven nines of durability across at least three availability zones (for most classes). Request rates scale per *prefix*: at least 3,500 `PUT`/`POST`/`DELETE` and 11,000 `GET` requests a second per prefix, so very hot workloads spread keys across prefixes. Single `PUT` up to 5 GB, multipart up to 5 TB per object with up to 10,000 parts. Pre-signed URLs last up to 7 days when signed with long-term credentials. Block Public Access is on by default for new buckets. <Src id="aws-s3-prefix" />
+- **Google Cloud Storage.** Classes Standard, Nearline (30-day minimum), Coldline (90 days) and Archive (365 days), all with millisecond access, unlike Glacier's slower tiers; the colder classes charge more per retrieval instead. Signed URLs last up to 7 days. Dual-region and multi-region buckets replicate across regions.
+- **Azure Blob Storage.** Hot, cool, cold and archive tiers; archive blobs must be "rehydrated", taking up to 15 hours at standard priority. Redundancy is chosen per account: LRS (3 copies in one data centre), ZRS (across zones) or GRS (to a second region). Shared Access Signatures play the role of pre-signed URLs.
+- **MinIO and Ceph.** Self-hosted object storage with an S3-compatible API. MinIO uses erasure coding across drives with a configurable parity setting, so you choose how many drives can fail; it is common on-premises and in Kubernetes.
 
 ## Trade-offs
 
-- **Cheap and durable at any scale,** but higher <Term id="latency">latency</Term> per request than a local disk or a database row, and every request is billed.
-- **Whole-object writes only.** Fine for media, backups and logs, wrong for data that changes in small pieces; put that in a database or on block storage.
-- **Simple key lookups.** Listing by prefix works, but searching by owner, date or tag needs the database or an index you maintain.
-- **Storage classes** trade a lower monthly price for slower or pricier retrieval; the wrong class for the read pattern costs more, not less.
-- **Replication vs erasure coding.** Copies are simple and fast to repair; erasure coding saves most of the disk but costs CPU and repair traffic.
-- **Direct uploads** take load off your servers but move trust to the URL you sign, so expiries, key choice and size limits matter.
+- **Cheap and durable at any scale,** but higher <Term id="latency">latency</Term> per request, often tens of milliseconds for the first byte, than a local disk or a database row.
+- **Whole-object writes only.** Fine for media, backups and data files written once, wrong for data that changes in small pieces, such as a database's files or a log being appended.
+- **Simple key lookups.** Listing and searching are slow and limited; keep an index in your database.
+- **Storage classes** trade lower cost per GB for slower or pricier retrieval and minimum storage periods.
+- **Egress costs money.** Storing a file is cheap; serving it to the internet repeatedly can cost far more than storing it, which is why a CDN goes in front.
 
 ## Interview tips
 
-- Any time users upload media, put it in object storage and the key in the database.
-- Use pre-signed URLs so big files skip your servers, and multipart for anything large.
-- Put a CDN in front for reads, and use lifecycle rules to move old data to colder classes.
-- Do the size math: uploads per day × average size, then decide copies vs erasure coding and hot vs cold.
+- Whenever users upload media, put it in object storage and the key in the database, and say so early.
+- Use pre-signed URLs so large files skip your servers, and multipart upload for big files.
+- Put a CDN in front for reads, and estimate egress with the hit ratio.
+- Mention lifecycle rules to cold classes when data ages, with the retrieval-time catch.
 
 **Common mistakes:**
 
-- Storing images as BLOBs in the main database.
-- Saving uploads on an app server's local disk, which breaks <Term id="stateless">stateless</Term> scaling.
-- Treating a bucket like a filesystem: renaming "folders" or appending to a log object.
-- Archiving data that is still read often, then paying more to retrieve it.
+- Storing images or videos as BLOBs in the database, bloating backups, replicas and memory.
+- Making a bucket public to serve files, instead of keeping it private behind a CDN or signed URLs.
+- Using bucket `LIST` as a query engine ("all photos by user 42") instead of a database index.
+- Choosing an archive class for data users may open on demand, then discovering restores take hours.
 
 ## Common follow-up questions
 
-### How do you keep the database and the bucket in sync?
+### How do you serve private files, like invoices, through a CDN?
 
-<FollowUpProbe>
+Keep the bucket private and let only the CDN read it (CloudFront origin access control, for example). Then give users either a short-lived signed URL or a signed cookie for the CDN, issued by your API after it checks they own the file; the cookie carries the same signature in a header the browser sends automatically on every request, which lets a page load many private images without minting a URL per image. The CDN still caches the bytes, but nobody can fetch them without a valid signature.
 
-Treat the bucket as the source of bytes and the database as the source of truth about which objects matter. Write the object first under a fresh key, then commit the database row; if the row never commits, the object is an orphan that a cleanup job can delete later. Many teams also listen for "object created" events from the bucket to mark uploads complete, and use lifecycle rules to remove uploads that never got a row.
+### How would you build object storage yourself?
 
-</FollowUpProbe>
+Split it into a metadata service and data nodes. The metadata service maps each key to the locations of its fragments and is a replicated, partitioned database, often using [consistent hashing](/modules/consistent-hashing) on the key. Data nodes store fragments with erasure coding across failure domains. Writes go to the data nodes first and become visible once the metadata entry is committed, and background scrubbers find and repair missing fragments.
 
-### Why not put user photos on a shared filesystem like NFS?
+### How do you stop users uploading huge or malicious files?
 
-<FollowUpProbe>
+Constrain the pre-signed request: S3 pre-signed `POST` policies can enforce a maximum `content-length-range` and a content type, and the URL expires quickly. Upload into a quarantine prefix, scan and validate the file (type, size, malware) in a worker triggered by the upload event, and only then move it to the public prefix and mark it ready in the database.
 
-It works at small scale, but shared filesystems struggle with billions of files, cost more per GB, and live in one region. Object storage gives HTTP access that a CDN can cache, built-in durability across data centers and per-object permissions through signed URLs. Use a filesystem when software needs real file semantics such as locks, renames and partial writes.
+### What happens if the client uploads but never calls the API to confirm?
 
-</FollowUpProbe>
-
-### How do you prevent abuse of pre-signed upload URLs?
-
-<FollowUpProbe>
-
-Sign only after you have authenticated the user, choose the key on the server (for example a random ID under the user's prefix), and keep the expiry short. Restrict the content type and maximum size in the signed policy where the store supports it. After upload, scan or validate the file before marking it live, because the client could send anything.
-
-</FollowUpProbe>
-
-### How do you serve private files through a CDN?
-
-<FollowUpProbe>
-
-Keep the bucket private and let only the CDN read from it. The app then gives users signed CDN URLs or signed cookies that expire, so the edge checks the signature before serving. This keeps cache hits fast while still letting you revoke access by letting the signatures expire.
-
-</FollowUpProbe>
+You get orphaned objects that cost money but are never referenced. Handle it by recording a pending row when issuing the URL, confirming via the bucket's upload event rather than trusting the client, and running a lifecycle rule that deletes objects in the uploads prefix after a day unless they were moved. Incomplete multipart uploads also need a lifecycle rule (`AbortIncompleteMultipartUpload`), because their parts are billed.
 
 ## Go deeper
 
-- [Amazon S3 User Guide, Uploading objects using presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/PresignedUrlUploadObject.html): the canonical direct-upload pattern.
-- [Amazon S3 User Guide, Multipart upload overview](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html): part sizes, limits and cleanup.
-- [Amazon S3 strong consistency announcement](https://aws.amazon.com/s3/consistency/): what changed in 2020 and what it guarantees.
-- [Wikipedia, Erasure code](https://en.wikipedia.org/wiki/Erasure_code): the math behind cheap durability.
+- [Amazon S3: Optimizing performance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html): per-prefix request limits, byte-range fetches and parallel uploads.
+- [Amazon S3: Sharing objects with presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html): how pre-signed URLs are created, how long they last, and who can use them.
+- [Google Cloud Storage: Storage classes](https://cloud.google.com/storage/docs/storage-classes): what each class costs in minimum duration and retrieval, with availability figures.
+- [Building and operating a pretty big storage system called S3 (All Things Distributed)](https://www.allthingsdistributed.com/2023/07/building-and-operating-a-pretty-big-storage-system.html): how S3 handles durability, heat and scale, from its engineering lead.
