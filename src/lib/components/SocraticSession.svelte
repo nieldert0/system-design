@@ -1,5 +1,12 @@
 <script lang="ts">
 	import { displayOrder } from '#lib/shuffle.js';
+	import {
+		capstoneResult,
+		correctOutcome,
+		pickCapstoneProbes,
+		pickNextStep as pickStep,
+		tellMeOutcome
+	} from '#lib/tutor-session.js';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
 	import { mastery } from '#lib/mastery-state.svelte.js';
@@ -74,6 +81,8 @@
 		| { kind: 'integrative'; stageIndex: number; stage: CapstoneStage };
 	let inCapstone = $state(false);
 	let capstoneQueue = $state<CapstoneItem[]>([]);
+	// Varies the questions and option order on each retake, also across reloads.
+	let capstoneAttempt = $state(Math.floor(Math.random() * 1000));
 	let capstoneIdx = $state(0);
 	let capstoneInput = $state('');
 	let capstoneCorrect = $state(0);
@@ -81,9 +90,9 @@
 	let capstoneIntegrativeMissed = $state(false);
 	let capstoneSummary = $state<{ passed: boolean; score: number; total: number; missed: string[] } | null>(null);
 
-	// Reset local session state if module slug changes
-	$effect(() => {
-		void slug;
+	// One reset for every fresh start. A new module remounts the component
+	// ({#key} in the page), so this only runs on "Restart diagnostic".
+	function resetSession() {
 		diagIndex = 0;
 		diagResults = [];
 		diagJustPlaced = false;
@@ -96,7 +105,9 @@
 		levelNotice = null;
 		turnCount = 0;
 		recentProbeIds = [];
-	});
+		showMap = false;
+		resetProbeUi();
+	}
 
 	function subskillTitle(id: string): string {
 		return bank.subskills.find((s) => s.id === id)?.title ?? id;
@@ -130,69 +141,34 @@
 		lastWrongOption = null;
 	}
 
-	function pickNextStep(overrideFocus?: string) {
+	function pickNextStep(overrideFocus?: string, keepDrilling = false) {
 		diagJustPlaced = false;
 		teachSubskillId = null;
 		resetProbeUi();
 
 		const currentMod = mastery.getModule(slug);
 		if (!currentMod) return;
-		const target = currentMod.target;
-		const focus = overrideFocus ?? currentMod.currentFocus ?? subskillIds.find((id) => (currentMod.subskills[id]?.level ?? 0) < target);
-
-		// Interleave spaced review every 4th turn without warning
-		if (!overrideFocus && turnCount > 0 && turnCount % 4 === 0) {
-			const reviewCandidates = subskillIds.filter(
-				(id) => id !== focus && (currentMod.subskills[id]?.level ?? 0) >= 2
-			);
-			if (reviewCandidates.length) {
-				const revSid = reviewCandidates[turnCount % reviewCandidates.length];
-				const revProbes = bank.probes.filter((p) => p.subskill === revSid);
-				if (revProbes.length) {
-					const chosen = revProbes.find((p) => !recentProbeIds.includes(p.id)) ?? revProbes[0];
-					activeProbe = chosen;
-					activeIsReview = true;
-					return;
-				}
-			}
-		}
-
-		if (!focus) {
-			activeProbe = null;
-			return;
-		}
-
-		const sp = currentMod.subskills[focus];
-		const def = bank.subskills.find((s) => s.id === focus);
-		// Introduce genuinely new material in 2-3 sentences when learner is at Level 0-1, then immediately question.
-		if (def?.intro && (sp?.level ?? 0) <= 1 && !seenIntros.includes(focus)) {
-			introSubskillId = focus;
-			activeProbe = null;
-			return;
-		}
-		introSubskillId = null;
-		// If pushing for Level 5 and already at Level 4 with DA done, launch Teach-it check
-		if (target === 5 && sp && sp.level >= 4 && sp.devilsAdvocatePassed && !sp.teachItPassed && bank.teachIt[focus]) {
-			activeProbe = null;
-			teachSubskillId = focus;
+		const step = pickStep({
+			bank,
+			mod: currentMod,
+			now: Date.now(),
+			turnCount,
+			recentProbeIds,
+			seenIntros,
+			difficulty,
+			overrideFocus,
+			keepDrilling
+		});
+		introSubskillId = step.kind === 'intro' ? step.subskill : null;
+		activeProbe = step.kind === 'probe' ? step.probe : null;
+		activeIsReview = step.kind === 'probe' && step.isReview;
+		if (step.kind === 'teach') {
+			teachSubskillId = step.subskill;
 			teachDraft = '';
-			teachRubricChecked = bank.teachIt[focus].rubric.map(() => false);
+			teachRubricChecked = bank.teachIt[step.subskill].rubric.map(() => false);
 			teachStage = 'write';
 			teachFlawPicked = null;
-			return;
 		}
-
-		const pool = bank.probes.filter((p) => p.subskill === focus);
-		// Prefer probes not recently seen, matching difficulty, or having an unpassed DA when targeting Level 5
-		const unseen = pool.filter((p) => !recentProbeIds.includes(p.id));
-		const candidates = unseen.length ? unseen : pool;
-		let chosen: TutorProbe | undefined;
-		if (target === 5 && sp && sp.level >= 4 && !sp.devilsAdvocatePassed) {
-			chosen = candidates.find((p) => Boolean(p.devilsAdvocate));
-		}
-		chosen ??= candidates.find((p) => p.difficulty === difficulty) ?? candidates[0];
-		activeProbe = chosen ?? null;
-		activeIsReview = false;
 	}
 
 	function checkNumericMatch(probe: Extract<TutorProbe, { type: 'numeric' }>, val: number): boolean {
@@ -201,13 +177,12 @@
 		return Math.abs(val - probe.answer) <= allowed;
 	}
 
-	function finalizeCorrect(probe: TutorProbe) {
-		const unprompted = activeIsReview || lastExplanationSubskill !== probe.subskill;
+	function finalizeCorrect(probe: TutorProbe, devilsAdvocatePassed?: boolean) {
 		const res = mastery.recordProbeAttempt(
 			slug,
 			probe.subskill,
 			probe.id,
-			{ correct: true, assisted: usedAssist, unprompted, isReview: activeIsReview, angle: probe.angle },
+			correctOutcome({ probe, usedAssist, isReview: activeIsReview, lastExplanationSubskill, devilsAdvocatePassed }),
 			subskillIds
 		);
 		recentProbeIds = [...recentProbeIds.slice(-6), probe.id];
@@ -338,11 +313,13 @@
 		daPicked = oi;
 		const passed = oi === activeProbe.devilsAdvocate.correct;
 		mastery.recordDevilsAdvocate(slug, activeProbe.subskill, passed, subskillIds);
-		finalizeCorrect(activeProbe);
+		finalizeCorrect(activeProbe, passed);
 	}
 
 	function justTellMe() {
 		if (!activeProbe) return;
+		const miss = tellMeOutcome({ probe: activeProbe, isReview: activeIsReview, attempts });
+		if (miss) mastery.recordProbeAttempt(slug, activeProbe.subskill, activeProbe.id, miss, subskillIds);
 		usedAssist = true;
 		activeFollowUp = null;
 		pendingDevilsAdvocate = false;
@@ -373,13 +350,14 @@
 	}
 
 	function startCapstone() {
-		const probeItems: CapstoneItem[] = bank.subskills
-			.map((s) => {
-				const pool = bank.probes.filter((p) => p.subskill === s.id);
-				const probe = pool[pool.length - 1];
-				return probe ? ({ kind: 'probe', subskill: s.id, probe } as const) : null;
-			})
-			.filter((x): x is Extract<CapstoneItem, { kind: 'probe' }> => x !== null);
+		const seen = [
+			...recentProbeIds,
+			...Object.values(mastery.getModule(slug)?.subskills ?? {}).flatMap((sp) => sp.independentChecks)
+		];
+		const probeItems: CapstoneItem[] = pickCapstoneProbes(bank, seen, capstoneAttempt).map(
+			(x) => ({ kind: 'probe', ...x }) as const
+		);
+		capstoneAttempt += 1;
 		const stageItems: CapstoneItem[] = bank.capstone.stages.map((stage, stageIndex) => ({
 			kind: 'integrative',
 			stageIndex,
@@ -408,12 +386,7 @@
 			capstoneIdx += 1;
 		} else {
 			const total = capstoneQueue.length;
-			const passed = total > 0 && capstoneCorrect / total >= 0.85 && !capstoneIntegrativeMissed;
-			const missed = passed
-				? []
-				: capstoneMissed.length
-					? capstoneMissed
-					: bank.capstone.subskills.slice(0, 1);
+			const { passed, missed } = capstoneResult(capstoneCorrect, total, capstoneMissed, capstoneIntegrativeMissed);
 			mastery.recordCapstone(slug, passed, missed, subskillIds);
 			capstoneSummary = { passed, score: capstoneCorrect, total, missed };
 			showMap = true;
@@ -426,7 +399,7 @@
 		if (item.kind === 'probe' && item.probe.type === 'choice') {
 			advanceCapstone(oi === item.probe.correct, item.subskill, false);
 		} else if (item.kind === 'integrative' && item.stage.type === 'choice') {
-			advanceCapstone(oi === item.stage.correct, bank.capstone.subskills[0], true);
+			advanceCapstone(oi === item.stage.correct, undefined, true);
 		}
 	}
 
@@ -440,7 +413,7 @@
 		} else if (item.kind === 'integrative' && item.stage.type === 'numeric') {
 			const tol = item.stage.tolerance ?? 0.2;
 			const allowed = item.stage.answer === 0 ? tol : Math.abs(item.stage.answer) * tol;
-			advanceCapstone(Math.abs(val - item.stage.answer) <= allowed, bank.capstone.subskills[0], true);
+			advanceCapstone(Math.abs(val - item.stage.answer) <= allowed, undefined, true);
 		}
 	}
 </script>
@@ -488,12 +461,7 @@
 				type="button"
 				onclick={() => {
 					mastery.resetModule(slug);
-					diagIndex = 0;
-					diagResults = [];
-					activeProbe = null;
-					inCapstone = false;
-					capstoneSummary = null;
-					showMap = false;
+					resetSession();
 				}}
 				class="ml-auto h-8 rounded-md px-2.5 text-xs text-ink-11 hover:text-ink-12 max-md:h-11"
 			>
@@ -560,8 +528,10 @@
 				<p class="mt-2 text-sm text-ink-11">
 					{#if capstoneSummary.passed}
 						Every subskill met your target and you cleared the integrative scenario. Earlier subskills will resurface later as spaced reviews.
-					{:else}
+					{:else if capstoneSummary.missed.length}
 						Weakest areas lowered for revisit: {capstoneSummary.missed.map(subskillTitle).join(', ')}.
+					{:else}
+						You missed the integrative scenario, so no single subskill was lowered. Retake when ready.
 					{/if}
 				</p>
 				<div class="mt-4 flex flex-wrap gap-2">
@@ -595,7 +565,7 @@
 					<p class="mt-4 text-base text-ink-12">{item.probe.prompt}</p>
 					{#if item.probe.type === 'choice'}
 						<div class="mt-4 flex flex-col gap-2">
-							{#each displayOrder(item.probe.options.length, item.probe.id) as oi (oi)}
+							{#each displayOrder(item.probe.options.length, `${item.probe.id}:${capstoneAttempt}`) as oi (oi)}
 {@const opt = item.probe.options[oi]}
 								<button
 									type="button"
@@ -961,7 +931,7 @@
 					</button>
 					<button
 						type="button"
-						onclick={() => pickNextStep(subskillIds[0])}
+						onclick={() => pickNextStep(undefined, true)}
 						class="h-9 rounded-md bg-primary px-3.5 text-sm tracking-ui text-primary-foreground max-md:h-11"
 					>
 						Keep drilling

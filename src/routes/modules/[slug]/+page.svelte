@@ -154,7 +154,9 @@
 	{/if}
 
 	{#if mode === 'tutor' && data.tutor}
-		<SocraticSession slug={data.slug} title={data.meta.title} bank={data.tutor} onOpenReference={openReferenceAt} />
+		{#key data.slug}
+			<SocraticSession slug={data.slug} title={data.meta.title} bank={data.tutor} onOpenReference={openReferenceAt} />
+		{/key}
 	{:else}
 
 		<div bind:this={prose} class="prose mt-8 max-w-none prose-h2:mt-10">

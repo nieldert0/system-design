@@ -203,6 +203,55 @@ function demote(sp: SubskillProgress, now: number): boolean {
   return true;
 }
 
+function clearEvidenceAbove(sp: SubskillProgress, level: Level) {
+  if (level < 5) {
+    sp.devilsAdvocatePassed = false;
+    sp.teachItPassed = false;
+  }
+  if (level < 4) {
+    sp.independentChecks = [];
+    sp.independentAngles = [];
+    sp.unpromptedChecks = 0;
+  }
+  if (level < 3) sp.assistedChecks = 0;
+  // Restart the review schedule, as a demotion does.
+  sp.intervalStep = 0;
+  sp.nextReviewAt = 0;
+}
+
+/**
+ * The JSON state block in a pasted reply. A reply may repeat the old block
+ * before the updated one, so the last "resume from:" block wins, then fenced
+ * blocks from last to first, then the whole text.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed, untyped input
+function findStateBlock(raw: string): any {
+  const fences = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map(
+    (f) => f[1]
+  );
+  const after = raw
+    .split(/resume from:/i)
+    .slice(1)
+    .at(-1);
+  const afterFence = after?.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
+  for (const text of [afterFence, after, ...fences.reverse(), raw]) {
+    if (!text) continue;
+    try {
+      const parsed = JSON.parse(text.trim());
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.modules &&
+        typeof parsed.modules === 'object'
+      )
+        return parsed;
+    } catch {
+      // not this one
+    }
+  }
+  return null;
+}
+
 function recomputeLevel(sp: SubskillProgress): Level {
   // Strict evaluation rules from socratic-tutor:
   // - Level 5: Level 4 earned + Devil's Advocate defense + Teach-it check.
@@ -436,9 +485,13 @@ export function createMastery(storage: KV | null) {
       const prev = sp.level;
       sp.level = recomputeLevel(sp);
       if (outcome.isReview || sp.level >= 2) {
+        // Only a review answered once due climbs the 1/3/7/14/30-day ladder.
+        // Ordinary practice restarts the current interval from now.
+        const wasDue = sp.nextReviewAt > 0 && now >= sp.nextReviewAt;
+        const climb = outcome.isReview && wasDue && !outcome.assisted;
         const step = Math.min(
           INTERVALS_DAYS.length - 1,
-          sp.intervalStep + (outcome.assisted ? 0 : 1)
+          sp.intervalStep + (climb ? 1 : 0)
         );
         sp.intervalStep = step;
         sp.nextReviewAt = now + INTERVALS_DAYS[step] * DAY_MS;
@@ -453,15 +506,15 @@ export function createMastery(storage: KV | null) {
       slug: string,
       subskillId: string,
       passed: boolean,
-      subskillIds: string[] = [],
-      now = Date.now()
+      subskillIds: string[] = []
     ) {
       const mod = ensureModule(
         slug,
         subskillIds.length ? subskillIds : [subskillId]
       );
       const sp = ensureSubskill(slug, subskillId);
-      sp.lastCheckedAt = now;
+      // The probe answer that follows records the check; stamping it here
+      // would make that answer look minutes-fresh and lose delayed recall.
       if (passed) {
         sp.devilsAdvocatePassed = true;
         sp.level = recomputeLevel(sp);
@@ -587,20 +640,8 @@ export function createMastery(storage: KV | null) {
     },
     /** Restore state from a pasted `save state` / `resume from:` block. Returns count of restored modules or throws on invalid input. */
     importState(raw: string, now = Date.now()): number {
-      const stripped = raw
-        .replace(/^[\s\S]*?```(?:json)?\s*/i, '')
-        .replace(/\s*```[\s\S]*$/, '')
-        .replace(/^resume from:\s*/i, '')
-        .trim();
-      const parsed = JSON.parse(stripped);
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        !parsed.modules ||
-        typeof parsed.modules !== 'object'
-      ) {
-        throw new Error('Invalid state block: missing modules');
-      }
+      const parsed = findStateBlock(raw);
+      if (!parsed) throw new Error('Invalid state block: missing modules');
       let count = 0;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed, untyped input
       for (const [slug, m] of Object.entries<any>(parsed.modules)) {
@@ -613,14 +654,23 @@ export function createMastery(storage: KV | null) {
           continue;
         const mod = ensureModule(slug, Object.keys(m.levels));
         mod.placed = m.placed !== false;
-        mod.target = m.target === 5 ? 5 : 4;
-        if (typeof m.focus === 'string') mod.currentFocus = m.focus;
+        if (m.target === 4 || m.target === 5) mod.target = m.target;
+        if (
+          typeof m.focus === 'string' &&
+          (Object.hasOwn(m.levels, m.focus) ||
+            Object.hasOwn(mod.subskills, m.focus))
+        )
+          mod.currentFocus = m.focus;
         if (m.capstone === true && !mod.capstonePassedAt)
           mod.capstonePassedAt = now;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed, untyped input
         for (const [sid, lv] of Object.entries<any>(m.levels)) {
           const sp = mod.subskills[sid] ?? emptySubskill();
-          sp.level = clampLevel(lv);
+          const imported = clampLevel(lv);
+          // A lower level must stick: drop the evidence that earned the old one,
+          // or recomputeLevel restores it on the next answer.
+          if (imported < sp.level) clearEvidenceAbove(sp, imported);
+          sp.level = imported;
           sp.lastCheckedAt = now;
           if (sp.level >= 2 && !sp.nextReviewAt) sp.nextReviewAt = now + DAY_MS;
           if (sp.level >= 4) {
