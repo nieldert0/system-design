@@ -65,7 +65,11 @@ const bare = () => ({
   } as Record<string, any>, // eslint-disable-line @typescript-eslint/no-explicit-any -- frontmatter fixture
   body: '## What it is\nx <Src id="p" />\n## How it works\n## Trade-offs\n## Interview tips\n',
 });
-const good = () => { const mod = bare(); mod.body += deep(DEPTH_SECTIONS); return mod; };
+const good = () => {
+  const mod = bare();
+  mod.body += deep(DEPTH_SECTIONS);
+  return mod;
+};
 const errs = (mod = good()) => checkModule(mod, outline);
 
 test('a valid module passes', () => assert.deepEqual(errs(), []));

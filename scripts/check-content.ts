@@ -108,8 +108,7 @@ export function checkModule(
   for (const h of caseStudy ? CASE_STUDY_SECTIONS : DEPTH_SECTIONS)
     if (!new RegExp(`^## ${h}\\s*$`, 'm').test(body))
       err(`missing section "## ${h}"`);
-  const links =
-    sectionBody(body, 'Go deeper').match(/\]\(https?:\/\//g) ?? [];
+  const links = sectionBody(body, 'Go deeper').match(/\]\(https?:\/\//g) ?? [];
   if (links.length < 2) err('"Go deeper" needs at least 2 links');
   const questions =
     sectionBody(body, 'Common follow-up questions').match(/^### /gm) ?? [];
@@ -119,8 +118,7 @@ export function checkModule(
     );
   const min = caseStudy ? MIN_WORDS.caseStudy : MIN_WORDS.concept;
   const words = wordCount(body);
-  if (words < min)
-    err(`body has ${words} words, below the ${min}-word floor`);
+  if (words < min) err(`body has ${words} words, below the ${min}-word floor`);
   for (const ref of md.readFirst ?? [])
     if (!slugs.has(ref)) err(`readFirst "${ref}" is an unknown slug`);
 
@@ -267,7 +265,11 @@ export function readVisualKinds(
 export function headingIds(body: string): Set<string> {
   return new Set(
     [...body.matchAll(/^#{2,3} (.+?)\s*$/gm)].map(([, h]) =>
-      h.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+      h
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
     )
   );
 }
