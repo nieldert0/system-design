@@ -9,18 +9,14 @@ Node 24+ (see `.node-version`) and pnpm.
 ```sh
 pnpm install
 pnpm dev            # local site
-pnpm test           # content-check tests
+pnpm test           # checker tests
 pnpm check          # typecheck
 pnpm build          # content check, then prerender to ./build
 ```
 
 ## Content
 
-- `src/lib/outline.ts` is the single source of truth for sections, modules, titles and slugs.
-- Each written module is `src/content/modules/<slug>.md`. Frontmatter holds `slug`, `title`, `section`, `readFirst` and `sources` (`id`, `title`, `url`, `license`, `use: copied | reworded | quoted`).
-- Credit each copied, reworded or quoted passage with `<Src id="<source id>" />`.
-- Every module needs `## What it is`, `## How it works`, `## Trade-offs` and `## Interview tips`.
-- `pnpm build` runs `scripts/check-content.ts` first and fails on a missing section, source or license, a chip citing an undeclared source, or an unknown slug.
+`src/lib/outline.ts` lists every section and module; each written module is `src/content/modules/<slug>.md`. `pnpm build` runs the content and design checks first, and their errors say what to fix.
 
 ## Deploy (Cloudflare Workers static assets)
 
