@@ -1,0 +1,487 @@
+module: video-streaming
+
+subskills:
+  - id: two-halves
+    title: Upload pipeline vs playback path
+    sectionAnchor: high-level-design
+    intro: 'Uploads go straight to object storage with a signed URL, then through a transcoding pipeline. Playback fetches a manifest and segments from CDN edges. The two halves have different load and scale separately.'
+  - id: abr
+    title: Renditions and adaptive bitrate
+    sectionAnchor: how-it-works
+    intro: 'Each video is encoded into a ladder of renditions, cut into aligned segments listed in a manifest. The player measures throughput and buffer and picks the rendition for each next segment.'
+  - id: pipeline
+    title: Chunked, retry-safe transcoding
+    sectionAnchor: deep-dives
+    intro: 'Split on keyframes into short chunks and queue one job per chunk per rendition. Many encoders run in parallel; unacknowledged jobs are redelivered, and idempotent outputs make retries harmless.'
+  - id: delivery
+    title: CDN delivery and cost
+    sectionAnchor: deep-dives
+    intro: 'Egress bandwidth is the dominant cost. Immutable segments cache well at the edge; a mid-tier shield and pre-positioning popular titles cut origin traffic. Treat popular videos and the long tail differently.'
+  - id: video-capacity
+    title: Capacity estimates
+    sectionAnchor: capacity-estimates
+    intro: 'Concurrent viewers = daily watch minutes ÷ 1,440. Egress = viewers × bitrate. File size = bitrate × seconds ÷ 8. Encode jobs = chunks × renditions.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [two-halves]
+    prompt: 'How should a 2 GB upload reach storage?'
+    options:
+      - 'Through the API servers'
+      - 'Straight to object storage via a signed URL'
+      - 'Into a database BLOB column'
+      - 'By email to the operations team'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [abr]
+    prompt: 'A viewer''s bandwidth drops mid-video. What does an ABR player do?'
+    options:
+      - 'Asks the server to re-encode the video'
+      - 'Picks a lower rendition for the next segment'
+      - 'Pauses until the bandwidth comes back'
+      - 'Restarts the video from the beginning'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [video-capacity]
+    prompt: '1 million viewers each stream 4 Mbit/s. What is the total egress?'
+    options:
+      - '4 Gbit/s'
+      - '4 Tbit/s'
+      - '400 Gbit/s'
+      - '40 Tbit/s'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [pipeline, delivery]
+    prompt: 'An encoder dies mid-job. What should happen?'
+    options:
+      - 'Re-encode the whole video from scratch'
+      - 'Mark the video failed and ask for a re-upload'
+      - 'Leave a gap in that rendition'
+      - 'Redeliver just that chunk''s job to another encoder'
+    correct: 3
+
+probes:
+  # --- two-halves ---
+  - id: halves-1
+    subskill: two-halves
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: 'Spot the flaw: "Players fetch video segments from our API servers, which read them from object storage."'
+    options:
+      - text: 'Terabits of video should be served by a CDN, not the API'
+      - text: 'API servers cannot read from object storage'
+        misconceptionTag: cannot-read
+        followUp:
+          prompt: 'Is the problem whether they can, or the volume of bytes?'
+          options:
+            - 'The volume of bytes'
+            - 'Whether they can'
+          correct: 0
+      - text: 'Segments must be fetched over WebSockets instead'
+        misconceptionTag: websockets
+        followUp:
+          prompt: 'Do HLS and DASH use plain HTTP or WebSockets?'
+          options:
+            - 'Plain HTTP'
+            - 'WebSockets'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is the API involved in playback at all?'
+      options:
+        - 'Yes, for metadata and the manifest URL'
+        - 'No; players never call the API'
+      correct: 0
+      explanation: 'The API returns metadata and authorisation; the bytes then flow from the CDN.'
+    microExplanation: 'Video bytes go CDN edge to player. The API handles metadata and signing, never the stream.'
+    referenceAnchor: high-level-design
+
+  - id: halves-2
+    subskill: two-halves
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How does the upload half reuse ideas from object storage?'
+    options:
+      - text: 'Pre-signed multipart upload direct to a bucket'
+      - text: 'Uploads are stored as rows in the metadata table'
+        misconceptionTag: blob-rows
+        followUp:
+          prompt: 'Should gigabytes of video live in a database?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'The CDN receives uploads and stores them'
+        misconceptionTag: cdn-upload
+        followUp:
+          prompt: 'Is a pull CDN a store of record or a cache?'
+          options:
+            - 'A cache'
+            - 'A store of record'
+          correct: 0
+    correct: 0
+    microExplanation: 'The client sends parts straight to object storage with a signed URL; a failed part is retried alone.'
+    referenceAnchor: high-level-design
+
+  # --- abr ---
+  - id: abr-1
+    subskill: abr
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'A 4-second segment at 6 Mbit/s downloads over a 2 Mbit/s link. How many seconds does it take?'
+    answer: 12
+    unit: 's'
+    tolerance: 0
+    misconceptions:
+      - min: 1
+        max: 1.5
+        tag: inverted
+        followUp:
+          prompt: 'Is the segment bigger or smaller than what the link carries in 4 s?'
+          options:
+            - 'Bigger'
+            - 'Smaller'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The segment is 6 × 4 = 24 Mbit. 24 ÷ 2 is what?'
+      options:
+        - '12'
+        - '3'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Would a bigger buffer remove the need for ABR?'
+      options:
+        - 'No; it only delays the stall on a slow link'
+        - 'Yes; a large buffer always prevents stalls'
+      correct: 0
+      explanation: 'If segments arrive slower than real time, any buffer drains eventually. Only a lower bitrate fixes it.'
+    microExplanation: '24 Mbit ÷ 2 Mbit/s = 12 s to fetch 4 s of video, so the buffer loses 8 s per segment.'
+    referenceAnchor: how-it-works
+
+  - id: abr-2
+    subskill: abr
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why must all renditions'' segments start at the same timestamps?'
+    options:
+      - text: 'So the player can switch rendition between any two segments'
+      - text: 'So every rendition has exactly the same file size'
+        misconceptionTag: same-size
+        followUp:
+          prompt: 'Is a 240p segment the same size as a 1080p one?'
+          options:
+            - 'No, smaller'
+            - 'Yes'
+          correct: 0
+      - text: 'So the CDN can store all renditions in one file'
+        misconceptionTag: one-file
+        followUp:
+          prompt: 'Are segments separate files with their own URLs?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'Aligned segments mean segment 42 covers the same seconds in every rendition, so switching is seamless.'
+    referenceAnchor: how-it-works
+
+  # --- pipeline ---
+  - id: pipe-1
+    subskill: pipeline
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A 10-minute video is cut into 4-second chunks and encoded in 6 renditions. How many encode jobs?'
+    answer: 900
+    unit: 'jobs'
+    tolerance: 0
+    misconceptions:
+      - min: 150
+        max: 150
+        tag: forgot-renditions
+        followUp:
+          prompt: 'Does each chunk get encoded once, or once per rendition?'
+          options:
+            - 'Once per rendition'
+            - 'Once in total'
+          correct: 0
+    defaultFollowUp:
+      prompt: '600 s ÷ 4 = 150 chunks, × 6 renditions?'
+      options:
+        - '900'
+        - '600'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why not use 1-second chunks for even more parallelism?'
+      options:
+        - 'Each chunk adds overhead and hurts compression'
+        - 'Shorter chunks are always strictly better'
+      correct: 0
+      explanation: 'Every chunk needs its own keyframe and job overhead. A few seconds balances parallelism against efficiency.'
+    microExplanation: '600 ÷ 4 = 150 chunks × 6 renditions = 900 independent jobs.'
+    referenceAnchor: deep-dives
+
+  - id: pipe-2
+    subskill: pipeline
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Encoders acknowledge a job when they take it, then encode."'
+    options:
+      - text: 'A crash after taking it loses the job for good'
+      - text: 'Jobs should never be acknowledged at all'
+        misconceptionTag: never-ack
+        followUp:
+          prompt: 'Without acks, would the queue redeliver finished jobs forever?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'Encoders should take jobs from several queues'
+        misconceptionTag: many-queues
+        followUp:
+          prompt: 'Is the problem the number of queues, or when the ack happens?'
+          options:
+            - 'When the ack happens'
+            - 'The number of queues'
+          correct: 0
+    correct: 0
+    microExplanation: 'Acknowledge after writing the segment. A crash before then means the job is redelivered; idempotent output keys make the retry safe.'
+    referenceAnchor: deep-dives
+
+  # --- delivery ---
+  - id: del-1
+    subskill: delivery
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Average egress is 5.2 Tbit/s and the CDN hit ratio is 95%. How many Gbit/s reach origin (1 Tbit = 1,000 Gbit)?'
+    answer: 260
+    unit: 'Gbit/s'
+    tolerance: 0
+    misconceptions:
+      - min: 4930
+        max: 4950
+        tag: hits-not-misses
+        followUp:
+          prompt: 'Do hits or misses go to origin?'
+          options:
+            - 'Misses'
+            - 'Hits'
+          correct: 0
+    defaultFollowUp:
+      prompt: '5% of 5,200 Gbit/s?'
+      options:
+        - '260'
+        - '26'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Is 260 Gbit/s at origin acceptable?'
+      options:
+        - 'Still large; add a mid-tier shield cache'
+        - 'Yes; origin traffic never matters'
+      correct: 0
+      explanation: 'A regional shield turns many edge misses for the same segment into one origin request.'
+    microExplanation: '5% of 5,200 Gbit/s = 260 Gbit/s at origin.'
+    referenceAnchor: deep-dives
+
+  - id: del-2
+    subskill: delivery
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How should the long tail of rarely watched videos be handled?'
+    options:
+      - text: 'Fewer renditions at first and colder storage'
+      - text: 'Push every video to every edge at upload'
+        misconceptionTag: push-all
+        followUp:
+          prompt: 'Is it worth filling edges with videos nobody watches?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'Delete them after a fixed number of days'
+        misconceptionTag: delete-tail
+        followUp:
+          prompt: 'Would creators accept their videos vanishing?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Spend encoding and edge space on what is watched. Add renditions if a video''s views grow.'
+    referenceAnchor: deep-dives
+
+  # --- video-capacity ---
+  - id: vc-1
+    subskill: video-capacity
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A 5-minute (300 s) video at 8 Mbit/s. How many MB is the file?'
+    answer: 300
+    unit: 'MB'
+    tolerance: 0
+    misconceptions:
+      - min: 2399
+        max: 2401
+        tag: bits-not-bytes
+        followUp:
+          prompt: 'Is 2,400 the size in megabits or megabytes?'
+          options:
+            - 'Megabits; divide by 8'
+            - 'Megabytes already'
+          correct: 0
+    defaultFollowUp:
+      prompt: '8 × 300 = 2,400 Mbit. Divide by 8?'
+      options:
+        - '300 MB'
+        - '2,400 MB'
+      correct: 0
+    microExplanation: '8 Mbit/s × 300 s = 2,400 Mbit = 300 MB.'
+    referenceAnchor: capacity-estimates
+
+  - id: vc-2
+    subskill: video-capacity
+    angle: predict
+    difficulty: hard
+    type: numeric
+    prompt: '50 million viewers watch 30 minutes a day each. About how many thousand watch at once, on average?'
+    answer: 1042
+    unit: 'thousand viewers'
+    tolerance: 0.05
+    misconceptions:
+      - min: 62000
+        max: 63000
+        tag: hours-not-minutes
+        followUp:
+          prompt: 'Should you divide by 24 hours or by 1,440 minutes here?'
+          options:
+            - 'By 1,440 minutes'
+            - 'By 24 hours'
+          correct: 0
+    defaultFollowUp:
+      prompt: '50,000,000 × 30 = 1.5 billion minutes. ÷ 1,440 is about?'
+      options:
+        - '1,042 thousand'
+        - '104 thousand'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Should you size the CDN for that average?'
+      options:
+        - 'No; size for the evening peak, often 2–3×'
+        - 'Yes; the average is all that matters'
+      correct: 0
+      explanation: 'Viewing clusters in the evening; capacity planned for the average would collapse at peak.'
+    microExplanation: '1.5 billion minutes ÷ 1,440 ≈ 1.04 million concurrent viewers on average.'
+    referenceAnchor: capacity-estimates
+
+teachIt:
+  two-halves:
+    prompt: 'Explain the two halves of a video service and how bytes flow in each.'
+    rubric:
+      - 'Upload: signed URL to object storage, then transcoding'
+      - 'Playback: manifest and segments from the CDN'
+      - 'API handles metadata, not video bytes'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Video plays through the API servers, which stream it to viewers."'
+        - '"Video plays from CDN edges; the API only gives metadata."'
+      correct: 0
+      explanation: 'Streaming terabits through API servers would not scale or be affordable.'
+  abr:
+    prompt: 'Explain how adaptive bitrate streaming works.'
+    rubric:
+      - 'A ladder of renditions, cut into aligned segments'
+      - 'A manifest lists renditions and segment URLs'
+      - 'The player picks each next segment from bandwidth and buffer'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The server re-encodes on the fly when a viewer''s bandwidth drops."'
+        - '"The player switches to a pre-encoded lower rendition."'
+      correct: 0
+      explanation: 'Renditions are encoded in advance; the player chooses among them.'
+  pipeline:
+    prompt: 'Explain how to transcode uploads quickly and safely.'
+    rubric:
+      - 'Split into chunks on keyframes'
+      - 'One queued job per chunk per rendition, run in parallel'
+      - 'Ack after writing; retries are idempotent'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Encode each video in one long job, restarting it if it fails."'
+        - '"Encode chunks in parallel and retry only failed ones."'
+      correct: 0
+      explanation: 'One long job is slow and wastes all its work on a single failure.'
+  delivery:
+    prompt: 'Explain how video reaches viewers cheaply.'
+    rubric:
+      - 'Immutable segments cache well at CDN edges'
+      - 'Mid-tier shield and pre-positioning reduce origin load'
+      - 'Popular vs long-tail handling saves encoding and storage'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Segments change often, so CDNs should cache them only briefly."'
+        - '"Segments never change, so CDNs can cache them for a long time."'
+      correct: 0
+      explanation: 'A segment key always holds the same bytes.'
+  video-capacity:
+    prompt: 'Explain how to estimate concurrent viewers, egress and storage.'
+    rubric:
+      - 'Concurrent = daily minutes ÷ 1,440'
+      - 'Egress = viewers × bitrate'
+      - 'Size = bitrate × seconds ÷ 8, per rendition'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A 300 s video at 8 Mbit/s is 2,400 MB."'
+        - '"A 300 s video at 8 Mbit/s is 300 MB."'
+      correct: 0
+      explanation: '2,400 is megabits; divide by 8 for megabytes.'
+
+capstone:
+  title: 'Launch a course-video platform'
+  scenario: 'An education site expects 2 million learners watching 40 minutes a day at about 2 Mbit/s, and 5,000 new 20-minute lectures a day.'
+  subskills: [video-capacity, two-halves, pipeline, abr]
+  stages:
+    - type: numeric
+      prompt: 'About how many thousand learners watch at once, on average?'
+      answer: 56
+      unit: 'thousand'
+      tolerance: 0.05
+      explanation: '2,000,000 × 40 = 80 million minutes ÷ 1,440 ≈ 55,600.'
+    - type: choice
+      prompt: 'Where do lecturers upload their files?'
+      options:
+        - 'Direct to object storage with signed URLs'
+        - 'Through the web servers to local disk'
+        - 'Into the course database'
+      correct: 0
+      explanation: 'Large uploads skip your servers and land in durable storage.'
+    - type: numeric
+      prompt: 'Each 20-minute lecture is cut into 4 s chunks and encoded in 4 renditions. How many jobs per lecture?'
+      answer: 1200
+      unit: 'jobs'
+      tolerance: 0
+      explanation: '1,200 s ÷ 4 = 300 chunks × 4 = 1,200 jobs.'
+    - type: choice
+      prompt: 'Learners on poor connections complain about freezing. What fixes it?'
+      options:
+        - 'Adaptive bitrate with a low rendition in the ladder'
+        - 'A bigger buffer at a fixed 1080p'
+        - 'Asking them to download the whole file first'
+      correct: 0
+      explanation: 'ABR drops to a rendition their bandwidth can sustain.'

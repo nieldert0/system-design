@@ -74,6 +74,7 @@ const medium = [
   'notification-system',
   'nearby-places',
   'chat-system',
+  'video-streaming',
   'twitter-timeline',
   'payment-system',
   'key-value-store',

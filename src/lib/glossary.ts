@@ -780,6 +780,30 @@ export const glossary: GlossaryEntry[] = [
     },
   },
   {
+    id: 'transcoding',
+    term: 'Transcoding',
+    definition:
+      'Decoding a media file and re-encoding it in another format, resolution or bitrate, for example to make several renditions of one upload.',
+    module: 'video-streaming',
+    source: {
+      title: 'Wikipedia, Transcoding',
+      url: 'https://en.wikipedia.org/wiki/Transcoding',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
+    id: 'adaptive-bitrate',
+    term: 'Adaptive bitrate streaming',
+    definition:
+      'Serving video as short segments in several qualities so the player can pick each next segment to match its current bandwidth.',
+    module: 'video-streaming',
+    source: {
+      title: 'Wikipedia, Adaptive bitrate streaming',
+      url: 'https://en.wikipedia.org/wiki/Adaptive_bitrate_streaming',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
     id: 'url-frontier',
     term: 'URL frontier',
     definition:
