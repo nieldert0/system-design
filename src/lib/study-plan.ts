@@ -76,6 +76,7 @@ const medium = [
   'chat-system',
   'twitter-timeline',
   'payment-system',
+  'key-value-store',
   'scaling-on-aws',
 ];
 

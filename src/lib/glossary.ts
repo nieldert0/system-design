@@ -756,6 +756,30 @@ export const glossary: GlossaryEntry[] = [
     },
   },
   {
+    id: 'quorum',
+    term: 'Quorum',
+    definition:
+      'The minimum number of replicas that must answer a read (R) or acknowledge a write (W); when R + W > N, every read overlaps the latest write.',
+    module: 'key-value-store',
+    source: {
+      title: 'Wikipedia, Quorum (distributed computing)',
+      url: 'https://en.wikipedia.org/wiki/Quorum_(distributed_computing)',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
+    id: 'lsm-tree',
+    term: 'LSM tree',
+    definition:
+      'A storage engine that buffers writes in memory, flushes them as sorted immutable files and merges those files in the background, making writes sequential.',
+    module: 'key-value-store',
+    source: {
+      title: 'Wikipedia, Log-structured merge-tree',
+      url: 'https://en.wikipedia.org/wiki/Log-structured_merge-tree',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
     id: 'url-frontier',
     term: 'URL frontier',
     definition:
