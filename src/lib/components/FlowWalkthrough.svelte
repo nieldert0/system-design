@@ -76,6 +76,21 @@
 		const tTo = Math.min(Math.abs(b.w / 2 / (dx || 1e-9)), Math.abs(b.h / 2 / (dy || 1e-9))) + 4 / Math.hypot(dx, dy);
 		return { x1: x1 + dx * tFrom, y1: y1 + dy * tFrom, x2: x2 - dx * tTo, y2: y2 - dy * tTo, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 };
 	};
+	// Arrow labels sit beside the line, never on it: offset along the normal, toward the upper side
+	// (or the right, for vertical arrows), and anchored so the text grows away from the stroke.
+	const labelAt = (l: ReturnType<typeof arrow>) => {
+		const dx = l.x2 - l.x1, dy = l.y2 - l.y1;
+		const len = Math.hypot(dx, dy) || 1;
+		let nx = -dy / len, ny = dx / len;
+		if (ny > 0 || (Math.abs(ny) < 1e-6 && nx < 0)) [nx, ny] = [-nx, -ny];
+		const GAP = 8;
+		const vertical = Math.abs(nx) > 0.9;
+		return {
+			x: l.mx + nx * GAP,
+			y: l.my + ny * GAP + (vertical ? 4 : 0),
+			anchor: vertical ? (nx > 0 ? 'start' : 'end') : 'middle'
+		} as const;
+	};
 	const uid = $props.id();
 	const delay = (s: FlowStep, i: number) => i * (s.sequence ? HOP : 90);
 	// Sequenced steps stay on screen long enough for every hop to finish.
@@ -106,7 +121,8 @@
 				<g class="flow-arrow" style="animation-delay: {delay(s, i)}ms">
 					<line class="d-line" x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} marker-end="url(#{uid}-arrow)" />
 					{#if m.label}
-						<text class="d-meta" x={l.mx} y={l.my - 8} text-anchor="middle">{m.label}</text>
+						{@const p = labelAt(l)}
+						<text class="d-meta d-label" x={p.x} y={p.y} text-anchor={p.anchor}>{m.label}</text>
 					{/if}
 				</g>
 			{/each}

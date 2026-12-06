@@ -271,6 +271,13 @@
   fill: var(--ink-11);
   font-size: 12px;
 }
+/* Arrow labels: a halo in the card colour so a crossing line never runs through the text. */
+.diagram .d-label {
+  paint-order: stroke;
+  stroke: var(--raised);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
 .diagram .d-on-strong {
   fill: var(--ink-1);
   font-size: 13px;
