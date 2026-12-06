@@ -98,7 +98,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'nosql-types',
   'notification-system',
   'object-storage',
-  'observability',
   'payment-system',
   'performance-vs-scalability',
   'processes-threads-memory',

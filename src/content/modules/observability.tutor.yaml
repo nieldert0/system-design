@@ -1,0 +1,489 @@
+module: observability
+
+subskills:
+  - id: three-signals
+    title: Logs, metrics and traces
+    sectionAnchor: how-it-works
+    intro: 'Logs record detailed events, metrics record cheap numbers over time for dashboards and alerts, and traces show where time went in one request across services. Each answers a different question.'
+  - id: tracing-and-propagation
+    title: Tracing and context propagation
+    sectionAnchor: how-it-works
+    intro: 'A trace is a tree of spans joined by a trace ID that travels in request headers (W3C traceparent). Any hop that drops it, including queues and async jobs, splits the trace and hides the slow part.'
+  - id: cardinality-and-sampling
+    title: Cardinality and sampling
+    sectionAnchor: how-it-works
+    intro: 'Every unique label combination is a new time series, so unbounded labels like user IDs explode metric cost. Traces are sampled: head sampling is cheap but blind; tail sampling keeps errors and slow traces.'
+  - id: percentiles
+    title: Percentiles over averages
+    sectionAnchor: how-it-works
+    intro: 'Averages hide the slow tail. Use p50 for typical and p99 for the tail, and remember fan-out: a page making 20 calls hits at least one p99-slow call about 18% of the time.'
+  - id: slos-and-burn-rate
+    title: SLOs, error budgets and burn rate
+    sectionAnchor: worked-example
+    intro: 'An SLO such as 99.9% success leaves a 0.1% error budget. Alert on how fast it burns (page at 14.4× over an hour, ticket on slow multi-day burns) rather than on raw causes like CPU.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [three-signals]
+    prompt: 'You need to know which of 8 services made one checkout request slow. Which signal answers that directly?'
+    options:
+      - 'Metrics, by comparing request rates'
+      - 'A trace of that request'
+      - 'CPU graphs for all 8 services'
+      - 'An uptime check on the endpoint'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [percentiles]
+    prompt: '98% of requests take 50 ms and 2% take 3 s. What is the average, roughly?'
+    options:
+      - 'About 50 ms'
+      - 'About 3 s'
+      - 'About 1.5 s'
+      - 'About 110 ms'
+    correct: 3
+  - id: diag-3
+    difficulty: standard
+    subskills: [cardinality-and-sampling]
+    prompt: 'A team adds `user_id` as a label on a request counter for 2 million users. What happens?'
+    options:
+      - 'Millions of new time series and a large bill'
+      - 'Nothing; labels are free to add to metrics'
+      - 'The counter rejects any label that is numeric'
+      - 'Dashboards group users automatically, at no cost'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [slos-and-burn-rate]
+    prompt: 'With a 99.9% monthly SLO, an incident burns the error budget at 14.4×. Roughly how much budget does one hour use?'
+    options:
+      - 'About 14% of the month'
+      - 'About 0.1% of the month'
+      - 'About 2% of the month'
+      - 'About 50% of the month'
+    correct: 2
+
+probes:
+  # --- three-signals ---
+  - id: sig-1
+    subskill: three-signals
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'You want an alert when the checkout error rate rises. Which signal should drive it?'
+    options:
+      - text: 'Logs, searched for errors every minute'
+        misconceptionTag: alert-on-logs
+        followUp:
+          prompt: 'Which is cheaper to compute every minute: a stored counter or a log search?'
+          options:
+            - 'A stored counter'
+            - 'A log search'
+          correct: 0
+      - text: 'Metrics, counting errors over time'
+      - text: 'Traces, sampled at 1% of requests'
+        misconceptionTag: alert-on-traces
+        followUp:
+          prompt: 'If only 1% of requests are traced, is the error count exact?'
+          options:
+            - 'No, it is a sample'
+            - 'Yes, it is exact'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If metrics drive alerts, why keep logs at all?'
+      options:
+        - 'They hold the detail behind each event'
+        - 'Only for compliance; they add no insight'
+      correct: 0
+      explanation: 'Metrics say that errors rose; logs say what each error was, with the stack trace, inputs and IDs.'
+    microExplanation: 'Metrics are cheap, complete counts over time, ideal for alerts. Logs and traces explain individual events once you know where to look.'
+    referenceAnchor: how-it-works
+
+  - id: sig-2
+    subskill: three-signals
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do teams put the trace ID into every structured log line?'
+    options:
+      - text: 'So the logs are encrypted with the trace ID'
+        misconceptionTag: id-encrypts
+        followUp:
+          prompt: 'Is a trace ID a key, or an identifier to join on?'
+          options:
+            - 'An identifier to join on'
+            - 'A key'
+          correct: 0
+      - text: 'So the log backend can drop duplicate lines'
+        misconceptionTag: dedupe
+        followUp:
+          prompt: 'Do many different log lines share one trace ID?'
+          options:
+            - 'Yes, all from one request'
+            - 'No, each is unique'
+          correct: 0
+      - text: 'So a slow trace leads to that request''s logs'
+    correct: 2
+    microExplanation: 'The trace ID is the join key between signals: from a slow span you can pull up exactly the log lines that request wrote, across every service.'
+    referenceAnchor: how-it-works
+
+  # --- tracing-and-propagation ---
+  - id: trace-1
+    subskill: tracing-and-propagation
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An order service publishes to a queue; a worker sends the email. The worker does not copy the trace header from the message. What do traces show?'
+    options:
+      - text: 'Two separate traces; the email work is cut off'
+      - text: 'One trace, because the collector links them'
+        misconceptionTag: collector-links
+        followUp:
+          prompt: 'How would the collector know they belong together without a shared ID?'
+          options:
+            - 'It cannot know'
+            - 'By timestamps'
+          correct: 0
+      - text: 'No traces at all from either of the services'
+        misconceptionTag: no-traces
+        followUp:
+          prompt: 'Do both services still create their own spans?'
+          options:
+            - 'Yes, unlinked'
+            - 'No, none at all'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'The worker processes a batch of 100 messages from 100 requests. Should its span join one trace?'
+      options:
+        - 'Yes, pick the first message''s trace for it'
+        - 'No; link it to all 100 traces instead'
+      correct: 1
+      explanation: 'A batch belongs to many traces. OpenTelemetry span links let one span point at several parent contexts.'
+    microExplanation: 'Context must be propagated across every hop, including message headers on queues. A hop that drops it starts a new, unconnected trace.'
+    referenceAnchor: how-it-works
+
+  - id: trace-2
+    subskill: tracing-and-propagation
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'What does one span in a trace record?'
+    options:
+      - text: 'Every log line the service wrote that day'
+        misconceptionTag: span-logs
+        followUp:
+          prompt: 'Is a span about a whole day, or one operation?'
+          options:
+            - 'One operation'
+            - 'A whole day'
+          correct: 0
+      - text: 'One operation''s timing and attributes'
+      - text: 'The CPU and memory use of one server'
+        misconceptionTag: span-host
+        followUp:
+          prompt: 'Is that a per-request record or a host metric?'
+          options:
+            - 'A host metric'
+            - 'A per-request record'
+          correct: 0
+    correct: 1
+    microExplanation: 'A span is one timed operation, such as an HTTP call or a database query, with a parent span. The tree of spans for one request is the trace.'
+    referenceAnchor: how-it-works
+
+  # --- cardinality-and-sampling ---
+  - id: card-1
+    subskill: cardinality-and-sampling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A latency metric has labels `endpoint` (40 values), `status` (5 values) and `region` (6 values). How many time series can it create?'
+    answer: 1200
+    unit: 'series'
+    tolerance: 0
+    misconceptions:
+      - min: 50
+        max: 52
+        tag: added-labels
+        followUp:
+          prompt: 'Is each combination of labels its own series, or each value?'
+          options:
+            - 'Each combination'
+            - 'Each value'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply the number of values of each label. What is 40 × 5 × 6?'
+      options:
+        - '1,200'
+        - '240'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Someone adds `path` with raw URLs like `/orders/91823`. What happens to the count?'
+      options:
+        - 'It grows with every order ID, without bound'
+        - 'It stays at 1,200; paths share the endpoint'
+      correct: 0
+      explanation: 'Raw paths contain IDs, so every order creates new series. Normalise to `/orders/:id`.'
+    microExplanation: 'Series = product of label value counts: 40 × 5 × 6 = 1,200. Bounded labels keep that manageable; unbounded ones do not.'
+    referenceAnchor: how-it-works
+
+  - id: card-2
+    subskill: cardinality-and-sampling
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "We head-sample 1% of traces, so when a rare 0.05% of checkouts time out we will have plenty of traces to debug it."'
+    options:
+      - text: 'Head sampling must be at least 50% to be useful'
+        misconceptionTag: rate-too-low
+        followUp:
+          prompt: 'Is the problem the rate, or that the choice is made before the outcome is known?'
+          options:
+            - 'The choice is made too early'
+            - 'The rate is too low'
+          correct: 0
+      - text: 'Only about 1 in 200,000 checkouts is both slow and kept'
+      - text: 'Traces cannot record timeouts at all'
+        misconceptionTag: no-timeouts
+        followUp:
+          prompt: 'Can a span record an error status and its duration?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+    correct: 1
+    microExplanation: '0.05% × 1% = 0.0005%, so very few timed-out checkouts are kept. Tail sampling decides after the trace ends and keeps all errors and slow traces.'
+    referenceAnchor: how-it-works
+
+  # --- percentiles ---
+  - id: pct-1
+    subskill: percentiles
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'A page calls 10 backends in parallel and waits for all of them. Each call is slower than its p99 1% of the time. Roughly what percentage of page loads include at least one slow call?'
+    answer: 9.6
+    unit: '%'
+    tolerance: 0.1
+    misconceptions:
+      - min: 0.9
+        max: 1.1
+        tag: no-fan-out
+        followUp:
+          prompt: 'Does the page wait for just one call or all 10?'
+          options:
+            - 'All 10'
+            - 'Just one'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The chance all 10 are fast is 0.99^10 ≈ 0.904. What is 1 minus that?'
+      options:
+        - 'About 0.096'
+        - 'About 0.010'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Could you cut this by sending a duplicate request after a short delay?'
+      options:
+        - 'No; duplicates always double the load'
+        - 'Yes; hedged requests trim the tail cheaply'
+      correct: 1
+      explanation: 'Hedging after the p95 delay adds only about 5% more requests but takes whichever reply comes first, cutting the tail.'
+    microExplanation: '1 − 0.99^10 ≈ 9.6%. Fan-out makes rare per-call slowness common for users.'
+    referenceAnchor: how-it-works
+
+  - id: pct-2
+    subskill: percentiles
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why set a latency SLO as "99% of requests under 300 ms" instead of "average under 100 ms"?'
+    options:
+      - text: 'It caps how slow most users can see things'
+      - text: 'Averages are harder for databases to compute'
+        misconceptionTag: avg-hard
+        followUp:
+          prompt: 'Is the issue computing it, or what the number hides?'
+          options:
+            - 'What it hides'
+            - 'Computing it'
+          correct: 0
+      - text: 'Percentiles never move during an incident'
+        misconceptionTag: pct-stable
+        followUp:
+          prompt: 'Should a good SLI move when users suffer?'
+          options:
+            - 'Yes, it should move'
+            - 'No, it should be stable'
+          correct: 0
+    correct: 0
+    microExplanation: 'An average can stay low while a slow tail hurts real users. A threshold on a high percentile bounds what nearly everyone experiences.'
+    referenceAnchor: how-it-works
+
+  # --- slos-and-burn-rate ---
+  - id: slo-1
+    subskill: slos-and-burn-rate
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'An API serves 50 million requests a month with a 99.95% success SLO. How many failed requests is the monthly error budget?'
+    answer: 25000
+    unit: 'requests'
+    tolerance: 0.05
+    misconceptions:
+      - min: 49000000
+        max: 50000000
+        tag: inverted
+        followUp:
+          prompt: 'Is the budget the share that succeeds, or the share allowed to fail?'
+          options:
+            - 'The share allowed to fail'
+            - 'The share that succeeds'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The allowed failure share is 0.05%. What is 50,000,000 × 0.0005?'
+      options:
+        - '25,000'
+        - '250,000'
+      correct: 0
+    microExplanation: '100% − 99.95% = 0.05%; 50,000,000 × 0.0005 = 25,000 failed requests.'
+    referenceAnchor: worked-example
+
+  - id: slo-2
+    subskill: slos-and-burn-rate
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We page on-call whenever CPU on any server goes above 85% for five minutes."'
+    options:
+      - text: 'The threshold should be 95%, not 85%'
+        misconceptionTag: tune-threshold
+        followUp:
+          prompt: 'Would 95% CPU always mean users are affected?'
+          options:
+            - 'No, not always'
+            - 'Yes, always'
+          correct: 0
+      - text: 'Five minutes is too short to react in'
+        misconceptionTag: tune-window
+        followUp:
+          prompt: 'Is the problem the window, or the thing being measured?'
+          options:
+            - 'The thing measured'
+            - 'The window'
+          correct: 0
+      - text: 'CPU is a cause, not something users feel'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Should CPU alerts then be removed entirely?'
+      options:
+        - 'Yes; only SLO alerts should exist anywhere'
+        - 'No; keep them as tickets or dashboards'
+      correct: 1
+      explanation: 'Saturation is a useful warning for capacity planning. It just should not wake someone unless users are affected.'
+    microExplanation: 'High CPU often harms nobody, and many failures never touch CPU. Page on symptoms tied to the SLO, such as error-budget burn rate.'
+    referenceAnchor: worked-example
+
+teachIt:
+  three-signals:
+    prompt: 'Explain in 2–3 sentences what logs, metrics and traces are each best for.'
+    rubric:
+      - 'Metrics: cheap counts and trends, for alerts and dashboards'
+      - 'Traces: where time went in one request across services'
+      - 'Logs: detailed events, joined by trace ID'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Logs are the best signal to alert on, since they hold the most detail."'
+        - '"Metrics drive alerts; traces and logs explain what went wrong."'
+      correct: 0
+      explanation: 'Searching logs for alerts is slow and costly; metrics are built for it.'
+  tracing-and-propagation:
+    prompt: 'Explain how a trace is stitched together across services and what breaks it.'
+    rubric:
+      - 'Spans share a trace ID'
+      - 'The ID is passed in headers between services'
+      - 'Hops that drop it, such as queues, break the trace'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The collector matches spans by timestamp, so headers are optional."'
+        - '"Each hop passes the trace ID on, so spans join one trace."'
+      correct: 0
+      explanation: 'Without a propagated ID, spans cannot be joined reliably.'
+  cardinality-and-sampling:
+    prompt: 'Explain metric cardinality and the difference between head and tail sampling.'
+    rubric:
+      - 'Each label combination is a series; unbounded labels explode cost'
+      - 'Head sampling decides up front and misses rare events'
+      - 'Tail sampling decides after and keeps errors and slow traces'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Adding user_id as a metric label is cheap, since labels are free."'
+        - '"Unbounded labels like user_id create a series per user."'
+      correct: 0
+      explanation: 'Each unique value creates a new time series.'
+  percentiles:
+    prompt: 'Explain why percentiles beat averages for latency, and how fan-out changes things.'
+    rubric:
+      - 'Averages hide a slow minority'
+      - 'p99 shows the tail users feel'
+      - 'Fan-out makes per-call tail slowness common per page'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"If average latency is low, almost no users see slow pages."'
+        - '"A low average can hide a slow tail that many users hit."'
+      correct: 0
+      explanation: 'A small slow tail barely moves the average but is felt by real users.'
+  slos-and-burn-rate:
+    prompt: 'Explain error budgets and burn-rate alerting.'
+    rubric:
+      - 'Budget is the failure share the SLO allows'
+      - 'Burn rate compares spending speed to the allowed pace'
+      - 'Fast burn pages; slow burn makes a ticket'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A 100% SLO is best, since it means no failures are ever allowed."'
+        - '"A 99.9% SLO leaves a budget that lets the team ship and take risks."'
+      correct: 0
+      explanation: '100% leaves no budget, so every change becomes an unaffordable risk.'
+
+capstone:
+  title: 'Set up observability for a checkout platform'
+  scenario: 'Checkout spans 6 services and a queue that sends receipts. It serves 200 million requests a month. Users report occasional hangs, but dashboards look green.'
+  subskills: [three-signals, tracing-and-propagation, percentiles, slos-and-burn-rate]
+  stages:
+    - type: choice
+      prompt: 'Dashboards show average latency 70 ms. What do you check first?'
+      options:
+        - 'Average latency over the last week'
+        - 'p99 latency and the slow traces'
+        - 'CPU on all six of the services'
+      correct: 1
+      explanation: 'Averages hide the tail; p99 and slow traces show what hanging users experience.'
+    - type: choice
+      prompt: 'Receipt-sending spans never appear in checkout traces. Why?'
+      options:
+        - 'The queue message does not carry trace context'
+        - 'Receipts are too fast to show up in a trace'
+        - 'The collector drops spans from worker services'
+      correct: 0
+      explanation: 'Context must be copied into message headers and picked up by the consumer.'
+    - type: numeric
+      prompt: 'With a 99.9% SLO, how many failed requests a month does the error budget allow?'
+      answer: 200000
+      unit: 'requests'
+      tolerance: 0.05
+      explanation: '200,000,000 × 0.001 = 200,000.'
+    - type: choice
+      prompt: 'Which alert should page on-call?'
+      options:
+        - 'Any service above 85% CPU'
+        - 'Budget burn above 14.4× for an hour'
+        - 'Any single 500 error in the logs'
+      correct: 1
+      explanation: 'Burn-rate alerts fire on user-visible damage at a pace that matters.'
