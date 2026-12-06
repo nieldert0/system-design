@@ -2,6 +2,7 @@
 	import { setContext } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { findModule, neighbours } from '#lib/content.js';
+	import { lessonPosition, moduleNeighbours } from '#lib/course.js';
 	import { SITE_NAME } from '#lib/site.js';
 	import { sectionIcon } from '#lib/icons.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
@@ -11,6 +12,7 @@
 	import Quiz from '#lib/components/Quiz.svelte';
 	import SocraticSession from '#lib/components/SocraticSession.svelte';
 	import { mastery } from '#lib/mastery-state.svelte.js';
+	import { progress } from '#lib/progress-state.svelte.js';
 	import type { LearningMode } from '#lib/mastery.js';
 	import { tick } from 'svelte';
 	import type { PageProps } from './$types';
@@ -29,6 +31,13 @@
 		return first;
 	});
 	const nav = $derived(neighbours(data.slug));
+	const position = $derived(lessonPosition(data.slug));
+	// The last lesson of a module hands over to the next module's page, not straight to its first lesson.
+	const nextModule = $derived(
+		nav.next && nav.next.section !== data.meta.section ? moduleNeighbours(data.meta.section).next : undefined
+	);
+	// The first lesson of a module steps back to its module's page, as the last steps on to the next one.
+	const startsModule = $derived(position?.number === 1);
 	const SectionIcon = $derived(sectionIcon(data.meta.section));
 	// On-page contents: built from the rendered h2s, which get ids so the links can jump to them.
 	let prose = $state<HTMLElement | undefined>(undefined);
@@ -75,6 +84,17 @@
 		window.addEventListener('scroll', update, { passive: true });
 		return () => window.removeEventListener('scroll', update);
 	});
+	// Reading to the end in reference mode marks the lesson read (module progress, Continue).
+	let lessonEnd = $state<HTMLElement | undefined>(undefined);
+	$effect(() => {
+		const slug = data.slug;
+		if (!lessonEnd || mode !== 'reference') return;
+		const io = new IntersectionObserver((es) => {
+			if (es.some((e) => e.isIntersecting)) progress.markRead(slug);
+		});
+		io.observe(lessonEnd);
+		return () => io.disconnect();
+	});
 	const readFirst = $derived((data.meta.readFirst ?? []).map((s: string) => findModule(s)!));
 </script>
 
@@ -106,7 +126,10 @@
 			</div>
 		</nav>
 	{/if}
-	<p class="flex items-center gap-1.5 text-sm text-ink-11"><SectionIcon class="size-4" aria-hidden="true" />{data.sectionTitle}</p>
+	<p class="flex items-center gap-1.5 text-sm text-ink-11">
+		<SectionIcon class="size-4" aria-hidden="true" /><a class="underline-offset-2 hover:text-ink-12 hover:underline" href={resolve('/modules/[slug=section]', { slug: data.meta.section })}>{data.sectionTitle}</a
+		>{#if position}<span aria-hidden="true">·</span><span class="tabular-nums">Lesson {position.number} of {position.count}</span>{/if}
+	</p>
 	<h1 class="mt-3 text-3xl tracking-tight text-ink-12">{data.meta.title}</h1>
 
 	{#if readFirst.length}
@@ -194,12 +217,10 @@
 		</ol>
 	</section>
 
-	{#if nav.prev || nav.next}
-	<nav aria-label="Previous and next" class="mt-12 flex justify-between gap-4 text-sm">
-		<div>{#if nav.prev}<span class="flex items-center gap-1 text-xs text-ink-11"><ArrowLeft class="size-3.5" aria-hidden="true" />Previous</span>{@render modLink(nav.prev)}{/if}</div>
-		<div class="text-right">{#if nav.next}<span class="flex items-center justify-end gap-1 text-xs text-ink-11">Next<ArrowRight class="size-3.5" aria-hidden="true" /></span>{@render modLink(nav.next)}{/if}</div>
+	<nav bind:this={lessonEnd} aria-label="Previous and next" class="mt-12 flex justify-between gap-4 text-sm">
+		<div>{#if startsModule}<span class="flex items-center gap-1 text-xs text-ink-11"><ArrowLeft class="size-3.5" aria-hidden="true" />Module</span><a class="underline underline-offset-2" href={resolve('/modules/[slug=section]', { slug: data.meta.section })}>{data.sectionTitle}</a>{:else if nav.prev}<span class="flex items-center gap-1 text-xs text-ink-11"><ArrowLeft class="size-3.5" aria-hidden="true" />Previous</span>{@render modLink(nav.prev)}{/if}</div>
+		<div class="text-right">{#if nextModule}<span class="flex items-center justify-end gap-1 text-xs text-ink-11">Next module<ArrowRight class="size-3.5" aria-hidden="true" /></span><a class="underline underline-offset-2" href={resolve('/modules/[slug=section]', { slug: nextModule.slug })}>{nextModule.title}</a>{:else if nav.next}<span class="flex items-center justify-end gap-1 text-xs text-ink-11">Next<ArrowRight class="size-3.5" aria-hidden="true" /></span>{@render modLink(nav.next)}{/if}</div>
 	</nav>
-	{/if}
 
 	{#if !nav.next}
 		<div class="mt-8 rounded-lg bg-raised p-5 text-sm shadow-card">

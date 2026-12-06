@@ -923,7 +923,7 @@
 	{:else}
 		<div class="rounded-lg bg-raised p-5 shadow-card">
 			{#if mastered}
-				<p class="text-base font-medium text-green-11">Module mastered.</p>
+				<p class="text-base font-medium text-green-11">Lesson mastered.</p>
 				<p class="mt-1.5 text-sm text-ink-11">
 					You passed the final mixed assessment at {mod?.target ?? 4}/5. You can switch to Target 5/5 in the skill map above for full mastery, or drill any subskill directly.
 				</p>
@@ -946,7 +946,7 @@
 			{:else if allAtTarget}
 				<p class="text-base text-ink-12">All subskills reached {mod?.target ?? 4}/5.</p>
 				<p class="mt-1.5 text-sm text-ink-11">
-					Run the final mixed assessment (one question per subskill plus an integrative scenario, no hints) to complete this module.
+					Run the final mixed assessment (one question per subskill plus an integrative scenario, no hints) to complete this lesson.
 				</p>
 				<button
 					type="button"

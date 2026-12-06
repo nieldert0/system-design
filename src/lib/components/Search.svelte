@@ -1,6 +1,7 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import FileText from '@lucide/svelte/icons/file-text';
+	import Layers from '@lucide/svelte/icons/layers';
 	import Hash from '@lucide/svelte/icons/hash';
 	import BookA from '@lucide/svelte/icons/book-a';
 	import { goto } from '$app/navigation';
@@ -10,9 +11,10 @@
 
 	let open = $state(false);
 	let entries = $state<SearchEntry[]>([]);
-	const icons = { module: FileText, heading: Hash, term: BookA };
+	const icons = { module: Layers, lesson: FileText, heading: Hash, term: BookA };
 	const groups = [
 		['module', 'Modules'],
+		['lesson', 'Lessons'],
 		['heading', 'Sections'],
 		['term', 'Glossary']
 	] as const;
@@ -52,8 +54,8 @@
 	<kbd class="ml-3 inline-flex h-[18px] items-center rounded bg-ink-3 px-1 font-sans text-2xs text-ink-10 max-md:hidden">⌘K</kbd>
 </button>
 
-<Command.Dialog bind:open title="Search" description="Search modules, sections and glossary terms">
-	<Command.Input placeholder="Search modules, sections and terms…" />
+<Command.Dialog bind:open title="Search" description="Search modules, lessons, sections and glossary terms">
+	<Command.Input placeholder="Search modules, lessons and terms…" />
 	<Command.List>
 		<Command.Empty>No results.</Command.Empty>
 		{#each groups as [kind, heading] (kind)}

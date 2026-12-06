@@ -99,7 +99,7 @@ quiz:
 	import PageLoadFlow from '#lib/diagrams/PageLoadFlow.svelte';
 </script>
 
-The internet is a network of networks. Machines get addresses, data is cut into packets, and routers pass each packet along until it reaches the right address. Almost every latency number in a system design interview comes back to this module.
+The internet is a network of networks. Machines get addresses, data is cut into packets, and routers pass each packet along until it reaches the right address. Almost every latency number in a system design interview comes back to this lesson.
 
 ## What it is
 

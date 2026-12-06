@@ -112,7 +112,7 @@ Here is the problem. Your database comfortably serves about 2,000 reads a second
 
 The answers to the first two are the **cache update strategy**: cache-aside, read-through, write-through, write-behind, or refresh-ahead. The answer to the third is the **eviction policy**: LRU, LFU, FIFO, or expiry by <Term id="ttl">TTL</Term>. Which update strategy fits depends on how often data is read compared with written and how much staleness you can tolerate. The eviction policy decides what share of reads the cache can actually answer, its <Term id="hit-ratio">hit ratio</Term>. <Src id="primer" /> <Src id="wiki-evict" />
 
-If you have not yet decided *where* the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This module assumes an application-level cache such as [Redis](/modules/key-value-store) or Memcached.
+If you have not yet decided *where* the cache sits (browser, CDN, application, database), read [Where to cache](/modules/where-to-cache) first. This lesson assumes an application-level cache such as [Redis](/modules/key-value-store) or Memcached.
 
 ## How it works
 

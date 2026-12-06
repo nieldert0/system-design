@@ -94,7 +94,7 @@ You need a separate system that reads the raw events and computes results. There
 
 **Stream processing** treats input as **unbounded**: it never ends. A long-running job reads each event from a log such as [Kafka](/modules/pub-sub-and-event-streaming), updates some state (a counter, a running sum), and emits results continuously, with latency in seconds or less. Apache Flink, Kafka Streams, and Spark Structured Streaming are stream tools. <Src id="dataflow" />
 
-Because the stream never ends, a stream job must decide *when* to emit a result, for example "the count for 12:00 to 12:01". That needs a notion of time, windows, and a guess about how late data can be. Those three ideas are most of this module.
+Because the stream never ends, a stream job must decide *when* to emit a result, for example "the count for 12:00 to 12:01". That needs a notion of time, windows, and a guess about how late data can be. Those three ideas are most of this lesson.
 
 ## How it works
 

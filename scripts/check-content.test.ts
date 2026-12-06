@@ -33,6 +33,7 @@ const outline = [
   {
     slug: 's',
     title: 'S',
+    summary: 'A module.',
     modules: [
       { slug: 'a', title: 'A' },
       { slug: 'b', title: 'B' },
@@ -492,4 +493,23 @@ test('braces inside a quoted component attribute fail', () => {
   assert.match(errs(mod).join(), /contains \{ or \}/);
   mod.body = mod.body.replace('{id}', ':id');
   assert.deepEqual(errs(mod), []);
+});
+
+test('a module slug that matches a lesson slug fails (ADR-0003)', async () => {
+  const { checkOutline } = await import('./check-content.ts');
+  const bad = [
+    {
+      slug: 'dns',
+      title: 'DNS',
+      summary: 'x',
+      modules: [{ slug: 'dns', title: 'DNS' }],
+    },
+  ];
+  assert.match(checkOutline(bad as never).join(), /share \/modules\/dns/);
+});
+
+test('a module without a summary fails (ADR-0003)', async () => {
+  const { checkOutline } = await import('./check-content.ts');
+  const bad = [{ slug: 's', title: 'S', summary: ' ', modules: [] }];
+  assert.match(checkOutline(bad as never).join(), /summary/);
 });

@@ -2,9 +2,12 @@
 // What a written module must show: the content check fails the build when it is missing.
 export type Visual = 'walkthrough' | 'diagram' | 'none';
 export type OutlineModule = { slug: string; title: string; visual: Visual };
+// Learners see a section as a "module" and its modules as "lessons" (docs/adr/0003).
 export type OutlineSection = {
   slug: string;
   title: string;
+  /** One sentence for the module's landing page and the home page. */
+  summary: string;
   modules: OutlineModule[];
 };
 
@@ -18,6 +21,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'start-here',
     title: 'Start here',
+    summary:
+      'How to run a design interview, and the trade-offs and rough numbers every later module leans on.',
     modules: [
       m(
         'approach-a-design-interview',
@@ -36,6 +41,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'networking',
     title: 'Networking',
+    summary:
+      'How a request crosses the internet: TCP and UDP, DNS, HTTP and TLS, and connections that stay open.',
     modules: [
       m('how-the-internet-works', 'How the internet works', 'walkthrough'),
       m('tcp-and-udp', 'TCP and UDP', 'walkthrough'),
@@ -47,6 +54,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'linux',
     title: 'Linux & the OS',
+    summary:
+      'What the machine under your service is doing: processes, threads, memory, files and permissions.',
     modules: [
       m(
         'processes-threads-memory',
@@ -63,6 +72,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'edge',
     title: 'Edge & traffic',
+    summary:
+      'The layer that meets traffic first: load balancers, reverse proxies and gateways, and CDNs.',
     modules: [
       m('load-balancers', 'Load balancers', 'walkthrough'),
       m(
@@ -76,6 +87,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'availability',
     title: 'Distributed systems',
+    summary:
+      'Keeping many machines correct when parts fail: CAP, consistency, retries, consensus, transactions and IDs.',
     modules: [
       m('cap-theorem', 'CAP theorem', 'walkthrough'),
       m('consistency-patterns', 'Consistency patterns', 'walkthrough'),
@@ -93,6 +106,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'databases',
     title: 'Databases',
+    summary:
+      'Storing data and scaling it: relational and NoSQL stores, replication, sharding, indexes and storage engines.',
     modules: [
       m(
         'relational-and-acid',
@@ -131,6 +146,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'caching',
     title: 'Caching',
+    summary:
+      'Where a cache can sit between the user and the database, and how to keep it fresh and small.',
     modules: [
       m('where-to-cache', 'Where to cache', 'walkthrough'),
       m(
@@ -143,6 +160,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'communication',
     title: 'Communication',
+    summary:
+      'How services talk: API styles, queues, pub/sub, batch and stream processing, and rate limits.',
     modules: [
       m('api-design', 'API design: REST, gRPC and GraphQL', 'walkthrough'),
       m('queues-and-back-pressure', 'Queues and back pressure', 'walkthrough'),
@@ -162,6 +181,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'architecture',
     title: 'Architecture',
+    summary:
+      'How to split a system into services, find them, connect them with events, and survive losing a region.',
     modules: [
       m(
         'monolith-vs-microservices',
@@ -184,6 +205,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'security',
     title: 'Security',
+    summary:
+      'The basics attackers try first, and how to prove who a caller is and what they may do.',
     modules: [
       m('security-basics', 'Security basics', 'diagram'),
       m(
@@ -196,6 +219,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'devops',
     title: 'DevOps',
+    summary:
+      'Packaging, running, shipping and watching software: containers, Kubernetes, CI/CD and observability.',
     modules: [
       m('docker', 'Docker', 'walkthrough'),
       m('kubernetes', 'Kubernetes', 'walkthrough'),
@@ -210,6 +235,8 @@ export const outline: OutlineSection[] = [
   {
     slug: 'case-studies',
     title: 'Case studies',
+    summary:
+      'Full designs that put the earlier modules together, the way an interview question does.',
     modules: [
       m('url-shortener', 'Design a URL shortener', 'walkthrough'),
       m('api-rate-limiter', 'Design an API rate limiter', 'walkthrough'),
@@ -234,3 +261,6 @@ export const outline: OutlineSection[] = [
 export const allModules = outline.flatMap((s) =>
   s.modules.map((mod) => ({ ...mod, section: s.slug, sectionTitle: s.title }))
 );
+
+export const findSection = (slug: string) =>
+  outline.find((s) => s.slug === slug);

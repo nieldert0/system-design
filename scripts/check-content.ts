@@ -222,16 +222,32 @@ export const FOLDED_TOPICS: Record<string, string> = {
   'vector-clock': 'consistency-patterns',
 };
 export function checkOutline(outline: OutlineSection[]): string[] {
-  return outline
-    .flatMap((s) => s.modules)
-    .flatMap(({ slug }) =>
-      Object.entries(FOLDED_TOPICS)
-        .filter(([topic]) => slug.includes(topic))
-        .map(
-          ([topic, home]) =>
-            `outline: "${slug}" should be a section of "${home}", not a module (docs/adr/0001, ${topic})`
-        )
-    );
+  // ADR-0003: a module (outline section) has a landing page at /modules/<slug>, beside its lessons.
+  const lessons = new Set(outline.flatMap((s) => s.modules.map((m) => m.slug)));
+  const sectionErrors = outline.flatMap((s) => [
+    ...(lessons.has(s.slug)
+      ? [
+          `outline: module "${s.slug}" and a lesson share /modules/${s.slug}; rename one (docs/adr/0003)`,
+        ]
+      : []),
+    ...(s.summary?.trim()
+      ? []
+      : [
+          `outline: module "${s.slug}" needs a one-sentence summary for its landing page (docs/adr/0003)`,
+        ]),
+  ]);
+  return sectionErrors.concat(
+    outline
+      .flatMap((s) => s.modules)
+      .flatMap(({ slug }) =>
+        Object.entries(FOLDED_TOPICS)
+          .filter(([topic]) => slug.includes(topic))
+          .map(
+            ([topic, home]) =>
+              `outline: "${slug}" should be a section of "${home}", not a module (docs/adr/0001, ${topic})`
+          )
+      )
+  );
 }
 
 export function checkStudyPlan(

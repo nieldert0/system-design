@@ -126,7 +126,7 @@ quiz:
 	import TransitVsRest from '#lib/diagrams/TransitVsRest.svelte';
 </script>
 
-Security is rarely the main topic of a design interview, but a handful of basics belong in every design, and an interviewer will notice when they are missing. This module covers those basics and, more usefully, the reasoning behind them, so you can say why each one matters and what it costs.
+Security is rarely the main topic of a design interview, but a handful of basics belong in every design, and an interviewer will notice when they are missing. This lesson covers those basics and, more usefully, the reasoning behind them, so you can say why each one matters and what it costs.
 
 ## What it is
 

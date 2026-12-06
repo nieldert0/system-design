@@ -9,7 +9,8 @@ type KV = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 };
-type State = { scores: Record<string, number>; tier?: Tier };
+/** `read`: lessons the learner reached the end of (docs/adr/0003). */
+type State = { scores: Record<string, number>; read: string[]; tier?: Tier };
 
 const KEY = 'sdn-progress';
 
@@ -20,9 +21,16 @@ function parse(raw: string | null): State {
     if (v && typeof v.scores === 'object' && !Array.isArray(v.scores))
       for (const [k, s] of Object.entries(v.scores))
         if (typeof s === 'number' && s >= 0 && s <= 1) scores[k] = s;
-    return { scores, tier: TIERS.includes(v?.tier) ? v.tier : undefined };
+    const read = Array.isArray(v?.read)
+      ? v.read.filter((x: unknown) => typeof x === 'string')
+      : [];
+    return {
+      scores,
+      read,
+      tier: TIERS.includes(v?.tier) ? v.tier : undefined,
+    };
   } catch {
-    return { scores: {} };
+    return { scores: {}, read: [] };
   }
 }
 
@@ -31,7 +39,7 @@ export function createProgress(storage: KV | null) {
   try {
     state = parse(storage?.getItem(KEY) ?? null);
   } catch {
-    state = { scores: {} };
+    state = { scores: {}, read: [] };
   }
   const save = () => {
     try {
@@ -53,6 +61,12 @@ export function createProgress(storage: KV | null) {
     },
     bestScore,
     isPassed,
+    isRead: (slug: string) => state.read.includes(slug),
+    markRead(slug: string) {
+      if (state.read.includes(slug)) return;
+      state.read.push(slug);
+      save();
+    },
     getTier: () => state.tier,
     setTier(tier: Tier) {
       state.tier = tier;

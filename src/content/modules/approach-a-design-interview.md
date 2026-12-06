@@ -81,7 +81,7 @@ A design interview is a conversation you lead. Work through four steps: scope th
 
 ## What it is
 
-Here is the failure this module is about. A candidate hears "design a URL shortener", says "sure", and draws a load balancer, Kafka, three databases and a cache in the first two minutes. Twenty minutes later the interviewer asks how many links a day it stores, and the candidate does not know, so nobody can tell whether any of those boxes were needed. The design might even be fine, but it reads as memorised, and the interviewer has learned nothing about how the candidate thinks.
+Here is the failure this lesson is about. A candidate hears "design a URL shortener", says "sure", and draws a load balancer, Kafka, three databases and a cache in the first two minutes. Twenty minutes later the interviewer asks how many links a day it stores, and the candidate does not know, so nobody can tell whether any of those boxes were needed. The design might even be fine, but it reads as memorised, and the interviewer has learned nothing about how the candidate thinks.
 
 A system design interview is an **open-ended conversation that you are expected to lead**. <Src id="primer" /> There is no single right answer. The interviewer gives you a vague prompt and watches how you turn it into three things: clear requirements, a design that works end to end, and a reasoned set of trade-offs. They are grading the reasoning, so the reasoning has to be visible.
 

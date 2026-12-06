@@ -102,7 +102,7 @@ The phrase covers several different patterns, and mixing them up is the most com
 3. **<Term id="event-sourcing">Event sourcing</Term>.** The events are the database: the stored history of events is the source of truth, and current state is computed from it.
 4. **<Term id="cqrs">CQRS</Term>.** Separate models for writes and reads, often fed by events.
 
-This module builds on [pub/sub and event streaming](/modules/pub-sub-and-event-streaming), which covers the broker side: topics, partitions, consumer groups, and replay.
+This lesson builds on [pub/sub and event streaming](/modules/pub-sub-and-event-streaming), which covers the broker side: topics, partitions, consumer groups, and replay.
 
 ## How it works
 
