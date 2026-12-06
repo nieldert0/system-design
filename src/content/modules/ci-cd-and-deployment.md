@@ -140,12 +140,12 @@ A **deployment strategy** decides how the new version replaces the old one in pr
 
 ## Trade-offs
 
-| Strategy | Downtime | Rollback | Extra cost | Risk exposure |
-| --- | --- | --- | --- | --- |
-| Recreate | Yes | Redeploy old | None | Everyone at once |
-| Rolling | No | Roll forward or back, slowly | Little | Grows as it rolls |
-| Blue-green | No | Instant switch | Double capacity during deploy | Everyone at switch time |
-| Canary | No | Fast, for a few users | Little; needs good metrics | Small slice first |
+| Strategy   | Downtime | Rollback                     | Extra cost                    | Risk exposure           |
+| ---------- | -------- | ---------------------------- | ----------------------------- | ----------------------- |
+| Recreate   | Yes      | Redeploy old                 | None                          | Everyone at once        |
+| Rolling    | No       | Roll forward or back, slowly | Little                        | Grows as it rolls       |
+| Blue-green | No       | Instant switch               | Double capacity during deploy | Everyone at switch time |
+| Canary     | No       | Fast, for a few users        | Little; needs good metrics    | Small slice first       |
 
 - **Canaries need good monitoring** and automated checks, or a bad version just spreads slowly. <Src id="fowler-canary" />
 - **Feature flags add code paths** that must be cleaned up later. <Src id="wiki-ft" />

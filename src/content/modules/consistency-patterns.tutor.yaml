@@ -1,0 +1,391 @@
+module: consistency-patterns
+
+subskills:
+  - id: core-consistency-levels
+    title: Weak, eventual & strong consistency
+    sectionAnchor: how-it-works
+    intro: 'Once data is replicated, systems choose between weak (best-effort, no convergence guarantee), eventual (async replication, converges within ms–seconds), and strong consistency (sync replication/quorum, every read sees the latest write) per feature.'
+  - id: session-guarantees
+    title: Client-centric session guarantees
+    sectionAnchor: how-it-works
+    intro: 'Read-your-writes and monotonic reads close the most jarring UX glitches of eventual consistency—via brief primary pinning, LSN tokens, or sticky replicas—without paying global linearizability on every read.'
+  - id: quorum-tuning-and-nwr
+    title: Tunable quorums (N, W, R)
+    sectionAnchor: worked-example
+    intro: 'Leaderless stores tune consistency with N replicas, W write acks, and R read queries. Satisfying `W + R > N` forces read and write quorums to overlap, though strict linearizability still requires consensus or strict read-repair rules.'
+  - id: conflict-resolution-and-tradeoffs
+    title: Conflict resolution & PACELC trade-offs
+    sectionAnchor: trade-offs
+    intro: 'Concurrent writes on divergent replicas require conflict resolution: LWW is simple but risks silent lost updates under clock skew, while vector clocks and CRDTs preserve concurrent edits. Choose consistency per feature based on user impact and latency budget.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [core-consistency-levels]
+    prompt: 'Which consistency model is used by VoIP audio and ephemeral memcached layers where dropped updates are simply skipped rather than guaranteed to converge?'
+    options:
+      - 'Strong consistency (linearizability)'
+      - 'Weak consistency'
+      - 'Causal consistency'
+      - 'Strict serializability'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [session-guarantees]
+    prompt: 'A user refreshes a comment feed twice: the first refresh shows a newly posted comment, and the second refresh shows an older state without that comment because it hit a lagging replica. Which guarantee was violated?'
+    options:
+      - 'Monotonic reads'
+      - 'Write-ahead logging'
+      - 'Sharding balance'
+      - 'TLS encryption'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [quorum-tuning-and-nwr, conflict-resolution-and-tradeoffs]
+    prompt: 'A team configures a leaderless store with `N = 3`, `W = 2`, `R = 2` and wall-clock Last-Write-Wins (LWW). Why is this still NOT guaranteed to prevent lost updates or deliver strict linearizability?'
+    options:
+      - 'Because `2 + 2` is not greater than 3'
+      - 'Because clock skew can let an older write with a faster clock silently overwrite a newer concurrent write, and sloppy quorums or partial writes can still expose non-linearizable reads'
+      - 'Because leaderless stores cannot replicate data'
+      - 'Because `W = 2` requires 4 nodes'
+    correct: 1
+
+probes:
+  # --- core-consistency-levels ---
+  - id: cc-1
+    subskill: core-consistency-levels
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'You are designing a global e-commerce site. Which feature genuinely requires **strong consistency**, even at the cost of higher write latency?'
+    options:
+      - text: 'Deducting the last unit of limited-stock inventory and capturing payment at checkout'
+      - text: 'Displaying the approximate number of people currently viewing a product page'
+        misconceptionTag: strong-for-view-count
+        followUp:
+          prompt: 'If a live viewer count is off by 3 people for 5 seconds, does anyone lose money or get double-charged? Compare that to selling the last concert ticket twice.'
+          options:
+            - 'Only checkout/inventory deduction needs strong consistency; live viewer counts can be weak or eventual'
+            - 'Viewer counts need strict global consensus'
+          correct: 0
+      - text: 'Caching static product thumbnail URLs in a CDN'
+        misconceptionTag: strong-for-cdn
+        followUp:
+          prompt: 'CDN caches use TTL-based eventual consistency because serving a slightly older thumbnail for a minute is harmless. Which operation has severe correctness stakes?'
+          options:
+            - 'Inventory deduction and payment capture'
+            - 'CDN thumbnails'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not just enable strong consistency across EVERY feature (inventory, reviews, likes, view counts) so the codebase never has to think about staleness?'
+      options:
+        - 'Synchronous replication across AZs/regions adds 50–150 ms latency to every write, reduces write throughput, and sacrifices availability during partitions for features where 100 ms of staleness is invisible to users'
+        - 'Because relational databases do not support strong consistency'
+      correct: 0
+      explanation: 'Strong consistency is expensive in latency and availability (PACELC)—reserve it for the small slice of features where stale reads cause real harm.'
+    microExplanation: 'Choose consistency per feature: strong for money/inventory/auth, eventual for feeds/catalogs/DNS, weak for live media or ephemeral counters.'
+    referenceAnchor: how-it-works
+
+  - id: cc-2
+    subskill: core-consistency-levels
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does **distributed consistency** (strong/eventual consistency in CAP) differ from the **C in ACID**?'
+    options:
+      - text: "Distributed consistency is about whether multiple replicas agree on the recency/order of writes; ACID's C is about application-defined invariants (like foreign keys or non-negative balances) holding after a transaction"
+      - text: 'They are the exact same definition'
+        misconceptionTag: cap-equals-acid-c
+        followUp:
+          prompt: 'A single-node Postgres database has zero replicas—can it still violate an ACID constraint (like a negative balance) even though there is only one copy of the data?'
+          options:
+            - 'Yes—ACID C is about data invariants, whereas distributed consistency is about keeping multiple replicas synchronized'
+            - 'No—ACID only applies to multi-region clusters'
+          correct: 0
+      - text: "ACID's C means eventual consistency and CAP's C means weak consistency"
+        misconceptionTag: inverted-c-defs
+        followUp:
+          prompt: 'In CAP, C means every read receives the most recent write or an error (linearizability across replicas). What does C stand for in ACID?'
+          options:
+            - 'Preserving database invariants/constraints across a transaction'
+            - 'Eventual convergence'
+          correct: 0
+    correct: 0
+    microExplanation: 'Distributed consistency governs replica freshness; ACID consistency governs application/schema invariants.'
+    referenceAnchor: what-it-is
+
+  # --- session-guarantees ---
+  - id: sg-1
+    subskill: session-guarantees
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our users complain they edit their display name and immediately see their old name on page reload. To fix this, we will route ALL 60,000 reads/sec from every user to the single Postgres primary.'"
+    options:
+      - text: 'Routing all reads to the primary defeats read replicas and overloads it; instead, guarantee read-your-writes only for the user who just wrote (via short primary pinning or replica LSN wait) while keeping 99%+ of reads on replicas'
+      - text: 'Postgres primaries cannot serve read queries'
+        misconceptionTag: primary-no-reads
+        followUp:
+          prompt: 'The primary CAN serve reads, but sending all 60,000 reads/sec to one machine defeats horizontal read scaling. Who actually needs to see the edit immediately?'
+          options:
+            - 'Only the user who just made the edit—pin their reads briefly or check replica LSN'
+            - 'Every anonymous visitor on the site simultaneously'
+          correct: 0
+      - text: 'Adding a 10-second `sleep()` in the frontend is the standard production fix'
+        misconceptionTag: frontend-sleep-fix
+        followUp:
+          prompt: 'Making every user stare at a 10-second spinner ruins UX. How can the backend guarantee read-your-writes in milliseconds?'
+          options:
+            - "Route just that writer's subsequent reads to the primary or to a replica caught up past their write's LSN"
+            - 'Disable page reloads'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If you implement read-your-writes by storing the user's `last_write_lsn` in a browser cookie, when does that approach still break?"
+      options:
+        - "When the user writes on their mobile phone and immediately opens their laptop—the laptop does not have the phone's cookie, so cross-device read-your-writes needs server-side tracking or primary routing for self-profile reads"
+        - 'Cookies cannot store integers'
+      correct: 0
+      explanation: 'Cookies are per-device; cross-device read-your-writes requires centralized session/LSN state or routing self-edits to the primary.'
+    microExplanation: "Read-your-writes fixes the most visible eventual-consistency bug cheaply by pinning only the writer's reads (via short window or LSN token)."
+    referenceAnchor: how-it-works
+
+  - id: sg-2
+    subskill: session-guarantees
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An app routes every HTTP GET randomly across 4 async read replicas (Replica A is 10 ms behind, Replica B is 400 ms behind). A user loads a feed from Replica A (seeing a new post), then refreshes 50 ms later and hits Replica B. What does the user experience, and what simple routing change prevents it?'
+    options:
+      - text: 'The new post disappears (violating monotonic reads); sticky replica routing—hashing `user_id` to one healthy replica—prevents the user from jumping backward in time'
+      - text: 'Both replicas automatically freeze until they match'
+        misconceptionTag: replicas-auto-freeze
+        followUp:
+          prompt: 'Async replicas serve their local state independently without blocking on each other. If request 1 hits a 10 ms-lagging replica and request 2 hits a 400 ms-lagging replica, what happens to the new post?'
+          options:
+            - 'It vanishes on request 2; sticky per-user replica routing guarantees monotonic reads'
+            - 'It duplicates twice'
+          correct: 0
+      - text: 'The write is deleted from the primary'
+        misconceptionTag: read-deletes-write
+        followUp:
+          prompt: "The primary still has the post—Replica B just hasn't received it yet. How do you stop one user from bouncing between ahead and behind replicas?"
+          options:
+            - 'Route that user consistently to the same replica (or track their highest seen LSN)'
+            - 'Delete Replica B'
+          correct: 0
+    correct: 0
+    microExplanation: 'Random load balancing across async replicas violates monotonic reads; sticky user-to-replica routing prevents backward time travel.'
+    referenceAnchor: how-it-works
+
+  # --- quorum-tuning-and-nwr ---
+  - id: qt-1
+    subskill: quorum-tuning-and-nwr
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A Dynamo-style store replicates each key to `N = 5` nodes. To keep writes fast, you set write quorum `W = 2`. What is the minimum read quorum `R` required so that `W + R > N`?'
+    answer: 4
+    unit: 'replicas'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Solve `W + R > N` with `N = 5` and `W = 2`: `2 + R > 5`. What is the smallest integer `R`?'
+      options:
+        - '4 replicas (2 + 4 = 6 > 5)'
+        - '3 replicas (2 + 3 = 5, not strictly greater)'
+        - '2 replicas (2 + 2 = 4 < 5)'
+      correct: 0
+    microExplanation: 'Strict overlap requires `W + R > N`: with `N = 5` and `W = 2`, you need `R = 4`.'
+    referenceAnchor: worked-example
+
+  - id: qt-2
+    subskill: quorum-tuning-and-nwr
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How do `W = 1, R = 1` vs. `W = 2, R = 2` (on `N = 3`) in Cassandra relate to latency, availability, and freshness?'
+    options:
+      - text: '`W = 1, R = 1` gives lowest latency and survives 2 node failures at the cost of stale reads (`W + R <= N`); `W = 2, R = 2` forces quorum overlap for fresher reads while tolerating only 1 node failure and waiting on 2 replicas'
+      - text: '`W = 1, R = 1` is slower and less available than `W = 2, R = 2`'
+        misconceptionTag: lower-quorum-slower
+        followUp:
+          prompt: 'Waiting for 1 replica ack vs. waiting for 2 replica acks—which finishes faster and tolerates more dead nodes?'
+          options:
+            - '`W = 1, R = 1` is faster and tolerates 2 dead nodes, but risks stale reads'
+            - '`W = 2, R = 2` is faster'
+          correct: 0
+      - text: 'Both settings provide identical strong linearizability'
+        misconceptionTag: quorums-identical
+        followUp:
+          prompt: 'With `W = 1, R = 1` on `N = 3`, a write can hit Node 1 while a read hits Node 2 before async replication finishes. Does that overlap?'
+          options:
+            - 'No—only `W + R > N` (`2 + 2 > 3`) guarantees overlap'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If your workload is 95% reads and 5% writes on `N = 3` and you want quorum overlap (`W + R > 3`), why might you consider `W = 3, R = 1`—and what is its major downside?'
+      options:
+        - 'Reads hit just 1 replica for lowest latency, but ANY single dead node blocks all writes (`W = 3` tolerates zero write failures)'
+        - 'Reads become 3x slower'
+      correct: 0
+      explanation: 'Asymmetric quorums (`W = N, R = 1`) optimize read latency but destroy write availability whenever even one replica is down.'
+    microExplanation: 'Quorum sizes directly trade latency and fault tolerance against read freshness; `W = 2, R = 2` (`QUORUM` on `N = 3`) is the balanced default.'
+    referenceAnchor: how-it-works
+
+  # --- conflict-resolution-and-tradeoffs ---
+  - id: cr-1
+    subskill: conflict-resolution-and-tradeoffs
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'In our multi-region active-active shopping cart, we use Last-Write-Wins (LWW) with each server's NTP wall-clock timestamp so concurrent cart additions never lose items.'"
+    options:
+      - text: 'LWW overwrites the entire record with whichever write has the higher timestamp—concurrent additions on two servers will silently drop one item, and NTP clock skew can even let an older write clobber a newer one'
+      - text: 'NTP timestamps cannot be generated in multi-region clusters'
+        misconceptionTag: no-ntp-multi-region
+        followUp:
+          prompt: "Servers DO have NTP clocks, but they drift by tens of milliseconds. If Server A adds 'Milk' at t=100.05 and Server B adds 'Eggs' at t=100.02 (clock slightly behind), what happens under LWW?"
+          options:
+            - "The higher timestamp wins and 'Eggs' is silently lost; use CRDTs (OR-Set) or version vectors with union merge instead"
+            - 'Both items are automatically merged by LWW'
+          correct: 0
+      - text: 'LWW requires synchronous Raft consensus on every cart write'
+        misconceptionTag: lww-uses-raft
+        followUp:
+          prompt: 'LWW is popular in leaderless AP stores precisely because it needs NO consensus—but what happens when two concurrent writes modify the same key?'
+          options:
+            - 'One write silently overwrites and discards the other'
+            - 'Both are kept forever'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is LWW ever the right choice in production?'
+      options:
+        - "Yes—for overwrite-only, independent state like a delivery driver's latest GPS coordinates or a device's last-seen heartbeat, where discarding a concurrent reading is harmless"
+        - 'No—LWW is broken for every possible use case'
+      correct: 0
+      explanation: 'Match conflict resolution to semantics: LWW for latest-value telemetry, CRDTs/version vectors for mergeable state, strong consistency for financial invariants.'
+    microExplanation: 'LWW silently drops concurrent writes under clock skew; use CRDTs or version vectors when concurrent updates must merge.'
+    referenceAnchor: how-it-works
+
+  - id: cr-2
+    subskill: conflict-resolution-and-tradeoffs
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why does PACELC say that even when there is **no network partition**, choosing strong consistency over eventual consistency still carries a fundamental cost?'
+    options:
+      - text: 'Because synchronous replication across availability zones or regions must wait for network round trips before acknowledging writes, trading higher normal-case latency for freshness'
+      - text: 'Because strong consistency disables CPU caches'
+        misconceptionTag: strong-disables-cpu-cache
+        followUp:
+          prompt: 'What physical delay makes a synchronous cross-region write take ~80 ms while an asynchronous local write returns in ~3 ms?'
+          options:
+            - 'Waiting for the network round trip to remote replicas before acknowledging the write'
+            - 'CPU instruction speed'
+          correct: 0
+      - text: 'Because eventual consistency never replicates data to other machines'
+        misconceptionTag: ec-never-replicates
+        followUp:
+          prompt: 'Eventual consistency DOES replicate data—just asynchronously in the background. What does the client avoid waiting for?'
+          options:
+            - 'The cross-node/cross-region replication round trip on the critical write path'
+            - 'Disk storage'
+          correct: 0
+    correct: 0
+    microExplanation: 'PACELC: if Partition -> trade Availability vs. Consistency; Else (normal operation) -> trade Latency vs. Consistency.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  core-consistency-levels:
+    prompt: 'Explain weak, eventual, and strong consistency and give one realistic feature example for each.'
+    rubric:
+      - 'Distinguishes weak (best-effort, may never see write), eventual (async replication, converges when writes stop), and strong (sync replication/quorum, reads always see latest write)'
+      - 'Maps each to a concrete feature (e.g. VoIP/ephemeral cache, DNS/feeds, payments/inventory)'
+      - 'Notes that consistency is chosen per feature rather than globally'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Choose consistency per feature: strong (sync) for payments/inventory, eventual (async) for DNS/feeds, and weak (best-effort) for live media or ephemeral counters.'
+        - 'Eventual consistency means reads may never converge even after all writes stop.'
+        - 'Weak consistency replicates synchronously to every replica before acknowledging.'
+      correct: 0
+      explanation: 'Eventual consistency guarantees convergence once writes stop; weak consistency makes no convergence guarantee.'
+  session-guarantees:
+    prompt: 'Explain how read-your-writes and monotonic reads improve eventual consistency without paying global strong-consistency latency.'
+    rubric:
+      - 'Defines read-your-writes (writer always sees own updates) and monotonic reads (reads never move backward in time)'
+      - 'Describes practical implementations: brief primary pinning / LSN token waiting for read-your-writes, and sticky replica routing for monotonic reads'
+      - 'Notes cross-device read-your-writes requires server-side tracking or primary routing for self-profile reads'
+    flawCheck:
+      prompt: 'Which approach is best?'
+      options:
+        - "Pin only the writer's reads to the primary (or an LSN-caught-up replica) for a short window for read-your-writes, and use sticky replica routing for monotonic reads."
+        - "Send 100% of all users' read traffic to the primary database."
+        - 'Add a 5-second sleep in the browser after every POST request.'
+      correct: 0
+      explanation: 'Targeted writer pinning and sticky replicas eliminate user-visible glitches while keeping read replicas effective.'
+  quorum-tuning-and-nwr:
+    prompt: 'Explain `N`, `W`, `R` quorum math (`W + R > N`) and why quorum overlap alone does not automatically equal strict linearizability.'
+    rubric:
+      - 'Explains `W + R > N` forces at least one overlapping replica between write and read quorums'
+      - 'Shows how tuning `W` and `R` trades write latency/availability against read latency/availability'
+      - 'Notes edge cases (sloppy quorums, partial writes, concurrent LWW) that break strict linearizability without consensus'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Satisfying `W + R > N` guarantees quorum overlap, but strict linearizability still requires avoiding sloppy quorums and ordering concurrent writes with consensus or strict read repair.'
+        - 'With `N = 5` and `W = 2`, setting `R = 2` guarantees quorum overlap.'
+        - '`W = 5, R = 1` maximizes write availability during node failures.'
+      correct: 0
+      explanation: '`2 + 2 = 4 <= 5` does not overlap, and `W = N` fails writes if any single node is down.'
+  conflict-resolution-and-tradeoffs:
+    prompt: 'Compare Last-Write-Wins (LWW), version vectors, and CRDTs for resolving divergent replicas, and explain when each fits.'
+    rubric:
+      - 'Explains LWW uses timestamps (simple, fine for latest-value telemetry, but risks silent lost updates under clock skew)'
+      - 'Explains version vectors detect concurrent siblings for application merge'
+      - 'Explains CRDTs use commutative/associative/idempotent merges for coordination-free convergence (counters, sets)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'LWW is fine for overwrite-only telemetry (like latest GPS position), while concurrent mergeable state (carts, counters) needs CRDTs, version vectors, or strong consistency.'
+        - 'LWW with NTP wall clocks guarantees zero lost updates.'
+        - 'CRDTs require synchronous two-phase commit on every increment.'
+      correct: 0
+      explanation: 'NTP clock skew makes LWW unsafe for concurrent read-modify-write state; CRDTs merge without coordination.'
+
+capstone:
+  title: 'Designing consistency tiers for a global marketplace'
+  scenario: 'You are architecting a global e-commerce platform across 3 regions (80 ms cross-region RTT, 50 ms async replica lag). You must handle limited-stock flash sales, seller product edits, a 5-replica catalog metadata cluster, and multi-region shopping carts.'
+  subskills:
+    [
+      core-consistency-levels,
+      session-guarantees,
+      quorum-tuning-and-nwr,
+      conflict-resolution-and-tradeoffs,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'For your 5-replica (`N = 5`) catalog metadata cluster, you want fast catalog updates with `W = 2`. What is the minimum read quorum `R` needed to satisfy `W + R > N`?'
+      answer: 4
+      unit: 'replicas'
+      tolerance: 0.05
+      explanation: '`2 + 4 = 6 > 5`, guaranteeing every read quorum overlaps with the latest write quorum.'
+    - type: choice
+      prompt: "A seller updates a product's description and immediately reloads the product page, hitting an async read replica lagging by 50 ms. How should you prevent the seller from seeing the old description without sending all global shopper reads to the primary?"
+      options:
+        - "Return the write's LSN/version token in the seller's session and route only that seller's reads to the primary (or a replica caught up past that LSN) for a brief window, while shoppers continue reading local replicas"
+        - 'Route 100% of global shopper reads synchronously to the primary in US-East'
+        - 'Switch product descriptions to weak consistency and accept lost edits'
+      correct: 0
+      explanation: 'LSN-pinned or short-window primary routing delivers read-your-writes for the author while keeping 99%+ of browse traffic fast on local replicas.'
+    - type: choice
+      prompt: 'If a shopper adds an item to their cart on mobile while simultaneously adding a second item on desktop across two active-active regions, why should you avoid plain wall-clock LWW for the cart?'
+      options:
+        - 'LWW overwrites the whole cart with whichever write has the higher timestamp (and clock skew can pick the older write), silently dropping one item—use an OR-Set CRDT or version vectors with union merge (or route cart mutations to a strongly consistent home region)'
+        - 'Because LWW cannot store JSON arrays'
+        - 'Because LWW is only supported in single-node SQLite'
+      correct: 0
+      explanation: 'Shopping carts are mergeable sets where silently losing an item hurts revenue; use CRDTs/union merge or strong consistency instead of LWW.'

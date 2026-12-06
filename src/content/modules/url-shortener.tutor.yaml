@@ -1,0 +1,491 @@
+module: url-shortener
+
+subskills:
+  - id: capacity-and-keyspace
+    title: Capacity & key space
+    sectionAnchor: capacity-estimates
+    intro: 'A URL shortener is heavily read-skewed (often 10:1+ reads to writes). Estimating QPS, 3-year row storage (~180 GB), hot-set RAM (~70 MB), and base62 key space (62^7 ≈ 3.5 trillion) shows you what actually needs scaling vs. what fits on one box.'
+  - id: key-generation
+    title: Key generation & uniqueness
+    sectionAnchor: deep-dives
+    intro: 'Truncated hashes risk birthday-paradox collisions and need conflict retries. A unique counter encoded in base62 guarantees zero collisions; range allocation (handing 1,000-ID blocks to each server) removes the bottleneck, and a bijective shuffle hides sequence.'
+  - id: redirect-semantics
+    title: 301 vs 302 redirects
+    sectionAnchor: deep-dives
+    intro: 'HTTP 301 lets browsers permanently cache the redirect, cutting server load but hiding repeat clicks and preventing instant link revocation. HTTP 302 routes every click through your shortener, enabling analytics and abuse takedowns.'
+  - id: expiry-and-caching
+    title: Expiry, cache & hot links
+    sectionAnchor: bottlenecks-and-scaling
+    intro: "Enforce `expires_at` on every read (and cap cache TTL to the link's remaining lifetime) so expired links return 404 immediately, while an off-peak batch job reclaims disk. Celebrity hot links are absorbed with in-process or replicated hot-key caches."
+  - id: scaling-and-abuse
+    title: Scaling, analytics & abuse
+    sectionAnchor: common-follow-up-questions
+    intro: 'Keep redirects read-only by publishing click events asynchronously to a queue for analytics. Prevent abuse with creation rate limits, URL blocklists, and 302 takedowns; scale globally with regional read replicas and region-prefixed ID ranges.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [capacity-and-keyspace]
+    prompt: 'Why is a URL shortener typically designed as a cache-first system?'
+    options:
+      - 'Links are created once and redirected many times (strongly read-heavy)'
+      - 'Databases cannot store URLs longer than 100 bytes'
+      - 'Short links expire after a single click'
+      - 'Writes cannot go to a relational database'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [redirect-semantics]
+    prompt: 'Why might a URL shortener return HTTP 302 Found instead of 301 Moved Permanently?'
+    options:
+      - '302 is faster for the browser'
+      - 'Browsers cache 301 redirects, so subsequent clicks bypass the shortener and break click analytics or link disabling'
+      - '301 cannot include a Location header'
+      - '302 hides the destination URL from the browser'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [key-generation]
+    prompt: 'How does range allocation prevent a unique counter from becoming a write bottleneck or single point of failure?'
+    options:
+      - 'Each web server reserves a block of IDs (e.g. 1,000) and hands them out locally in memory without hitting the coordinator on every write'
+      - 'Each web server hashes the long URL with MD5 instead of using a counter'
+      - 'The database generates random UUIDs on every redirect'
+      - 'Clients generate their own sequential IDs'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [expiry-and-caching, scaling-and-abuse]
+    prompt: "Why shouldn't the redirect handler increment a `click_count` column directly in the `links` table on every click?"
+    options:
+      - 'SQL does not support integer addition'
+      - 'It turns a fast read-only path into a write path and creates hot-row lock contention on viral links'
+      - 'It doubles the length of the base62 key'
+      - 'Browsers ignore 302 headers when a database write occurs'
+    correct: 1
+
+probes:
+  # --- capacity-and-keyspace ---
+  - id: cap-1
+    subskill: capacity-and-keyspace
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your shortener averages 40 redirects/s (~3.5 million reads/day). Assuming 20% of daily reads are hot links and each cached entry takes ~100 bytes, roughly how many MB of cache RAM holds the daily hot set?'
+    answer: 70
+    unit: 'MB'
+    tolerance: 0.3
+    misconceptions:
+      - min: 500
+        max: 10000
+        tag: unit-magnitude-error
+        followUp:
+          prompt: 'Check your unit conversion: 700,000 entries × 100 bytes = 70,000,000 bytes. How many megabytes is 70 million bytes?'
+          options:
+            - '70 MB (1 MB ≈ 10^6 bytes)'
+            - '700 MB'
+            - '7 GB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Break it down: 3.5M reads/day × 20% hot = 700,000 links. Multiply 700,000 by 100 bytes.'
+      options:
+        - '70,000,000 bytes ≈ 70 MB'
+        - '700,000,000 bytes ≈ 700 MB'
+        - '7,000,000 bytes ≈ 7 MB'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Since 3 years of links (360M rows × 500 B ≈ 180 GB) fits on one database server, should you shard the database on day one?'
+      options:
+        - 'No — 180 GB and 4 writes/s fit comfortably on a single replicated primary; mention consistent-hashing sharding as a later scaling step'
+        - 'Yes — every system design interview requires 16 shards upfront'
+        - 'Yes — a relational database cannot hold more than 50 GB'
+      correct: 0
+      explanation: 'Let the capacity numbers drive the architecture; over-sharding day one wastes complexity.'
+    microExplanation: '3.5M reads/day × 20% = 700k hot keys × 100 B ≈ 70 MB — tiny enough for a single cache node. Similarly, 180 GB of storage over 3 years fits on one DB server before sharding is ever needed.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-keyspace
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'You expect 360 million links over 3 years and choose 7 base62 characters (0-9, a-z, A-Z). How much headroom does 62^7 provide?'
+    options:
+      - text: 'About 3.5 trillion keys — roughly 10,000x headroom'
+      - text: 'About 360 million keys — barely enough for 3 years'
+        misconceptionTag: underestimate-base62
+        followUp:
+          prompt: '62^5 is already ~916 million. Multiplying by 62 twice more (62^7 ≈ 916M × 3,844) lands in which order of magnitude?'
+          options:
+            - 'Trillions (~3.5 × 10^12)'
+            - 'Hundreds of millions'
+          correct: 0
+      - text: 'About 434 keys (62 × 7)'
+        misconceptionTag: linear-vs-exponential
+        followUp:
+          prompt: 'Each of the 7 positions independently has 62 choices. Is the total 62 × 7 or 62^7?'
+          options:
+            - '62^7 (exponential)'
+            - '62 × 7 (linear)'
+          correct: 0
+    correct: 0
+    microExplanation: 'Base62 gives 62^7 ≈ 3.5 trillion unique keys — ~10,000× the 360 million needed over 3 years, leaving ample room for skipped ID blocks.'
+    referenceAnchor: capacity-estimates
+
+  # --- key-generation ---
+  - id: key-1
+    subskill: key-generation
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Each web server reserves a block of 1,000 IDs from a range allocator. Server 3 crashes after issuing 300 IDs. What happens to the remaining 700 IDs?'
+    options:
+      - text: "They are simply skipped forever — harmless because keys don't need to be contiguous and 62^7 has trillions of keys"
+      - text: 'Another server reclaims the 700 IDs, risking duplicate keys'
+        misconceptionTag: reclaim-id-block
+        followUp:
+          prompt: 'Does any user requirement demand contiguous short URLs without gaps?'
+          options:
+            - 'No — skipping 700 out of 3.5 trillion IDs costs nothing and avoids complex recovery'
+            - 'Yes — short URLs must have no gaps'
+          correct: 0
+      - text: 'All 300 links already created by Server 3 stop working'
+        misconceptionTag: crash-breaks-persisted-links
+        followUp:
+          prompt: 'Where were the 300 created mappings saved before the server returned 201 Created?'
+          options:
+            - 'Durably in the database — only the unused in-memory IDs are lost'
+            - "Only in Server 3's RAM"
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A reviewer points out that sequential counter IDs encoded in base62 let attackers enumerate private links (`aaaaaa1`, `aaaaaa2`...). Do you have to abandon the counter?'
+      options:
+        - 'No — apply a reversible 1-to-1 permutation (or small block cipher over the 41-bit ID space) before base62 encoding, preserving uniqueness while hiding sequence'
+        - 'Yes — you must switch to truncated MD5 hashes'
+        - 'No — just hide the database primary key'
+      correct: 0
+      explanation: 'A bijective (one-to-one) bit shuffle or Feistel cipher keeps zero-collision uniqueness while making keys unguessable.'
+    microExplanation: 'Range allocation eliminates the central counter bottleneck. Crashes simply abandon unused IDs in the block — negligible against 3.5 trillion keys — and a bijective shuffle prevents enumeration.'
+    referenceAnchor: deep-dives
+
+  - id: key-2
+    subskill: key-generation
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'We take the first 7 base62 characters of MD5(long_url) and insert straight into the database without checking for collisions because 62^7 is 3.5 trillion.'"
+    options:
+      - text: 'By the birthday paradox, a 50% collision chance appears after ~sqrt(3.5T) ≈ 1.9 million links, so inserts must detect conflicts and retry with a salt'
+      - text: 'MD5 cannot be encoded in base62'
+        misconceptionTag: md5-base62
+        followUp:
+          prompt: 'Can any 128-bit integer (like an MD5 digest) be represented in base62?'
+          options:
+            - 'Yes — the problem is truncation causing hash collisions, not encoding'
+            - 'No — MD5 is hex only'
+          correct: 0
+      - text: 'Hashing is slower than a database round trip'
+        misconceptionTag: hash-cpu-cost
+        followUp:
+          prompt: 'Computing MD5 takes microseconds while a DB write takes milliseconds. What is the real correctness bug?'
+          options:
+            - 'Two distinct long URLs can share the same 7-character hash prefix and collide'
+            - 'MD5 takes 100 ms'
+          correct: 0
+    correct: 0
+    microExplanation: 'Truncating a hash to ~41 bits hits birthday-paradox collisions around ~1.9 million links. Hash-based shorteners must enforce a unique constraint and retry with a salt on conflict.'
+    referenceAnchor: deep-dives
+
+  # --- redirect-semantics ---
+  - id: redir-1
+    subskill: redirect-semantics
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Your product manager wants accurate click analytics and the ability to disable phishing links immediately. Which HTTP status code should `GET /{key}` return?'
+    options:
+      - text: '301 Moved Permanently'
+        misconceptionTag: 301-analytics
+        followUp:
+          prompt: "After a browser receives a 301 redirect for `sho.rt/abc`, where does the user's second click go?"
+          options:
+            - 'Directly to the cached destination URL, bypassing your server completely'
+            - 'Back to your shortener every time'
+          correct: 0
+      - text: '302 Found'
+      - text: '200 OK with a JSON body'
+        misconceptionTag: 200-no-redirect
+        followUp:
+          prompt: 'Does a browser automatically navigate to a Location header on 200 OK?'
+          options:
+            - 'No — browsers redirect on 3xx status codes'
+            - 'Yes'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If you use 302 so every click hits your service, how do you still survive a celebrity link getting 50,000 clicks/s?'
+      options:
+        - 'Serve redirects from replicated hot-key caches / in-process web-server caches, or allow short-TTL (few seconds) CDN caching when approximate counts are acceptable'
+        - 'Switch every link globally to 301'
+        - 'Rate-limit clicks to 10/s per link'
+      correct: 0
+      explanation: 'At normal scale 302 load is tiny; for extreme viral spikes, local in-process caches or short CDN TTLs absorb load without permanently losing control.'
+    microExplanation: '301 lets browsers cache redirects permanently, cutting server load at the cost of invisible clicks and unkillable abuse links. 302 keeps every click hitting your service for analytics and instant takedowns.'
+    referenceAnchor: deep-dives
+
+  - id: redir-2
+    subskill: redirect-semantics
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'You mistakenly shipped 301 redirects for a week, then disabled a malicious link `sho.rt/bad` in your database. A user who clicked it yesterday clicks it again today. What happens?'
+    options:
+      - text: 'Their browser follows its cached 301 straight to the malicious site without asking your server'
+      - text: 'They immediately see 404 Not Found'
+        misconceptionTag: 301-revocation
+        followUp:
+          prompt: 'Does the browser check your server before following a cached 301 Moved Permanently?'
+          options:
+            - "No — that's why 301 makes disabling or changing links unreliable for returning visitors"
+            - 'Yes — it revalidates on every click'
+          correct: 0
+      - text: 'The server upgrades the 301 to a 302 automatically'
+        misconceptionTag: 301-upgrade
+        followUp:
+          prompt: 'Can your server send a new status code if the browser never sends the request?'
+          options:
+            - 'No — the request never reaches your server'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Because browsers cache 301 responses locally, revoking a link on the server does not stop returning browsers from following the cached redirect.'
+    referenceAnchor: deep-dives
+
+  # --- expiry-and-caching ---
+  - id: exp-1
+    subskill: expiry-and-caching
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We run a nightly batch job to delete expired rows from the `links` table, so redirect handlers don't need to check `expires_at`.'"
+    options:
+      - text: 'Expired links remain active for up to 24 hours until the nightly job runs, and cached entries with a longer TTL would still serve them'
+      - text: 'Batch jobs cannot use an index on `expires_at`'
+        misconceptionTag: batch-index
+        followUp:
+          prompt: 'Can a background job query `WHERE expires_at < NOW()` efficiently using `CREATE INDEX links_expires_at ON links (expires_at)`?'
+          options:
+            - 'Yes — the bug is serving expired links between batch runs, not the index'
+            - 'No — timestamps cannot be indexed'
+          correct: 0
+      - text: 'Deleting rows in batches breaks base62 encoding'
+        misconceptionTag: delete-breaks-base62
+        followUp:
+          prompt: 'Does deleting an expired row affect how base62 encodes other IDs?'
+          options:
+            - 'No — they are independent'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you check `expires_at` on every read, why bother running a background deletion job at all?'
+      options:
+        - 'To reclaim storage and index space over time in small off-peak batches without slowing down live redirects'
+        - 'Because checking a timestamp in memory is too slow'
+        - 'So expired keys can be immediately reused by other users'
+      correct: 0
+      explanation: 'Lazy read-time checks enforce immediate 404 semantics; off-peak batch deletion reclaims disk space cleanly.'
+    microExplanation: 'Check `expires_at` on every redirect (and cap cache TTL to `min(default_ttl, time_until_expiry)`) for immediate expiry, then reclaim storage with an off-peak batch job using the `expires_at` index.'
+    referenceAnchor: deep-dives
+
+  - id: exp-2
+    subskill: expiry-and-caching
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'A single celebrity short link takes 20,000 redirects/s, saturating the one Redis node that owns its key. What is the cleanest fix?'
+    options:
+      - text: 'Keep a tiny in-process cache on each stateless web server (or replicate hot keys across cache nodes) so traffic fans out across all servers'
+      - text: 'Add more database shards'
+        misconceptionTag: shard-db-for-cache-hotspot
+        followUp:
+          prompt: 'Is the bottleneck the database or a single hot key on one Redis node?'
+          options:
+            - 'One hot key on one Redis node — sharding the DB does not help a cache hit hotspot'
+            - 'The database'
+          correct: 0
+      - text: 'Lower the cache TTL to 1 second'
+        misconceptionTag: lower-ttl-hotspot
+        followUp:
+          prompt: "If you lower a hot key's TTL to 1 second, what happens every second?"
+          options:
+            - 'It triggers a cache stampede to the DB every second'
+            - 'It spreads load across Redis nodes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Because link mappings rarely change, a tiny in-process LRU cache on each web server (or replicated hot keys across cache shards) absorbs celebrity traffic without saturating one cache node.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  # --- scaling-and-abuse ---
+  - id: scale-1
+    subskill: scaling-and-abuse
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How do you count clicks per short link without slowing down or creating contention on the redirect path?'
+    options:
+      - text: 'Keep the redirect read-only, emit a click event asynchronously to a message queue (e.g. Kafka), and aggregate counts in a separate analytics store'
+      - text: 'Run `UPDATE links SET clicks = clicks + 1` inside the redirect handler'
+        misconceptionTag: sync-click-write
+        followUp:
+          prompt: 'If a viral link gets 10,000 clicks/s, what happens to that single row in `links` under synchronous UPDATEs?'
+          options:
+            - 'Severe row-lock contention and write amplification on the hot read path'
+            - 'The database handles 10,000 updates/s to one row effortlessly'
+          correct: 0
+      - text: "Store click counts only in the user's browser cookies"
+        misconceptionTag: cookie-analytics
+        followUp:
+          prompt: "Can a link owner see total clicks across all visitors if counts only live in each visitor's cookie?"
+          options:
+            - 'No — counts must be aggregated server-side'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you deploy the shortener across 3 global regions for low-latency redirects, how do you prevent two regions from generating the same short key?'
+      options:
+        - 'Either keep a single writing region (writes are tiny at 4/s) or partition ID ranges per region (e.g. a region prefix in the high bits) so regions allocate independently'
+        - 'Let both regions use the same local counter starting at 1'
+        - 'Use 301 redirects between regions'
+      correct: 0
+      explanation: 'Local caches + read replicas serve fast redirects in every region; region-prefixed ID ranges or a single write region prevent cross-region key collisions.'
+    microExplanation: 'Decouple analytics from redirects by publishing click events to a queue and aggregating asynchronously into a dedicated store, keeping redirects fast and read-only.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: scale-2
+    subskill: scaling-and-abuse
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'To deduplicate URLs, if User B submits the same long URL that User A already shortened, we return User A's existing key.'"
+    options:
+      - text: "Sharing one key across different owners couples their lifecycles — if User A expires or deletes the link, User B's link breaks (and analytics leak)"
+      - text: 'A database cannot index a hash of `long_url`'
+        misconceptionTag: cannot-index-hash
+        followUp:
+          prompt: 'Is the issue indexing a URL hash, or two different owners sharing one mutable/expiring link?'
+          options:
+            - 'Sharing one link across different owners couples expiry, deletion, and analytics'
+            - 'Hashes cannot be indexed'
+          correct: 0
+      - text: 'Base62 keys cannot point to the same long URL twice'
+        misconceptionTag: unique-long-url
+        followUp:
+          prompt: 'Does the primary key on `key` prevent two different keys from pointing to the same `long_url`?'
+          options:
+            - 'No — two keys can easily map to the same destination'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Deduplicating across different owners couples expiry, deletion, and click counts. Only deduplicate within the same owner — or simply issue independent keys.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  capacity-and-keyspace:
+    prompt: 'Explain how back-of-the-envelope numbers shape the URL shortener architecture (cache size, DB sharding, and key length).'
+    rubric:
+      - 'Shows why the read/write ratio (e.g. 10:1+) makes the design cache-first'
+      - 'Justifies 7 base62 characters via 62^7 ≈ 3.5 trillion vs expected links'
+      - 'Explains why ~180 GB over 3 years does not require day-one sharding'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'At 4 writes/s, 40 reads/s, and ~180 GB over 3 years, hot links fit in ~70 MB of RAM and one replicated DB suffices initially; 7 base62 chars give 3.5T keys.'
+        - 'You must shard the database across 32 nodes on launch to handle 4 writes/s.'
+        - '62^7 gives about 434 million keys.'
+      correct: 0
+      explanation: "Let the arithmetic drive the design: small write volume and ~180 GB storage don't justify premature sharding."
+  key-generation:
+    prompt: 'Compare counter + base62 (with range allocation) against hashing the long URL for short-key generation.'
+    rubric:
+      - 'Explains counter + base62 guarantees zero collisions and range allocation removes the single-counter bottleneck'
+      - 'Notes unused IDs on crash are harmless gaps and shuffling prevents enumeration'
+      - 'Explains truncated hashes collide (birthday paradox) and need conflict check + salt retry'
+    flawCheck:
+      prompt: 'Which comparison is accurate?'
+      options:
+        - 'Range-allocated counters + bijective shuffle + base62 avoid collisions and bottlenecks without guessable keys; truncated hashes avoid coordination but require collision detection and retry.'
+        - 'Truncated MD5 hashes never collide because 62^7 is 3.5 trillion.'
+        - "Losing a web server's unused ID block breaks existing links."
+      correct: 0
+      explanation: 'Birthday paradox collisions appear around ~1.9M keys for 41-bit hashes, while skipped counter ranges are harmless.'
+  redirect-semantics:
+    prompt: 'Explain the trade-off between HTTP 301 and HTTP 302 in a URL shortener.'
+    rubric:
+      - 'Explains browsers cache 301, reducing server load'
+      - 'Explains 302 routes every click through the shortener, enabling analytics and instant abuse takedown'
+      - 'Ties the choice to product requirements and traffic scale'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - '301 saves origin load via browser caching; 302 keeps every click visible for analytics and lets you disable abusive links immediately.'
+        - '302 is cached permanently by browsers while 301 hits the origin every time.'
+        - '301 lets you revoke phishing links immediately for returning visitors.'
+      correct: 0
+      explanation: '301 is permanently cached by browsers; 302 keeps the shortener in the loop.'
+  expiry-and-caching:
+    prompt: 'Explain how link expiry works across both the database and cache, and how to handle celebrity hot links.'
+    rubric:
+      - 'Checks expires_at on every redirect and caps cache TTL to remaining lifetime'
+      - 'Uses an off-peak batch cleanup job on an expires_at index to reclaim disk'
+      - 'Mitigates hot-key cache saturation with in-process caches or replicated hot keys'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Enforce expires_at on read, cap cache TTL to link expiry, batch-delete expired rows off-peak, and absorb celebrity hot keys with in-process or replicated caches.'
+        - 'Rely solely on a nightly cleanup job without checking expires_at on redirect.'
+        - 'Write a click counter into the DB row on every cache hit.'
+      correct: 0
+      explanation: 'Read-time expiry checks + bounded cache TTL guarantee immediate 404s, while local/replicated caches absorb hot keys.'
+  scaling-and-abuse:
+    prompt: 'Explain how to add click analytics, multi-region reads, and abuse prevention without slowing redirects.'
+    rubric:
+      - 'Emits click events asynchronously to a queue/analytics store to keep redirects read-only'
+      - 'Uses local caches + read replicas per region, with single write region or region-prefixed ID ranges'
+      - 'Names rate-limiting creation, URL blocklists, and link disabling (302) for abuse'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Emit click events to Kafka for async aggregation, rate-limit creation and check blocklists for abuse, and use regional read replicas with region-prefixed ID ranges for multi-region writes.'
+        - 'Increment clicks synchronously in the links table on every redirect.'
+        - 'Share one short key across different users who submit the same URL.'
+      correct: 0
+      explanation: 'Async event queues keep redirects fast, and per-region ID prefixes prevent cross-region collisions.'
+
+capstone:
+  title: 'Launching a global URL shortener with analytics'
+  scenario: 'You are designing a URL shortener for 10M new links/month (4 writes/s, 40 reads/s avg, 400/s peak) with click analytics, custom expiry, and phishing takedown.'
+  subskills:
+    [
+      capacity-and-keyspace,
+      key-generation,
+      redirect-semantics,
+      scaling-and-abuse,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 10M new links/month over 3 years (360M links) and ~500 bytes/row with indexes, roughly how many GB of database storage do you need?'
+      answer: 180
+      unit: 'GB'
+      tolerance: 0.2
+      explanation: '360,000,000 × 500 B = 180,000,000,000 B ≈ 180 GB — fits on a single replicated primary.'
+    - type: choice
+      prompt: 'Which key-generation + redirect combination satisfies zero collisions, non-enumerable private links, click analytics, and instant phishing takedown?'
+      options:
+        - 'Range-allocated counter + bijective bit shuffle + base62 (7 chars), returning 302 Found and emitting async click events to a queue'
+        - 'Truncated 7-char MD5 without collision checks, returning 301 Moved Permanently'
+        - 'Sequential counter encoded in base62, returning 301 and updating click_count in SQL on every redirect'
+      correct: 0
+      explanation: 'Range allocation scales writes, bijective shuffling hides sequence without collisions, 302 enables analytics/takedowns, and async click events keep redirects read-only.'

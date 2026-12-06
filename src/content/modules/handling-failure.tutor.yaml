@@ -1,0 +1,403 @@
+module: handling-failure
+
+subskills:
+  - id: timeouts-and-cascades
+    title: Timeouts & deadline propagation
+    sectionAnchor: how-it-works
+    intro: 'A timeout never proves a write failed — it only means you stopped waiting. Setting bounded connect/request timeouts and propagating remaining deadlines downstream stops one slow dependency from exhausting all caller threads.'
+  - id: backoff-and-jitter
+    title: Backoff, jitter & amplification
+    sectionAnchor: how-it-works
+    intro: 'Exponential backoff gives a struggling service room to recover, while random jitter prevents thousands of clients from retrying in synchronized waves. Never retry at every hop in a call chain, or retries multiply exponentially.'
+  - id: idempotency-keys
+    title: Idempotency keys & safe writes
+    sectionAnchor: how-it-works
+    intro: 'An idempotency key lets a client safely retry a mutating POST request after a timeout. The server enforces uniqueness on `(client_id, key)`, locks `in_progress` calls, and replays the stored response on duplicates.'
+  - id: circuit-breakers-and-budgets
+    title: Retry budgets & circuit breakers
+    sectionAnchor: trade-offs
+    intro: "A retry budget caps retries to a small fraction of traffic (e.g. 10%) so outages don't trigger retry storms. A circuit breaker fast-fails requests during severe downstream failure and probes periodically in half-open state."
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [timeouts-and-cascades]
+    prompt: 'A client sends `POST /charges` for $50 and the request times out after 5 seconds. What do you know for sure?'
+    options:
+      - 'The card was definitely not charged'
+      - 'The card was definitely charged'
+      - 'Nothing for certain — the timeout could have occurred before reaching the server, mid-processing, or on the return reply'
+      - 'TCP rolled back the payment automatically'
+    correct: 2
+  - id: diag-2
+    difficulty: standard
+    subskills: [backoff-and-jitter]
+    prompt: 'Why does exponential backoff need random jitter?'
+    options:
+      - 'To make packets smaller'
+      - 'So thousands of failed clients do not retry on the exact same millisecond in synchronized waves'
+      - 'To bypass TLS handshakes'
+      - 'To make non-idempotent writes idempotent'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [idempotency-keys]
+    prompt: 'How does a payment server prevent double-charging when a client retries a timed-out `POST /charges`?'
+    options:
+      - 'By rejecting all retries permanently'
+      - 'By requiring an Idempotency-Key, storing it with a unique constraint alongside the charge, and replaying the saved response on duplicate keys'
+      - 'By switching the endpoint from POST to GET'
+      - 'By increasing the TCP timeout to 10 minutes'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [circuit-breakers-and-budgets]
+    prompt: 'Three services sit in a chain (A -> B -> C), each configured for 1 initial attempt + 3 retries. How many attempts can hit C for 1 failing user request?'
+    options:
+      - '9'
+      - '12'
+      - '27'
+      - '64'
+    correct: 3
+
+probes:
+  # --- timeouts-and-cascades ---
+  - id: to-1
+    subskill: timeouts-and-cascades
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'Your API server has 200 worker threads and calls a downstream recommendation service with NO timeout configured. The recommendation service hangs silently. What happens to the rest of your API (including login and checkout)?'
+    options:
+      - text: 'Every request touching recommendations pins a worker thread forever until all 200 threads are stuck, taking down login and checkout too (cascading failure)'
+      - text: 'Only the recommendation widget is slow; login stays 100% healthy'
+        misconceptionTag: isolated-hang
+        followUp:
+          prompt: 'If all 200 shared worker threads are blocked forever waiting on the hung socket, which thread is left to serve `POST /login`?'
+          options:
+            - 'None — the whole server stops answering'
+            - 'New infinite threads spawn for free'
+          correct: 0
+      - text: 'HTTP automatically cancels calls after 1 second'
+        misconceptionTag: auto-http-timeout
+        followUp:
+          prompt: 'Does raw HTTP/TCP enforce a 1-second application timeout if your client library has none configured?'
+          options:
+            - 'No — sockets can wait minutes or indefinitely without an explicit timeout'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If short timeouts prevent thread exhaustion, why not set every service's timeout to 10 ms?"
+      options:
+        - 'Too-tight timeouts kill healthy tail requests (e.g. p99 = 150 ms), triggering unnecessary retries that create overload — set timeouts just above normal p99'
+        - 'Because 10 ms is not supported by TCP'
+      correct: 0
+      explanation: 'Timeouts must balance failing fast on hung peers against not aborting healthy slow-tail requests.'
+    microExplanation: 'Missing timeouts turn one slow dependency into a full cascading outage by exhausting caller threads and connection pools. Set explicit connect and request timeouts and propagate remaining deadlines.'
+    referenceAnchor: how-it-works
+
+  - id: to-2
+    subskill: timeouts-and-cascades
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'An outer API has a 1,000 ms deadline. Service A spends 850 ms before calling Service B. Service B has a hard-coded 500 ms timeout and runs a 400 ms database query. What is wasteful here, and how do you fix it?'
+    options:
+      - text: 'Service B wastes 400 ms of DB CPU on a result the outer API already abandoned at 1,000 ms; propagate the remaining 150 ms deadline downstream so B aborts early'
+      - text: 'Increase the outer API timeout to 10 seconds'
+        misconceptionTag: inflate-timeouts
+        followUp:
+          prompt: 'If the user already gave up at 1,000 ms, does Service B still need to finish its 400 ms query?'
+          options:
+            - 'No — deadline propagation lets B stop wasted work immediately'
+            - 'Yes'
+          correct: 0
+      - text: 'Retry Service B 3 more times'
+        misconceptionTag: retry-after-deadline
+        followUp:
+          prompt: "With only 150 ms left in the user's deadline, will 3 retries of a 400 ms query succeed?"
+          options:
+            - 'No — it only wastes load'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Propagating remaining deadlines (e.g. `grpc-timeout`) stops downstream services from burning CPU on requests the caller already timed out.'
+    referenceAnchor: how-it-works
+
+  # --- backoff-and-jitter ---
+  - id: bj-1
+    subskill: backoff-and-jitter
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Gateway -> Order Service -> Payment Service. Both Gateway and Order Service are configured for 1 initial attempt + 3 retries (4 total attempts each). How many attempts can hit Payment Service for 1 failing checkout?'
+    answer: 16
+    unit: 'attempts'
+    tolerance: 0.05
+    misconceptions:
+      - min: 6
+        max: 9
+        tag: additive-instead-of-multiplicative
+        followUp:
+          prompt: 'You added retries across layers instead of multiplying. If Gateway makes 4 calls to Order Service, and EACH call makes 4 calls to Payment Service, what is 4 × 4?'
+          options:
+            - '16 attempts'
+            - '8 attempts'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Each layer makes 4 total attempts (1 initial + 3 retries). Across 2 retrying layers, multiply 4 × 4.'
+      options:
+        - '16 attempts'
+        - '8 attempts'
+        - '64 attempts'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If retries at every layer cause amplification, which errors should you NEVER retry even at a single layer?'
+      options:
+        - 'Non-transient 4xx errors (`400 Bad Request`, `401`, `403`, `404`, `422`) — they will fail identically every time and waste budget'
+        - '`503 Service Unavailable` and network timeouts'
+      correct: 0
+      explanation: 'Only retry transient errors (timeouts, 429, 502/503/504); retrying 4xx bugs just amplifies useless load.'
+    microExplanation: 'Nested retries multiply exponentially (`4^hops`). Keep retries at a single layer, use exponential backoff with full jitter, and retry only transient errors.'
+    referenceAnchor: worked-example
+
+  - id: bj-2
+    subskill: backoff-and-jitter
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our 5,000 mobile clients use deterministic exponential backoff (1 s, 2 s, 4 s, 8 s) with no randomness, so our backend will recover smoothly after a 500 ms outage.'"
+    options:
+      - text: 'All 5,000 clients failed together, so without jitter they all wake up at the exact same 1 s, 2 s, and 4 s marks — hammering the recovering server in synchronized waves'
+      - text: '1 s, 2 s, 4 s is linear, not exponential'
+        misconceptionTag: math-distractor
+        followUp:
+          prompt: '1, 2, 4, 8 doubles each time (it IS exponential). What happens when 5,000 clients share the exact same timer without randomness?'
+          options:
+            - 'They collide in synchronized spikes (thundering herd); full jitter spreads them evenly'
+            - 'They spread out automatically'
+          correct: 0
+      - text: 'Mobile clients should retry every 10 ms instead'
+        misconceptionTag: aggressive-retry
+        followUp:
+          prompt: 'Would retrying every 10 ms help or crush an overloaded server?'
+          options:
+            - 'Crush it — exponential backoff PLUS random jitter gives it room to recover'
+            - 'Help it'
+          correct: 0
+    correct: 0
+    microExplanation: 'Deterministic backoff synchronizes clients into periodic retry spikes. Full jitter (`random(0, min(cap, base * 2^attempt))`) spreads load smoothly.'
+    referenceAnchor: how-it-works
+
+  # --- idempotency-keys ---
+  - id: id-1
+    subskill: idempotency-keys
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Client sends `POST /charges` with `Idempotency-Key: k42`. While attempt 1 is still talking to the card network, a flaky proxy fires a duplicate retry with `k42` 50 ms later. How should the server handle attempt 2?'
+    options:
+      - text: "Because attempt 1 inserted `k42` with `status='in_progress'` under a unique constraint, attempt 2 sees the lock and returns `409 Conflict` (retry shortly) instead of charging in parallel"
+      - text: 'Execute attempt 2 in parallel and keep whichever finishes first'
+        misconceptionTag: parallel-charge
+        followUp:
+          prompt: "If both attempts call the card network in parallel, how many times is the user's credit card charged?"
+          options:
+            - 'Twice — locking the key as `in_progress` prevents concurrent execution'
+            - 'Once'
+          correct: 0
+      - text: 'Delete `k42` and start over'
+        misconceptionTag: delete-in-progress
+        followUp:
+          prompt: 'Attempt 1 is already in flight to the card network. Does deleting `k42` stop attempt 1 from charging?'
+          options:
+            - 'No — deleting it causes a double charge'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What if a buggy client sends `Idempotency-Key: k42` for a $50 charge, and an hour later accidentally reuses `k42` for a $200 charge?'
+      options:
+        - 'Store a fingerprint/hash of the request parameters alongside `k42` and reject parameter mismatches with `422`/`409` instead of silently replaying the $50 response'
+        - 'Silently charge $200 under the same key'
+      correct: 0
+      explanation: 'Validating the request payload hash catches client key-reuse bugs instead of masking them.'
+    microExplanation: 'Insert the idempotency key as `in_progress` under a unique constraint before executing side effects, reject concurrent calls with `409`, and validate payload hashes on replay.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: id-2
+    subskill: idempotency-keys
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'To make `POST /orders` idempotent, the server generates a new UUID idempotency key when the request arrives.'"
+    options:
+      - text: 'If the server generates the key, a retry gets a brand-new key and creates a duplicate order — the CLIENT must generate and reuse the same key across retries'
+      - text: 'UUIDs are not unique enough'
+        misconceptionTag: uuid-collision
+        followUp:
+          prompt: 'When attempt 1 times out and the client sends attempt 2, how can the server tell both requests represent the SAME user action?'
+          options:
+            - 'Only if the client sends the exact same key on both attempts'
+            - 'By generating two different UUIDs on the server'
+          correct: 0
+      - text: 'Idempotency keys only work with `GET` requests'
+        misconceptionTag: get-idempotency
+        followUp:
+          prompt: 'Is `GET` already idempotent, or is `POST` the one that needs an idempotency key?'
+          options:
+            - '`POST` needs an idempotency key because repeating it otherwise creates duplicate side effects'
+            - 'Only `GET`'
+          correct: 0
+    correct: 0
+    microExplanation: 'The caller owns the logical intent, so the client must generate the idempotency key once per action and resend that exact key on every retry.'
+    referenceAnchor: how-it-works
+
+  # --- circuit-breakers-and-budgets ---
+  - id: cb-1
+    subskill: circuit-breakers-and-budgets
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: "How does a retry budget protect a struggling service better than a fixed 'retry up to 3 times per request' rule?"
+    options:
+      - text: 'During a widespread outage, 3 retries/request quadruples load, whereas a 10% retry budget caps total retry overhead to +10% while still healing isolated blips'
+      - text: 'A retry budget retries every failed request 100 times'
+        misconceptionTag: budget-means-more
+        followUp:
+          prompt: "If 100% of requests are failing, how much traffic does 'retry 3 times' send vs. a '10% retry budget'?"
+          options:
+            - '400% load vs. 110% load — the budget stops retry storms'
+            - '100% vs. 400%'
+          correct: 0
+      - text: 'A retry budget eliminates the need for timeouts'
+        misconceptionTag: budget-replaces-timeouts
+        followUp:
+          prompt: 'Without timeouts, do threads still hang forever?'
+          options:
+            - "Yes — budgets complement timeouts; they don't replace them"
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When a circuit breaker trips OPEN, how does the caller ever know when the downstream service has recovered?'
+      options:
+        - 'After a cooldown timer, it moves to HALF-OPEN and sends a small number of probe requests — closing if they succeed or re-opening if they fail'
+        - 'An engineer must manually restart every client server'
+      correct: 0
+      explanation: 'Closed -> Open (fast fail) -> Half-Open (limited probes) -> Closed is the standard self-healing state machine.'
+    microExplanation: 'Retry budgets cap extra retry traffic (e.g. 10%) during outages, while circuit breakers fast-fail primary traffic during severe failure and self-heal via half-open probes.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: cb-2
+    subskill: circuit-breakers-and-budgets
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'Your circuit breaker trips open whenever error rate > 50%. On a low-traffic admin endpoint that receives 1 request per minute, 1 transient error opens the circuit (100% error rate) and blocks traffic for 60 seconds. How do you fix this?'
+    options:
+      - text: 'Require a minimum request-volume threshold (e.g. ≥ 20 requests in the sliding window) before evaluating the error-rate percentage'
+      - text: 'Remove the circuit breaker from the entire system'
+        misconceptionTag: remove-cb
+        followUp:
+          prompt: 'Is the bug the concept of a circuit breaker, or computing a percentage over a sample size of 1 request?'
+          options:
+            - 'Evaluating a percentage on a sample size of 1 — add a minimum volume threshold'
+            - 'Circuit breakers never work'
+          correct: 0
+      - text: 'Raise the error threshold to 100%'
+        misconceptionTag: threshold-100
+        followUp:
+          prompt: "If 1 of 1 requests fails, isn't that still 100%?"
+          options:
+            - 'Yes — you need a minimum sample volume, not a 100% threshold'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'Circuit breakers need a minimum request volume in their sliding window so a single blip on low-traffic endpoints does not falsely trip the breaker.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  timeouts-and-cascades:
+    prompt: 'Explain why timeouts never prove a write failed, how missing timeouts cause cascading failures, and how deadline propagation helps.'
+    rubric:
+      - 'Explains the 3 ambiguous failure locations behind a timeout (in-flight, server, lost reply)'
+      - 'Shows how missing timeouts pin caller threads/connections and cascade failures upstream'
+      - 'Explains setting connect vs request timeouts near p99 and propagating remaining deadlines'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'A timeout leaves outcome unknown; explicit timeouts prevent thread exhaustion, and deadline propagation stops downstream work after the outer caller gave up.'
+        - 'A timeout proves the server never processed the request.'
+        - 'Setting 60-second timeouts on every microservice prevents cascading failures.'
+      correct: 0
+      explanation: 'Timeouts leave outcome unknown and must be tight enough to protect caller resources.'
+  backoff-and-jitter:
+    prompt: 'Explain exponential backoff with jitter and why retrying at every layer of a microservice chain causes retry storms.'
+    rubric:
+      - 'Explains exponential backoff gives overloaded services recovery time and jitter breaks synchronized retry waves'
+      - 'Shows multiplicative retry amplification across nested hops (e.g. 4^3 = 64)'
+      - 'States retries belong at a single layer and only for transient errors (never 4xx)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Retry only transient errors at a single layer using exponential backoff with full jitter to avoid synchronized waves and multiplicative amplification.'
+        - 'Every microservice hop should independently retry 3 times so reliability compounds.'
+        - 'Deterministic backoff without jitter spreads clients evenly.'
+      correct: 0
+      explanation: 'Nested retries multiply load exponentially, and unjittered backoff creates synchronized spikes.'
+  idempotency-keys:
+    prompt: 'Explain how an idempotency key makes retrying `POST /charges` safe, including concurrent retries and key reuse bugs.'
+    rubric:
+      - 'States the client generates one key per logical action and resends it on every retry'
+      - 'Explains atomic DB uniqueness + `in_progress` locking (returning 409 on concurrent duplicate) + replaying saved response'
+      - 'Mentions payload hash validation and bounded key expiry (e.g. 24-72h)'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Client generates the key; server enforces a unique constraint, locks `in_progress` calls, validates payload match, and replays the saved response on retry.'
+        - 'Server generates a fresh UUID on every incoming POST request.'
+        - 'Execute concurrent duplicate keys in parallel and keep the fastest one.'
+      correct: 0
+      explanation: 'Client-owned keys + atomic server-side locking prevent duplicate side effects.'
+  circuit-breakers-and-budgets:
+    prompt: 'Contrast a retry budget with a circuit breaker and explain how a circuit breaker recovers automatically.'
+    rubric:
+      - 'Explains retry budgets cap retries (e.g. 10% of traffic) to stop retry storms during outages'
+      - 'Explains circuit breakers fast-fail primary traffic when failure rates spike above a threshold (with min volume)'
+      - 'Describes the Closed -> Open -> Half-Open -> Closed recovery cycle'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Retry budgets cap extra retry volume (e.g. 10%), while circuit breakers fast-fail primary calls during severe outages and probe recovery via half-open state.'
+        - 'Circuit breakers retry failed calls infinitely until they succeed.'
+        - 'Once a circuit breaker opens, it stays open until a manual redeploy.'
+      correct: 0
+      explanation: 'Half-open probing lets circuit breakers recover automatically without manual intervention.'
+
+capstone:
+  title: 'Hardening a flaky payment checkout'
+  scenario: 'Checkout flows through API Gateway -> Order Service -> Payment Service (1,000 checkouts/s, Payment p99 = 150 ms). During a 10-second Payment slowdown, retries overwhelmed Payment Service and 40 users were double-charged.'
+  subskills:
+    [
+      timeouts-and-cascades,
+      backoff-and-jitter,
+      idempotency-keys,
+      circuit-breakers-and-budgets,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'Both Gateway and Order Service had 1 initial attempt + 2 retries (3 total attempts each). How many attempts could hit Payment Service for 1 failing checkout?'
+      answer: 9
+      unit: 'attempts'
+      tolerance: 0.05
+      explanation: '3 attempts at Gateway × 3 attempts at Order Service = 9x amplification.'
+    - type: choice
+      prompt: 'Which combined fix prevents BOTH the double-charges and future retry storms?'
+      options:
+        - 'Keep retries at Order Service only (backoff + full jitter + 10% retry budget + circuit breaker), propagate a 400 ms deadline, and send a client-generated Idempotency-Key stored atomically with `in_progress` locking on Payment Service'
+        - 'Increase timeouts to 30 seconds at every layer and let Payment Service generate a fresh UUID per request'
+        - 'Keep 3 retries at both Gateway and Order Service and switch `POST /charges` to `GET /charges`'
+      correct: 0
+      explanation: 'Single-layer jittered retries + budget + circuit breaker stop retry storms, while client-owned idempotency keys with atomic locking eliminate double-charges.'

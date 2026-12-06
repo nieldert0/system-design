@@ -1,0 +1,491 @@
+module: twitter-timeline
+
+subskills:
+  - id: capacity-and-skew
+    title: Capacity & read/write skew
+    sectionAnchor: capacity-estimates
+    intro: 'With ~5,800 tweets/s vs ~96,000 home-timeline reads/s, reads dwarf writes by an order of magnitude. Estimating tweet storage (~91 TB/year), media offloading to S3/CDN, and timeline ID cache RAM (~640 GB raw for 100M active users) proves why sharding and precomputed caches are necessary.'
+  - id: fanout-hybrid
+    title: Hybrid fan-out & celebrities
+    sectionAnchor: deep-dives
+    intro: 'Fan-out on write pushes new tweet IDs into followers’ cached timelines asynchronously for O(1) reads, but breaks when a celebrity with 50M followers posts. A hybrid skips push for high-follower accounts and merges their recent tweets in at read time.'
+  - id: timeline-cache-and-ids
+    title: IDs-only timelines, Snowflake & hydration
+    sectionAnchor: deep-dives
+    intro: 'Store only 8-byte time-sortable Snowflake tweet IDs in each active user’s bounded Redis timeline (~800 IDs), skip inactive users (rebuilding on cache miss), and batch-hydrate tweet objects at read time so deletes and mutes propagate from one place.'
+  - id: search-inverted-index
+    title: Real-time search & inverted index
+    sectionAnchor: deep-dives
+    intro: 'Search runs as a separate service consuming the tweet stream into an inverted index mapping words to posting lists. Sharding by document (tweet ID / time bucket) avoids trending-word hotspots and lets scatter-gather queries degrade gracefully.'
+  - id: scaling-and-consistency
+    title: Scaling, tail latency & consistency
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Timelines embrace eventual consistency for high availability. Handle live-event spikes with partitioned queues and back pressure, celebrity read storms with replicated/local hot-key caches, and scatter-gather tail latency with deadlines and hedged requests.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [capacity-and-skew]
+    prompt: 'Why is precomputing home timelines in a cache the standard starting point for Twitter?'
+    options:
+      - 'Home-timeline reads outnumber tweet writes by an order of magnitude, so doing extra work at write time makes reads a single fast lookup'
+      - 'Databases cannot store 280-character strings'
+      - 'Tweets are only read once and then deleted'
+      - 'Users never follow more than one account'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [fanout-hybrid]
+    prompt: 'What breaks when you use pure fan-out on write for a celebrity with 50 million followers?'
+    options:
+      - 'One tweet explodes into 50 million timeline cache writes, clogging the fan-out queue and causing minutes of delivery lag'
+      - 'The celebrity cannot generate a Snowflake ID'
+      - 'Followers can no longer use HTTPS'
+      - 'The tweet text becomes too long for the database'
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [timeline-cache-and-ids]
+    prompt: 'Why store only 8-byte tweet IDs in each follower’s Redis timeline rather than full tweet JSON objects?'
+    options:
+      - 'Redis does not support string values larger than 8 bytes'
+      - 'It cuts timeline RAM by ~100× and keeps tweet text, counts, and delete tombstones in one place for read-time hydration'
+      - 'IDs automatically translate tweets into different languages'
+      - 'It removes the need for a tweet database'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [search-inverted-index, scaling-and-consistency]
+    prompt: 'Why is a real-time tweet search inverted index typically sharded by document (tweet ID / time) rather than by keyword (term)?'
+    options:
+      - 'Document sharding indexes each tweet on one shard, spreads viral hashtags across all shards instead of melting one shard, and allows partial results if one shard is slow'
+      - 'Term sharding cannot store English words'
+      - 'Document sharding eliminates the need for an inverted index'
+      - 'Term sharding only works on a single server'
+    correct: 0
+
+probes:
+  # --- capacity-and-skew ---
+  - id: cap-1
+    subskill: capacity-and-skew
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'You have 100 million daily active users. You cache the newest 800 tweet IDs (8 bytes each) per active user in RAM. Roughly how many GB of raw RAM do those timeline ID lists take (before Redis overhead and replication)?'
+    answer: 640
+    unit: 'GB'
+    tolerance: 0.2
+    misconceptions:
+      - min: 6000
+        max: 100000
+        tag: unit-magnitude-error
+        followUp:
+          prompt: 'Check the byte-to-GB conversion: 800 × 8 B = 6,400 B per user. 6,400 × 100,000,000 = 640,000,000,000 bytes. How many GB is 640 billion bytes?'
+          options:
+            - '640 GB (1 GB ≈ 10^9 bytes)'
+            - '6,400 GB'
+            - '64,000 GB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Break it down: 800 IDs × 8 bytes = 6,400 bytes per user. Multiply 6,400 bytes by 100 million users.'
+      options:
+        - '640 billion bytes ≈ 640 GB'
+        - '64 billion bytes ≈ 64 GB'
+        - '6.4 trillion bytes ≈ 6,400 GB'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'With 500M tweets/day at ~500 bytes/row (~250 GB/day, ~91 TB/year), can you launch the Tweet Store on a single vertical SQL server with read replicas?'
+      options:
+        - 'No — ~91 TB/year and ~17,500 peak writes/s exceed a single primary’s disk and write capacity, so sharding by tweet_id (plus offloading media to S3/CDN) is needed'
+        - 'Yes — a single SSD easily holds 450 TB over 5 years'
+        - 'Yes — just store tweets in Redis with no disk persistence'
+      correct: 0
+      explanation: 'At 250 GB/day (~91 TB/year) plus ~80 TB/day of media, media goes to S3/CDN and the Tweet Store must be sharded.'
+    microExplanation: '100M active users × 800 IDs × 8 B = 640 GB raw (~2–3 TB with Redis overhead and replicas), which fits comfortably across a few dozen cache nodes.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-skew
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To paginate a user’s live home timeline, we use `GET /api/v1/timelines/home?page=2&limit=20` backed by `OFFSET 20 LIMIT 20`.'"
+    options:
+      - text: 'If new tweets arrive at the top of the timeline while the user reads page 1, `OFFSET 20` shifts and returns duplicate tweets on page 2; cursor pagination with `before_id` stays stable'
+      - text: 'HTTP GET requests cannot accept two query parameters'
+        misconceptionTag: http-query-params
+        followUp:
+          prompt: 'Can an HTTP GET URL include multiple query parameters like `limit` and `before_id`?'
+          options:
+            - 'Yes — the bug is OFFSET drifting as new tweets prepend to the feed'
+            - 'No — only one query parameter is allowed'
+          correct: 0
+      - text: 'LIMIT 20 is too small for JSON responses'
+        misconceptionTag: limit-size
+        followUp:
+          prompt: 'Is returning 20 tweets per page a problem, or does prepending new tweets shift the numeric offset?'
+          options:
+            - 'Prepending new tweets shifts numeric offsets and causes duplicates'
+            - 'JSON cannot hold 20 objects'
+          correct: 0
+    correct: 0
+    microExplanation: 'Live timelines constantly prepend new items. Cursor pagination using monotonically increasing Snowflake `before_id` avoids duplicate or skipped tweets when scrolling.'
+    referenceAnchor: api
+
+  # --- fanout-hybrid ---
+  - id: fan-1
+    subskill: fanout-hybrid
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'You run hybrid fan-out with a 50,000-follower threshold. User A (300 followers) and Celebrity C (40 million followers) both post at the same second. What happens on the write path for each?'
+    options:
+      - text: 'User A’s tweet ID is pushed asynchronously to their active followers’ cached home timelines; Celebrity C’s tweet ID is appended only to Celebrity C’s cached user timeline and merged at read time for followers'
+      - text: 'Both tweets are pushed to every follower’s home timeline synchronously inside POST /api/v1/tweets'
+        misconceptionTag: sync-push-all
+        followUp:
+          prompt: 'What happens to POST latency and the fan-out queue if you push Celebrity C’s tweet to 40 million timelines?'
+          options:
+            - 'It creates a 40M-write storm — that is why celebrities skip fan-out on write in the hybrid model'
+            - '40 million writes finish in 1 millisecond'
+          correct: 0
+      - text: 'User A’s tweet is never written to the Tweet Store, only to Redis'
+        misconceptionTag: skip-durable-store
+        followUp:
+          prompt: 'If Redis restarts, where is the durable source of truth for every posted tweet?'
+          options:
+            - 'The sharded Tweet Store — every tweet is written durably once before fan-out'
+            - 'Only the follower’s browser'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When Celebrity C posts, 5 million fans open the app in the same second and read `user_timeline:C` in Redis. Doesn’t hybrid fan-out just trade a write storm for a read hot-key storm?'
+      options:
+        - 'Yes, it creates a read hot key — but read hot keys are far easier to absorb by replicating `user_timeline:C` across multiple cache nodes or caching it for 1–2 seconds in each stateless Timeline Service’s local memory'
+        - 'Yes, so hybrid fan-out is impossible in practice'
+        - 'No — Redis automatically prevents hot keys with zero configuration'
+      correct: 0
+      explanation: 'A read hot key can be replicated across many cache nodes or cached briefly in app-server RAM; a 40M-write storm cannot.'
+    microExplanation: 'Hybrid fan-out pushes normal users’ tweets to followers asynchronously while pulling celebrities’ tweets at read time, trading an unmanageable write storm for an easily cached read hot key.'
+    referenceAnchor: deep-dives
+
+  - id: fan-2
+    subskill: fanout-hybrid
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why should the Write API publish `TweetCreated` to a message queue (like Kafka) instead of running fan-out directly inside the HTTP `POST /api/v1/tweets` handler?'
+    options:
+      - text: 'So posting returns `201 Created` immediately after the Tweet Store write (~20–40 ms), decoupling user latency from follower count and allowing both Fan-out and Search to consume the event independently'
+      - text: 'Because HTTP handlers cannot connect to Redis'
+        misconceptionTag: http-no-redis
+        followUp:
+          prompt: 'Can a web server talk to Redis directly, or is the real issue latency and failure coupling when fanning out to thousands of followers?'
+          options:
+            - 'Latency and failure coupling — an author should not wait for thousands of cache writes or fail to post if a search shard is slow'
+            - 'HTTP servers are physically unable to call Redis'
+          correct: 0
+      - text: 'Because Kafka replaces the Tweet Store database'
+        misconceptionTag: kafka-replaces-db
+        followUp:
+          prompt: 'Does Kafka serve random primary-key lookups by `tweet_id` for 5 years of history, or is it an event bus feeding downstream consumers?'
+          options:
+            - 'It is an event bus feeding Fan-out and Search asynchronously while the Tweet Store remains the durable database'
+            - 'Kafka replaces all databases'
+          correct: 0
+    correct: 0
+    microExplanation: 'Publishing to a message queue keeps tweet posting fast and resilient while letting Fan-out, Search, and Trending consumers scale and retry independently.'
+    referenceAnchor: high-level-design
+
+  # --- timeline-cache-and-ids ---
+  - id: cache-1
+    subskill: timeline-cache-and-ids
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'When a user deletes a tweet, we launch a background job to scan all 100 million Redis home timelines and remove that `tweet_id` from every list.'"
+    options:
+      - text: 'Scanning 100M timelines is wildly expensive and slow; instead, mark `is_deleted = true` in the Tweet Store and invalidate/tombstone that single key in the Tweet Cache so read-time hydration drops it immediately'
+      - text: 'Redis does not allow removing elements from a sorted set'
+        misconceptionTag: redis-no-zrem
+        followUp:
+          prompt: 'Redis supports `ZREM`, so why is scanning 100M user timelines still the wrong design for deletes?'
+          options:
+            - 'One cache invalidation on the tweet object hides it globally during hydration without touching millions of timelines'
+            - 'Redis lists are read-only'
+          correct: 0
+      - text: 'Deleted tweets must remain visible for 30 days by law'
+        misconceptionTag: delete-retention
+        followUp:
+          prompt: 'When an author deletes a tweet, how quickly should readers stop seeing it?'
+          options:
+            - 'Immediately — tombstoning the single tweet cache entry accomplishes this in milliseconds'
+            - 'After 30 days'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you skip fan-out for inactive users (not seen in 14+ days) to save 75% of cache RAM, what happens when an inactive user opens the app next month?'
+      options:
+        - 'Their timeline cache misses, so the Timeline Service rebuilds their feed on demand via fan-out on read, caches it, and marks them active again'
+        - 'The app returns HTTP 404 forever'
+        - 'The fan-out service replays a full month of Kafka events just for them'
+      correct: 0
+      explanation: 'A one-time read-time rebuild on cache miss costs a few hundred milliseconds for the returning user while saving terabytes of RAM across hundreds of millions of dormant accounts.'
+    microExplanation: 'Storing only tweet IDs in timelines means deletes, edits, and mutes are enforced cleanly during read-time hydration from a single tombstoned tweet cache entry.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: cache-2
+    subskill: timeline-cache-and-ids
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why are 64-bit Snowflake IDs (timestamp + worker ID + sequence) preferred over random UUIDv4s for `tweet_id`?'
+    options:
+      - text: 'Snowflake IDs are 8 bytes (half the size of UUIDv4) and time-sortable, so Redis sorted sets, SQL range indexes, and `before_id` cursors order tweets chronologically without a separate timestamp index'
+      - text: 'UUIDv4s are not unique across multiple servers'
+        misconceptionTag: uuid-not-unique
+        followUp:
+          prompt: 'Random UUIDv4s are practically unique, so what two properties do Snowflake IDs add that timelines rely on?'
+          options:
+            - 'Compact 8-byte size and rough chronological sortability'
+            - 'Built-in encryption of tweet text'
+          correct: 0
+      - text: 'Snowflake IDs require a single central SQL auto-increment lock'
+        misconceptionTag: snowflake-central-lock
+        followUp:
+          prompt: 'How does each Snowflake generator node mint IDs without coordinating with other nodes on every tweet?'
+          options:
+            - 'Each worker embeds its own 10-bit worker ID plus local timestamp and sequence bits'
+            - 'Every worker locks a single database row'
+          correct: 0
+    correct: 0
+    microExplanation: '64-bit Snowflake IDs pack a millisecond timestamp, worker ID, and sequence number into 8 bytes — globally unique without central locks, compact in RAM, and naturally time-ordered.'
+    referenceAnchor: data-model
+
+  # --- search-inverted-index ---
+  - id: search-1
+    subskill: search-inverted-index
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does an inverted index answer the query `"world cup"` across billions of tweets in ~100 ms?'
+    options:
+      - text: 'Each index shard maps normalized tokens ("world", "cup") to sorted posting lists of `tweet_id` values, intersects those lists locally, scores top-K matches, and the aggregator merges per-shard top-K results'
+      - text: 'The search service runs `SELECT * FROM tweets WHERE text LIKE "%world cup%"` across all SQL shards'
+        misconceptionTag: sql-like-scan
+        followUp:
+          prompt: 'Can a B-tree index accelerate a leading-wildcard `LIKE "%world cup%"` scan over 450 TB of tweets?'
+          options:
+            - 'No — it forces a full table scan, which is why search needs a dedicated inverted index'
+            - 'Yes — B-trees index every substring automatically'
+          correct: 0
+      - text: 'It scans every user’s Redis home timeline looking for the words'
+        misconceptionTag: scan-home-timelines
+        followUp:
+          prompt: 'Do Redis home timelines even contain tweet text, or only tweet IDs?'
+          options:
+            - 'Only tweet IDs — search must use its own inverted index over tweet text'
+            - 'Full searchable text'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'In scatter-gather across 50 document-partitioned search shards, what happens to p99 latency if 1 of the 50 shards pauses for 800 ms during garbage collection?'
+      options:
+        - 'Without mitigation, the whole query waits 800 ms; fix it with strict per-shard deadlines (returning partial results from the 49 fast shards) and hedged requests to replica shards'
+        - 'Nothing — scatter-gather ignores slow shards automatically without timeouts'
+        - 'You must switch to term-partitioned sharding'
+      correct: 0
+      explanation: 'Tail latency amplifies with fan-out; strict deadlines with partial-result degradation and hedged requests keep p99 search latency bounded.'
+    microExplanation: 'An inverted index maps tokens to posting lists of tweet IDs. Scatter-gather across document-partitioned shards intersects lists in parallel and merges top-K results.'
+    referenceAnchor: deep-dives
+
+  - id: search-2
+    subskill: search-inverted-index
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A breaking news hashtag `#eclipse` gets 50,000 tweets/minute and 100,000 searches/second. Compare what happens on a term-partitioned index versus a document-partitioned index.'
+    options:
+      - text: 'On a term-partitioned index, the single shard owning `"#eclipse"` melts from both writes and reads; on a document-partitioned index, tweets and queries spread evenly across all shards'
+      - text: 'On a document-partitioned index, only one shard stores `"#eclipse"` tweets'
+        misconceptionTag: doc-partition-hotspot
+        followUp:
+          prompt: 'If documents are partitioned by `tweet_id` hash across 50 shards, how many shards receive the 50,000 `#eclipse` tweets?'
+          options:
+            - 'All 50 shards roughly equally (~1,000 tweets/min each)'
+            - 'Only 1 shard'
+          correct: 0
+      - text: 'Term partitioning avoids network traffic for multi-word queries like `#eclipse photos`'
+        misconceptionTag: term-partition-intersection
+        followUp:
+          prompt: 'If `"#eclipse"` lives on Shard 4 and `"photos"` lives on Shard 19, how do you intersect their posting lists?'
+          options:
+            - 'You must ship huge posting lists across the network between shards — another reason document partitioning wins'
+            - 'They are automatically on the same shard'
+          correct: 0
+    correct: 0
+    microExplanation: 'Document partitioning eliminates hot-word shards and keeps multi-word posting-list intersections local to each shard.'
+    referenceAnchor: deep-dives
+
+  # --- scaling-and-consistency ---
+  - id: scale-1
+    subskill: scaling-and-consistency
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'During a major global sports final, tweet volume spikes 8× and your fan-out Kafka consumer lag climbs from 500 ms to 45 seconds. Which combination of responses protects the platform best?'
+    options:
+      - text: 'Autoscale fan-out consumers, prioritize recently active users, and temporarily lower the celebrity threshold (e.g. from 50k to 5k followers) so more accounts shift from push to pull'
+      - text: 'Make `POST /api/v1/tweets` synchronous with fan-out so tweets slow down'
+        misconceptionTag: sync-slowdown
+        followUp:
+          prompt: 'If you block the HTTP POST handler on a 45-second fan-out backlog, what happens to your web servers?'
+          options:
+            - 'All HTTP worker threads hang and posting collapses completely'
+            - 'Queue lag disappears instantly'
+          correct: 0
+      - text: 'Flush the entire Redis timeline cache cluster'
+        misconceptionTag: flush-redis
+        followUp:
+          prompt: 'If you flush all cached home timelines during an 8× peak event, where do 290,000 timeline reads/s go?'
+          options:
+            - 'Straight to the Tweet Store as a catastrophic cache stampede'
+            - 'They vanish harmlessly'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you temporarily lower the celebrity threshold during the spike, is there any trade-off for the Timeline Read Service?'
+      options:
+        - 'Yes — readers merge slightly more accounts at read time, increasing read-path CPU slightly, which is an intentional pressure-relief valve that prevents fan-out write collapse'
+        - 'No — lowering the threshold has zero effect on reads'
+        - 'Yes — it permanently deletes old tweets'
+      correct: 0
+      explanation: 'Dynamically tuning the push/pull threshold shifts load from saturated fan-out writers to horizontally scalable stateless read servers.'
+    microExplanation: 'Dynamic push/pull threshold tuning, autoscaled consumer groups, and active-user prioritization absorb extreme live-event fan-out spikes without breaking posting.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  - id: scale-2
+    subskill: scaling-and-consistency
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Your product team wants to upgrade the reverse-chronological home timeline to an ML-ranked feed without throwing away your hybrid fan-out architecture. How do both pieces fit together?'
+    options:
+      - text: 'Use the hybrid precomputed timeline + celebrity pull as a fast candidate generator (~300–500 recent tweet IDs), score them in a stateless Ranking Service within a strict latency budget, and fall back to chronological order on timeout'
+      - text: 'Delete Redis and run the ML model over all 500 million daily tweets on every page load'
+        misconceptionTag: score-all-tweets
+        followUp:
+          prompt: 'Can an ML model score 500 million tweets in 100 ms per user?'
+          options:
+            - 'No — you need a fast candidate-generation stage to narrow the set to a few hundred tweets first'
+            - 'Yes — easily on one CPU'
+          correct: 0
+      - text: 'Run the ML ranking model inside the SQL database using triggers'
+        misconceptionTag: sql-ml-triggers
+        followUp:
+          prompt: 'Should heavy ML inference run inside the primary storage engine or in a separate stateless service?'
+          options:
+            - 'A separate stateless Ranking Service that can scale independently and degrade gracefully'
+            - 'Inside SQL triggers'
+          correct: 0
+    correct: 0
+    microExplanation: 'Hybrid fan-out serves as the fast candidate-generation layer for an ML-ranked feed: fetch a few hundred recent candidates, hydrate features, score in a stateless Ranking Service, and fall back to chronological on timeout.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  capacity-and-skew:
+    prompt: 'Explain how Twitter’s read/write ratio and storage/RAM estimates drive the core architectural choices.'
+    rubric:
+      - 'Contrasts ~5,800 tweets/s writes against ~96,000+ timeline reads/s to justify precomputed timelines'
+      - 'Estimates timeline ID cache RAM (~640 GB raw for 100M active users × 800 × 8 B) and yearly tweet storage (~91 TB/year)'
+      - 'Explains why media binaries go to object storage + CDN rather than the Tweet Store'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Heavy read skew justifies caching ~800 8-byte tweet IDs per active user (~640 GB raw RAM), while ~91 TB/year of tweets requires sharding and media goes to S3 + CDN.'
+        - 'Because tweets are short, 5 years of tweets and media easily fit on one unsharded SQL server.'
+        - 'Writes outnumber reads 10:1 on Twitter, so caching timelines hurts performance.'
+      correct: 0
+      explanation: 'Reads vastly outnumber writes, IDs-only timelines fit in RAM across a modest Redis cluster, and 91 TB/year + media require sharding and object storage.'
+  fanout-hybrid:
+    prompt: 'Explain the hybrid fan-out architecture and how it resolves the celebrity problem without hurting normal users.'
+    rubric:
+      - 'Explains async fan-out on write for normal users (below a follower threshold) for O(1) timeline reads'
+      - 'Explains fan-out on read (pull merge) for celebrities above the threshold to prevent millions-of-writes storms'
+      - 'Notes how celebrity read hot keys are absorbed via replicated or short local in-process caches'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Push normal users’ tweet IDs asynchronously via a queue into active followers’ cached timelines, skip push for celebrities, and merge followed celebrities’ cached user timelines at read time.'
+        - 'Push every tweet synchronously inside POST /api/v1/tweets for all users including celebrities.'
+        - 'Pull and merge all 500 followed accounts from SQL on every timeline refresh for every user.'
+      correct: 0
+      explanation: 'The hybrid keeps reads fast for 99%+ of follows while eliminating celebrity fan-out storms.'
+  timeline-cache-and-ids:
+    prompt: 'Explain why timelines store only Snowflake tweet IDs, how inactive users are handled, and how deletes propagate.'
+    rubric:
+      - 'Explains 8-byte time-sortable Snowflake IDs keep timeline RAM compact and enable stable cursor pagination'
+      - 'Explains skipping fan-out for inactive users and rebuilding their timeline on cache miss'
+      - 'Explains single-point delete/mute enforcement during read-time hydration via tombstoned tweet cache entries'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Store only bounded Snowflake tweet IDs for active users, rebuild inactive users on cache miss, and filter deleted or muted tweets during batched read-time hydration.'
+        - 'Store full 1 KB tweet JSON inside every registered user’s Redis timeline and scan all timelines on delete.'
+        - 'Use OFFSET pagination over random UUIDv4 tweet IDs.'
+      correct: 0
+      explanation: 'IDs-only timelines shrink RAM ~100× and let one cache tombstone hide a deleted tweet globally during hydration.'
+  search-inverted-index:
+    prompt: 'Explain how real-time tweet search works using a document-partitioned inverted index.'
+    rubric:
+      - 'Explains consuming the tweet event stream asynchronously to tokenize text into an inverted index (word → posting list of tweet IDs)'
+      - 'Explains document partitioning (by tweet ID / time) vs term partitioning to avoid trending-word hotspots and cross-shard intersections'
+      - 'Explains scatter-gather queries with top-K merging and strict per-shard deadlines / hedged requests'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Consume tweets from the event bus into document- and time-partitioned inverted index shards, scatter-gather queries in parallel, and merge top-K results under strict shard timeouts.'
+        - 'Run SQL LIKE queries directly on the sharded Tweet Store for every search.'
+        - 'Shard the inverted index alphabetically by keyword so trending hashtags all land on one shard.'
+      correct: 0
+      explanation: 'Document-partitioned inverted index shards avoid viral-term hotspots and support fast scatter-gather with graceful degradation.'
+  scaling-and-consistency:
+    prompt: 'Explain how to keep Twitter timelines and search resilient during 5–10× live-event spikes.'
+    rubric:
+      - 'Embraces eventual consistency for timelines and uses partitioned queues with autoscaled fan-out workers'
+      - 'Uses dynamic celebrity threshold lowering / active-user prioritization when fan-out lag rises'
+      - 'Mitigates read hot keys (replicated/local caches) and search tail latency (deadlines + hedged requests)'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Decouple writes with partitioned Kafka topics, dynamically lower the push/pull threshold under lag, cache viral tweets/celebrity timelines locally, and cap search scatter-gather latency with deadlines and hedged requests.'
+        - 'Flush Redis during traffic spikes to free up memory.'
+        - 'Require strong synchronous consistency across all follower caches before returning 201 Created.'
+      correct: 0
+      explanation: 'Async decoupling, dynamic push/pull tuning, hot-key caching, and bounded scatter-gather deadlines keep the system responsive under extreme spikes.'
+
+capstone:
+  title: 'Designing Twitter timeline & real-time search for 100M DAU'
+  scenario: 'You are designing Twitter for 100M DAU, 500M tweets/day (~5,800 writes/s), and 250B timeline reads/month (~96,000 reads/s) with both everyday users and 50M-follower celebrities, plus sub-second keyword search.'
+  subskills:
+    [
+      capacity-and-skew,
+      fanout-hybrid,
+      timeline-cache-and-ids,
+      search-inverted-index,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 500M tweets/day and ~500 bytes per tweet row (text, metadata, indexes), roughly how many GB of structured tweet storage do you generate per DAY (excluding images/video)?'
+      answer: 250
+      unit: 'GB'
+      tolerance: 0.2
+      explanation: '500,000,000 × 500 bytes = 250,000,000,000 bytes = 250 GB/day (~91 TB/year), which requires sharding the Tweet Store while offloading media to S3 + CDN.'
+    - type: choice
+      prompt: 'Which end-to-end architecture handles both 50M-follower celebrity posts and sub-second `#worldcup` keyword search cleanly?'
+      options:
+        - 'Write once to a Snowflake-sharded Tweet Store + Kafka; run hybrid fan-out (push 8-byte IDs for active followers of normal users, pull-merge cached user timelines for celebrities) with batched hydration; feed Kafka into a document-partitioned inverted index with scatter-gather deadlines'
+        - 'Write tweets synchronously into every follower’s Redis JSON list including celebrities, and run SQL LIKE queries for search'
+        - 'Use pure fan-out on read from SQL for all users and shard the search index by keyword'
+      correct: 0
+      explanation: 'Hybrid IDs-only fan-out handles read skew and celebrities cleanly, while a Kafka-fed document-partitioned inverted index scales real-time search without hot-word shards.'

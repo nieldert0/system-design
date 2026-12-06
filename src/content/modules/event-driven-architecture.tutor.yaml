@@ -1,0 +1,383 @@
+module: event-driven-architecture
+
+subskills:
+  - id: event-patterns-and-decoupling
+    title: Event patterns (Notification, ECST, Event Sourcing, CQRS)
+    sectionAnchor: what-it-is
+    intro: 'Event-driven systems decouple producers from consumers by publishing immutable past-tense facts to a broker. Choose between lightweight Event Notification (ID only), Event-Carried State Transfer (data included for consumer autonomy), Event Sourcing (log as source of truth), and CQRS (separate read projections).'
+  - id: transactional-outbox-and-idempotency
+    title: Transactional outbox & idempotent consumers
+    sectionAnchor: how-it-works
+    intro: 'Naive dual-writing (`db.save()` then `kafka.send()`) loses events on crashes between the two calls. The Transactional Outbox writes business state and an outbox row in ONE local ACID transaction, relays it at-least-once via CDC/polling, and pairs with idempotent consumers (`processed_events` unique `event_id`).'
+  - id: ordering-dlq-and-schemas
+    title: Partition ordering, Dead-Letter Queues & schema evolution
+    sectionAnchor: how-it-works
+    intro: 'Key events by entity ID to preserve per-entity order on a single partition, route repeatedly failing poison pills to a Dead-Letter Queue (DLQ) so healthy traffic never stalls, and enforce backward/forward-compatible additive schema changes via a Schema Registry.'
+  - id: choreography-vs-orchestration
+    title: Choreography vs. orchestration & operational sizing
+    sectionAnchor: how-it-works
+    intro: 'Use choreography (pub/sub fan-out) for independent side-effects like emails, analytics, and search indexing; use orchestration (Saga/Temporal) for complex stateful workflows needing timeouts, branching, and compensating rollbacks. Size broker partitions to match peak consumer concurrency.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [event-patterns-and-decoupling]
+    prompt: 'How does Event-Carried State Transfer (ECST) reduce runtime coupling compared to lightweight Event Notification?'
+    options:
+      - 'ECST includes the needed entity fields inside the event payload so consumers maintain local read copies and keep working even if the producer API is temporarily down'
+      - 'ECST uses synchronous HTTP callbacks for every event'
+      - 'ECST eliminates the event broker completely'
+      - 'ECST guarantees zero eventual consistency lag'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [transactional-outbox-and-idempotency]
+    prompt: 'Order Service calls `postgres.commit(order)` and then `kafka.publish(OrderPlaced)`. Why is this pattern unsafe in production?'
+    options:
+      - 'If the process crashes or Kafka is unreachable right after `postgres.commit()`, the order exists in Postgres but downstream services never receive the event (the dual-write bug)'
+      - 'Postgres and Kafka cannot run in the same VPC'
+      - 'Kafka only accepts binary images'
+      - 'Postgres automatically rolls back committed rows if Kafka fails'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [ordering-dlq-and-schemas, choreography-vs-orchestration]
+    prompt: 'A consumer hits an unparseable poison-pill event on Partition 3. If it retries indefinitely in place without a Dead-Letter Queue (DLQ), what happens?'
+    options:
+      - 'Every subsequent healthy event on Partition 3 stalls behind the poison pill, building unbounded consumer lag until the failing message is parked in a DLQ'
+      - 'Kafka automatically skips the broken event after 10 ms'
+      - 'The producer deletes the entire database'
+      - 'Only that single event is delayed while all other events on Partition 3 continue normally'
+    correct: 0
+
+probes:
+  # --- event-patterns-and-decoupling ---
+  - id: ep-1
+    subskill: event-patterns-and-decoupling
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: "Your `Shipping Service` needs a customer's street address whenever `OrderPlaced` arrives. During Black Friday, `Customer Service` experiences 30-second spikes. If you emitted only `{ orderId, customerId }` (Event Notification), `Shipping` crashes under callback timeouts. Which event pattern fixes this?"
+    options:
+      - text: 'Event-Carried State Transfer (ECST): include the shipping address snapshot in `OrderPlaced` (or replicate `CustomerAddressUpdated` into a local read table) so `Shipping` never makes a synchronous callback to `Customer Service` at runtime'
+      - text: 'Make `Shipping` call `Customer Service` 5 times per order'
+        misconceptionTag: more-callbacks
+        followUp:
+          prompt: 'Calling a struggling service synchronously during a spike amplifies the outage. How can `Shipping` get the address without calling `Customer Service` at runtime?'
+          options:
+            - 'Include the address in the event payload (ECST) or maintain a local projection updated by events'
+            - 'Add more synchronous retries'
+          correct: 0
+      - text: 'Switch the entire company to Event Sourcing for all tables'
+        misconceptionTag: force-event-sourcing
+        followUp:
+          prompt: 'Event Sourcing changes how the *producer* stores its own source of truth. Which simpler pattern simply carries the relevant fields inside the published event?'
+          options:
+            - 'Event-Carried State Transfer (ECST)'
+            - 'Event Sourcing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What is the main downside of putting 50 KB of full customer, product, and catalog data into every `OrderPlaced` ECST event?'
+      options:
+        - "Bloated broker bandwidth/storage, tighter schema coupling across fields consumers don't need, and PII/GDPR governance headaches (you must scrub PII across immutable logs); include only the minimal fields needed or use claim-check for huge blobs"
+        - 'Kafka refuses any event larger than 100 bytes'
+      correct: 0
+      explanation: 'Keep ECST payloads lean and purpose-built; never blindly dump whole database tables or unencrypted PII into long-retention topics.'
+    microExplanation: 'ECST removes runtime read-back coupling to producers by carrying needed state in events, at the trade-off of eventual consistency and schema/PII discipline.'
+    referenceAnchor: what-it-is
+
+  - id: ep-2
+    subskill: event-patterns-and-decoupling
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We want to adopt event-driven architecture so our Email and Analytics services react to new orders asynchronously. Therefore we must rewrite our Postgres `orders` table to use full Event Sourcing.'"
+    options:
+      - text: 'Event-driven integration does NOT require Event Sourcing — you can keep a normal relational `orders` table and publish `OrderPlaced` events via a Transactional Outbox'
+      - text: 'Postgres cannot store orders'
+        misconceptionTag: pg-no-orders
+        followUp:
+          prompt: 'Does publishing an `OrderPlaced` event to Kafka require storing your database state solely as an append-only event log (Event Sourcing)?'
+          options:
+            - "No — normal ACID tables + Transactional Outbox give you event-driven decoupling without Event Sourcing's replay/migration complexity"
+            - 'Yes, they are mandatory together'
+          correct: 0
+      - text: 'Email services cannot read from Kafka'
+        misconceptionTag: email-no-kafka
+        followUp:
+          prompt: 'Fowler separates Event Notification/ECST from Event Sourcing. Which one do you actually need just to notify Email and Analytics?'
+          options:
+            - 'Event Notification or ECST via Transactional Outbox — no need to rewrite `orders` into Event Sourcing'
+            - 'Full Event Sourcing'
+          correct: 0
+    correct: 0
+    microExplanation: 'Event Sourcing (storing state as an event log) is optional and specialized; most EDA systems use standard ACID tables + Transactional Outbox.'
+    referenceAnchor: what-it-is
+
+  # --- transactional-outbox-and-idempotency ---
+  - id: to-1
+    subskill: transactional-outbox-and-idempotency
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Order Service uses the Transactional Outbox + Debezium CDC. While Postgres is healthy, the Kafka cluster goes down for 3 minutes. What happens to incoming customer checkouts during those 3 minutes?'
+    options:
+      - text: 'Checkouts still succeed by committing both the `orders` row and the `outbox` row to Postgres; once Kafka recovers, Debezium resumes from its saved WAL offset and delivers the buffered events with zero data loss'
+      - text: 'Every checkout fails with HTTP 500 because Kafka is down'
+        misconceptionTag: kafka-down-kills-checkout
+        followUp:
+          prompt: 'In the Transactional Outbox pattern, does the checkout request handler talk to Kafka directly, or only to Postgres?'
+          options:
+            - 'Only to Postgres — the outbox table buffers events durably until Kafka recovers'
+            - 'Directly to Kafka'
+          correct: 0
+      - text: 'The events are silently dropped forever'
+        misconceptionTag: outbox-drops-events
+        followUp:
+          prompt: 'Where are the events stored while Kafka is offline for 3 minutes?'
+          options:
+            - 'Durably in the Postgres `outbox` table / WAL, ready for CDC to publish once Kafka returns'
+            - 'Only in volatile RAM'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If Debezium publishes an outbox event to Kafka and then crashes *before* saving its Kafka Connect offset, it will publish that same event a second time on restart. How do you make sure `Billing Service` doesn't charge the customer twice?"
+      options:
+        - 'Make `Billing Service` idempotent: inside ONE local DB transaction, insert `event_id` into a `processed_events` table with a `UNIQUE` constraint alongside the billing record (and pass `order_id` as an idempotency key to the PSP)'
+        - 'Turn off Debezium retries'
+      correct: 0
+      explanation: 'Outbox + CDC guarantees at-least-once delivery; atomic consumer deduplication (`processed_events`) turns that into effectively-once processing.'
+    microExplanation: 'The Transactional Outbox eliminates dual-write loss and insulates checkout from broker outages; idempotent consumers handle at-least-once redeliveries.'
+    referenceAnchor: how-it-works
+
+  - id: to-2
+    subskill: transactional-outbox-and-idempotency
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'To avoid the dual-write bug without an outbox table, we publish `OrderPlaced` to Kafka FIRST, and then run `INSERT INTO orders` in Postgres.'"
+    options:
+      - text: 'Publishing first merely flips the failure mode to a worse bug: if Postgres rolls back (constraint violation, deadlock, crash), downstream services still receive `OrderPlaced` and ship/charge an order that does not exist'
+      - text: 'Kafka forbids publishing before SQL inserts'
+        misconceptionTag: kafka-forbids-first
+        followUp:
+          prompt: 'Suppose `kafka.publish(OrderPlaced)` succeeds, and 2 ms later `INSERT INTO orders` fails due to a Postgres timeout or constraint error. What happens downstream?'
+          options:
+            - 'Consumers process a phantom event for an order that was never saved!'
+            - 'Kafka automatically deletes the published message'
+          correct: 0
+      - text: 'This completely solves the dual-write problem'
+        misconceptionTag: publish-first-solves
+        followUp:
+          prompt: 'Can you roll back a Kafka message that a consumer already read? What if the DB insert fails after `kafka.publish()`?'
+          options:
+            - 'No — you get phantom events; only a single atomic boundary (Transactional Outbox) solves dual writes'
+            - 'Yes, Kafka rolls back consumers automatically'
+          correct: 0
+    correct: 0
+    microExplanation: 'Neither `DB then Kafka` nor `Kafka then DB` is atomic; only the Transactional Outbox closes the crash window.'
+    referenceAnchor: how-it-works
+
+  # --- ordering-dlq-and-schemas ---
+  - id: od-1
+    subskill: ordering-dlq-and-schemas
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our `orders` Kafka topic has 32 partitions and uses round-robin partitioning. A user places an order and cancels it 1 second later, yet `OrderCancelled` sometimes gets processed before `OrderPlaced`!'"
+    options:
+      - text: 'Round-robin spreads events for the same order across different partitions (consumed independently); keying messages by `order_id` routes all events for one order to the same partition in strict order'
+      - text: 'Kafka never preserves order even inside a single partition'
+        misconceptionTag: kafka-no-partition-order
+        followUp:
+          prompt: 'Kafka DOES guarantee strict FIFO ordering *within a single partition*, just not across different partitions. How do you guarantee `OrderPlaced` and `OrderCancelled` for order #42 land on the same partition?'
+          options:
+            - 'Set the Kafka message key to `order_id` (`42`)'
+            - 'Use random UUIDs as keys'
+          correct: 0
+      - text: '32 partitions is too few for ordering'
+        misconceptionTag: need-more-partitions
+        followUp:
+          prompt: 'Adding more partitions with round-robin still sends two events for order #42 to different partitions. What determines which partition receives an event?'
+          options:
+            - 'The partition key (`hash(order_id) % num_partitions`)'
+            - 'The number of brokers'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even when you partition by `order_id`, what additional safeguard protects a read-model consumer if an old event is replayed later from a DLQ or backup?'
+      options:
+        - 'Include a monotonic entity `version` (or sequence number) on every event and use a conditional upsert (`WHERE version < event.version`) so older replayed events never overwrite newer state'
+        - 'Trust that DLQ replays always arrive in exact chronological order'
+      correct: 0
+      explanation: 'Per-entity partition keys give normal-path ordering; monotonic entity versions protect against out-of-order replays.'
+    microExplanation: 'Key events by entity ID for per-entity partition ordering, and guard consumers with monotonic version checks for safe replays.'
+    referenceAnchor: how-it-works
+
+  - id: od-2
+    subskill: ordering-dlq-and-schemas
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do event-driven teams enforce **additive, backward/forward-compatible schema evolution** via a Schema Registry instead of renaming or changing field types in place?'
+    options:
+      - text: 'Because producers and 10+ independent consumers deploy on different schedules (and historical events remain in the log), so breaking a field in place crashes un-upgraded consumers or breaks log replay'
+      - text: 'Because JSON cannot represent renamed fields'
+        misconceptionTag: json-no-rename
+        followUp:
+          prompt: "If Producer deploys a rename (`total_cents` -> `amount`) at 10:00 AM, what happens to 8 downstream consumer services still expecting `total_cents` (or replaying yesterday's events)?"
+          options:
+            - 'They fail to deserialize or misread values unless changes are additive and backward/forward-compatible'
+            - 'They automatically guess the new field name'
+          correct: 0
+      - text: 'Because Schema Registries delete old topics automatically'
+        misconceptionTag: registry-deletes
+        followUp:
+          prompt: 'What rule lets producers and consumers upgrade independently without a coordinated big-bang deploy?'
+          options:
+            - 'Only make additive optional changes (backward & forward compatible), or version breaking events (`OrderPlacedV2`)'
+            - 'Deploy every service at the exact same second'
+          correct: 0
+    correct: 0
+    microExplanation: 'Event schemas are public contracts; additive backward/forward-compatible evolution prevents breaking independent consumers and log replays.'
+    referenceAnchor: how-it-works
+
+  # --- choreography-vs-orchestration ---
+  - id: co-1
+    subskill: choreography-vs-orchestration
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your `orders` topic receives 2,000 events/sec at peak. Each Notifications consumer instance takes 25 ms per event (40 events/sec). Because Kafka allows at most 1 consumer per partition in a group, what is the minimum number of partitions needed to keep up with peak load?'
+    answer: 50
+    unit: 'partitions'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide peak rate (2,000 events/sec) by single-consumer throughput (40 events/sec).'
+      options:
+        - '50 partitions'
+        - '25 partitions'
+        - '5 partitions'
+      correct: 0
+    microExplanation: '`2,000 / 40 = 50` partitions sets the minimum concurrency floor (round up to ~64 for headroom and key skew).'
+    referenceAnchor: worked-example
+
+  - id: co-2
+    subskill: choreography-vs-orchestration
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'You are designing a checkout platform with (A) a 5-step payment -> inventory -> shipping-label -> refund-on-timeout saga, AND (B) 4 downstream teams (Analytics, Fraud ML, Email, Loyalty) that want to react when an order succeeds. How should you combine orchestration and choreography?'
+    options:
+      - text: 'Use **orchestration** (e.g., Temporal / Saga coordinator) for the stateful 5-step checkout workflow with explicit timeouts and rollbacks, and emit an `OrderCompleted` event (**choreography**) for the 4 independent downstream listeners'
+      - text: 'Put Analytics, Fraud ML, Email, and Loyalty as synchronous blocking steps inside the checkout orchestrator'
+        misconceptionTag: orchestrate-everything
+        followUp:
+          prompt: 'If you hard-code Analytics and Loyalty into the checkout orchestrator, what happens every time Marketing adds a new listener — or when Loyalty has an outage?'
+          options:
+            - 'Checkout gets coupled to non-critical side-effects; keep the core saga orchestrated and fan out `OrderCompleted` via choreography'
+            - 'Nothing'
+          correct: 0
+      - text: 'Use pure choreography for both with no workflow state tracking'
+        misconceptionTag: choreograph-everything
+        followUp:
+          prompt: 'Why is pure choreography risky for the 5-step checkout saga with a 5-minute refund-on-timeout rule?'
+          options:
+            - 'Cross-step timeouts, rollbacks, and visibility into stuck orders are scattered across services; orchestration makes the core workflow explicit'
+            - 'Choreography cannot send events'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "How do you trace a single user's checkout request across BOTH the orchestrator and the 4 asynchronous Kafka consumers when a bug appears?"
+      options:
+        - 'Propagate a W3C `trace_id` / `correlation_id` in both HTTP headers and event message headers so OpenTelemetry stitches synchronous calls and async queue hops into one distributed trace'
+        - 'Grep timestamps manually across 10 servers'
+      correct: 0
+      explanation: 'Propagating `traceparent` in event headers is essential for observability in event-driven architectures.'
+    microExplanation: 'Orchestrate complex stateful workflows with timeouts/rollbacks; choreograph decoupled downstream fan-out, connected by distributed trace headers.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  event-patterns-and-decoupling:
+    prompt: 'Compare Event Notification, Event-Carried State Transfer (ECST), Event Sourcing, and CQRS — and explain when to use each.'
+    rubric:
+      - 'Contrasts thin Event Notification (ID only, callback read load) with ECST (carries data for consumer autonomy at cost of eventual consistency)'
+      - 'Clarifies Event Sourcing stores the append-only event log as source of truth and is NOT required for EDA'
+      - 'Explains CQRS builds specialized async read models (e.g. Elasticsearch/Redis) from events'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Event Notification sends minimal IDs, ECST carries needed fields for consumer autonomy, CQRS separates read projections, and Event Sourcing is an optional storage model rather than a prerequisite for EDA.'
+        - 'Every event-driven architecture must rewrite all relational tables into Event Sourcing.'
+        - 'ECST eliminates eventual consistency between services.'
+      correct: 0
+      explanation: 'Most EDA systems combine standard ACID tables with Event Notification or ECST.'
+  transactional-outbox-and-idempotency:
+    prompt: 'Explain the dual-write problem, how the Transactional Outbox + CDC solves it, and why consumers still need idempotency.'
+    rubric:
+      - 'Explains why `db.save(); kafka.send();` (and the reverse) lose or hallucinate events on crashes'
+      - 'Walks through atomic local DB transaction writing business row + `outbox` row, relayed via CDC/polling'
+      - 'Explains at-least-once relay delivery requires idempotent consumers (`processed_events` unique `event_id` in one local DB transaction)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'The Transactional Outbox commits state and outbox row atomically, relays events at-least-once, and pairs with idempotent consumers (`processed_events`) for effectively-once processing.'
+        - 'Publishing to Kafka before inserting into Postgres solves the dual-write problem cleanly.'
+        - 'Transactional Outbox guarantees consumers will never receive a duplicate event.'
+      correct: 0
+      explanation: 'Outbox gives at-least-once delivery without dual-write loss; consumer idempotency handles duplicates.'
+  ordering-dlq-and-schemas:
+    prompt: 'Explain how to preserve per-entity ordering, handle poison-pill events with DLQs, and evolve event schemas safely.'
+    rubric:
+      - 'Explains keying by entity ID (`order_id`) so related events share one partition, plus monotonic version checks for replay safety'
+      - 'Explains retries + backoff followed by Dead-Letter Queue (DLQ) parking so one bad message never stalls healthy partition traffic'
+      - 'Explains additive backward/forward-compatible changes enforced by a Schema Registry'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Partition by entity ID for per-entity order, park unprocessable poison pills in a DLQ after retries, and evolve schemas additively via a Schema Registry.'
+        - 'Kafka guarantees global strict ordering across all partitions automatically.'
+        - 'Renaming a field in place is safe because old consumers automatically adapt.'
+      correct: 0
+      explanation: 'Ordering is per-partition, DLQs prevent head-of-line blocking, and schemas must evolve compatibly.'
+  choreography-vs-orchestration:
+    prompt: 'Explain when to choose choreography vs. orchestration, how to size Kafka partitions, and how to observe async flows.'
+    rubric:
+      - 'Uses choreography for decoupled side-effect fan-out and orchestration for stateful multi-step sagas with timeouts/rollbacks'
+      - 'Sizes partitions using `peak_events_per_sec / per_consumer_throughput` (plus headroom)'
+      - 'Propagates `trace_id` / `traceparent` in event headers for end-to-end distributed tracing'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Orchestrate complex stateful workflows with rollbacks/timeouts, choreograph independent downstream fan-out, size partitions for peak consumer concurrency, and propagate trace IDs in event headers.'
+        - 'Pure choreography is always simpler than orchestration for 8-step workflows with timeouts and refunds.'
+        - 'A single Kafka partition can be processed concurrently by 50 instances in the same consumer group.'
+      correct: 0
+      explanation: 'Within a consumer group, at most one consumer reads a given partition; hybrid orchestration + choreography gives the best of both worlds.'
+
+capstone:
+  title: 'Designing a resilient flash-sale order event pipeline'
+  scenario: 'You are re-architecting a flash-sale checkout pipeline handling 2,400 orders/sec at peak. Orders commit to Postgres, a 4-step fulfillment saga handles payment/inventory/shipping with a 5-minute refund timeout, and 3 independent downstream teams (Email, Search Index, Analytics) consume `OrderPlaced`.'
+  subskills:
+    [
+      event-patterns-and-decoupling,
+      transactional-outbox-and-idempotency,
+      ordering-dlq-and-schemas,
+      choreography-vs-orchestration,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'Your slowest downstream consumer (`Email`) processes 60 events/sec per instance. What is the minimum number of Kafka partitions needed to keep up with 2,400 events/sec peak without lag?'
+      answer: 40
+      unit: 'partitions'
+      tolerance: 0.05
+      explanation: '`2,400 / 60 = 40` partitions minimum (typically rounded up to 48 or 64 for headroom).'
+    - type: choice
+      prompt: 'Which architecture prevents dual-write event loss, avoids stalling on poison-pill emails, and keeps the 4-step fulfillment timeout/refund clean?'
+      options:
+        - 'Write order + `outbox` row atomically in Postgres, relay via Debezium CDC keyed by `order_id`, orchestrate the 4-step fulfillment saga (e.g. Temporal), let Email/Search/Analytics consume `OrderPlaced` idempotently with a DLQ for poison pills, and propagate `trace_id` in event headers'
+        - 'Call `postgres.save()` then `kafka.send()`, use round-robin partitioning, retry broken emails infinitely in place, and coordinate the 5-minute refund timeout via pure choreography'
+        - 'Make checkout synchronously wait on Email, Search Index, and Analytics over HTTP before returning to the user'
+      correct: 0
+      explanation: 'Outbox + CDC eliminates dual-write loss, entity-keyed partitions preserve order, orchestration owns stateful rollbacks, and idempotent consumers + DLQ isolate failures.'

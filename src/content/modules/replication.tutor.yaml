@@ -1,0 +1,382 @@
+module: replication
+
+subskills:
+  - id: primary-replica-vs-multi
+    title: Primary-replica vs multi-primary
+    sectionAnchor: how-it-works
+    intro: 'Primary-replica sends all writes to one primary and replays them to read-only replicas (simple ACID, scales reads). Multi-primary accepts writes on multiple nodes (better multi-region write uptime, but requires conflict resolution).'
+  - id: sync-vs-async-durability
+    title: Sync, semi-sync & async trade-offs
+    sectionAnchor: how-it-works
+    intro: 'Async replication confirms writes immediately (fast, risks losing unshipped commits on crash). Sync waits for replicas (RPO = 0, slower and stalls if standby dies). Semi-sync waits for 1 standby in another AZ, balancing speed and durability.'
+  - id: lag-and-read-anomalies
+    title: Replication lag & read anomalies
+    sectionAnchor: how-it-works
+    intro: 'Async replication lag causes read-your-writes violations (seeing stale data after your own edit) and non-monotonic reads (time jumping backwards across replicas). Fix with brief primary routing after writes, LSN watermarks, and sticky replica routing.'
+  - id: failover-and-write-limits
+    title: Safe failover & write replay limits
+    sectionAnchor: worked-example
+    intro: 'Safe failover requires fencing/leader leases (e.g. Patroni + etcd) so an old primary cannot wake up and cause split-brain. Remember: every replica replays every write, so read replicas never scale write throughput.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [primary-replica-vs-multi]
+    prompt: 'In primary-replica replication, which database nodes accept writes?'
+    options:
+      - 'All replicas equally'
+      - 'Only the primary; replicas replay writes and serve reads'
+      - 'Only the load balancer'
+      - 'Whichever replica has the lowest CPU'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [sync-vs-async-durability, lag-and-read-anomalies]
+    prompt: 'A user edits their profile bio on the primary (async replication with 500 ms lag), reloads 100 ms later from a replica, and sees their OLD bio. What is the cleanest fix?'
+    options:
+      - "Route that user's reads to the primary for a short window after their write (or wait for their write's LSN on the replica)"
+      - 'Delete all read replicas'
+      - 'Switch to multi-primary replication'
+      - 'Tell users to refresh twice'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [failover-and-write-limits]
+    prompt: 'Your primary database is at 95% CPU from heavy INSERT/UPDATE traffic (3,000 writes/s). Will adding 4 read replicas relieve write load?'
+    options:
+      - 'Yes — writes split 5 ways across primary and replicas'
+      - 'No — all writes still hit the single primary AND every replica must replay all 3,000 writes/s; scaling writes requires federation or sharding'
+      - 'Yes — async replication eliminates write CPU'
+      - 'Only if you use round-robin DNS'
+    correct: 1
+
+probes:
+  # --- primary-replica-vs-multi ---
+  - id: prm-1
+    subskill: primary-replica-vs-multi
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We run in one AWS region (us-east-1) and want higher availability, so we should set up multi-primary Postgres across two AZs.'"
+    options:
+      - text: 'Within one region (~1-2 ms AZ RTT), primary-replica with a semi-sync standby + automated failover avoids multi-primary write conflicts while keeping clean ACID transactions'
+      - text: 'Postgres cannot run across two availability zones'
+        misconceptionTag: pg-no-multi-az
+        followUp:
+          prompt: 'Multi-primary adds write conflicts and complex merge logic. Inside one region where cross-AZ latency is only 1-2 ms, what simpler layout gives high availability with zero write conflicts?'
+          options:
+            - 'Primary-replica with a synchronous standby and automated failover'
+            - 'No replication at all'
+          correct: 0
+      - text: 'Multi-primary has zero write conflicts'
+        misconceptionTag: multi-primary-no-conflicts
+        followUp:
+          prompt: 'If Primary A and Primary B both update `user_42.email` at the same millisecond, what happens?'
+          options:
+            - 'A write conflict that must be resolved — single-primary avoids this completely'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS multi-primary replication actually worth the conflict-resolution headache?'
+      options:
+        - 'Multi-region apps requiring local low-latency writes in both US and EU (or offline-first mobile apps) where single-region write RTT or cross-region outages are unacceptable'
+        - 'Whenever read traffic exceeds 1,000 req/s'
+      correct: 0
+      explanation: 'Reserve multi-primary for genuine multi-region active-active write requirements or offline sync.'
+    microExplanation: 'Default to single-primary + replicas for conflict-free ACID writes; reach for multi-primary only when multi-region local writes are mandatory.'
+    referenceAnchor: how-it-works
+
+  - id: prm-2
+    subskill: primary-replica-vs-multi
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'In a primary-replica cluster with 1 primary and 3 replicas, the primary crashes abruptly. Before failover finishes promoting a replica (say for 15 seconds), what can the database still serve?'
+    options:
+      - text: 'Read queries from the 3 surviving replicas (read-only mode), while writes pause until a new primary is promoted'
+      - text: 'Both reads and writes seamlessly on all 3 replicas'
+        misconceptionTag: replicas-auto-write
+        followUp:
+          prompt: 'Until a single replica is promoted to primary, can read-only replicas accept writes?'
+          options:
+            - 'No — they stay read-only until promotion completes'
+            - 'Yes'
+          correct: 0
+      - text: 'Nothing — all 3 replicas immediately shut down'
+        misconceptionTag: replicas-die-with-primary
+        followUp:
+          prompt: 'Replicas hold their own copy of the data on separate machines. Can they still answer `SELECT` queries while the primary is down?'
+          options:
+            - 'Yes — the site degrades to read-only until failover completes'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'During primary failover, replicas continue serving reads while writes pause briefly until a new leader is promoted.'
+    referenceAnchor: how-it-works
+
+  # --- sync-vs-async-durability ---
+  - id: sa-1
+    subskill: sync-vs-async-durability
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do most production payment/order databases use **semi-synchronous** replication (1 sync standby + N async read replicas) instead of making ALL 5 replicas synchronous?'
+    options:
+      - text: 'Making all 5 synchronous means any single slow or dead replica stalls every write; 1 sync standby in another AZ guarantees zero data loss (RPO = 0) with low latency'
+      - text: 'Databases only support 1 replica total'
+        misconceptionTag: one-replica-limit
+        followUp:
+          prompt: 'If all 5 replicas are synchronous and Replica #5 reboots for patching, what happens to every write on the primary?'
+          options:
+            - 'Every write blocks/stalls waiting for Replica #5 — semi-sync avoids coupling writes to all 5'
+            - 'Writes continue normally'
+          correct: 0
+      - text: 'Async replicas guarantee RPO = 0 on their own'
+        misconceptionTag: async-zero-loss
+        followUp:
+          prompt: 'With pure async replication, if the primary catches fire 50 ms after confirming a write, is that write guaranteed to be on a replica?'
+          options:
+            - 'No — unshipped commits can be lost; 1 sync standby closes that gap'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'In semi-synchronous replication (1 sync standby in AZ-B), what happens if AZ-B has a power outage and that 1 sync standby dies?'
+      options:
+        - "The orchestrator promotes a healthy async replica to become the new sync standby (or degrades to async after a short timeout) so writes don't stay frozen forever"
+        - 'Writes automatically ignore the outage with zero configuration'
+      correct: 0
+      explanation: 'Semi-sync clusters must define a fallback/replacement policy when the sync standby itself fails.'
+    microExplanation: 'Semi-sync (1 cross-AZ sync standby + async read replicas) gives RPO = 0 durability without letting any single read replica stall writes.'
+    referenceAnchor: how-it-works
+
+  - id: sa-2
+    subskill: sync-vs-async-durability
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'Under pure asynchronous replication, a primary acknowledges `INSERT INTO orders ...` to the checkout API, then immediately suffers a fatal disk/power failure 20 ms later before shipping the WAL record to replicas. What happens after a replica is promoted?'
+    options:
+      - text: 'That acknowledged order is permanently lost (non-zero RPO) because it never reached the promoted replica'
+      - text: "The promoted replica recovers it from the user's browser"
+        misconceptionTag: browser-recovers-wal
+        followUp:
+          prompt: "The WAL record only existed on the dead primary's disk and hadn't reached any replica. Can the promoted replica contain it?"
+          options:
+            - 'No — that is the core data-loss trade-off of async replication'
+            - 'Yes'
+          correct: 0
+      - text: 'Asynchronous replication never loses acknowledged writes'
+        misconceptionTag: async-never-loses
+        followUp:
+          prompt: 'Why does async replication respond faster than sync replication?'
+          options:
+            - 'Because it confirms BEFORE replicas receive the write — which means unshipped writes die with the primary'
+            - 'Because it compresses SQL'
+          correct: 0
+    correct: 0
+    microExplanation: 'Async replication trades a small data-loss window (unshipped WAL on primary crash) for fast, decoupled writes.'
+    referenceAnchor: trade-offs
+
+  # --- lag-and-read-anomalies ---
+  - id: lag-1
+    subskill: lag-and-read-anomalies
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A user posts a comment, refreshes the page, and sees their comment (served by Replica A, 50 ms lag). They refresh again 1 second later and their comment VANISHES (served by Replica B, 2,000 ms lag). What is this anomaly and how do you fix it?'
+    options:
+      - text: 'Non-monotonic reads; fix by routing each user consistently to the same replica (or checking an LSN watermark so they never read an older state)'
+      - text: 'SQL injection; fix with prepared statements'
+        misconceptionTag: unrelated-sqli
+        followUp:
+          prompt: "Replica A had applied the comment, while Replica B hadn't yet. What happens if the same user bounces between replicas with different lag?"
+          options:
+            - 'Time appears to move backwards (non-monotonic reads) — stick the user to one replica or enforce an LSN watermark'
+            - 'SQL injection'
+          correct: 0
+      - text: 'The comment was deleted by Replica B'
+        misconceptionTag: replica-deleted-data
+        followUp:
+          prompt: 'Did Replica B delete the comment, or has it simply not replayed that WAL entry yet?'
+          options:
+            - "It hasn't replayed it yet (2,000 ms lag)"
+            - 'It deleted it'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why might Replica B suddenly have 2,000 ms of lag while Replica A has only 50 ms?'
+      options:
+        - 'A heavy analytics/reporting query on Replica B is saturating its disk I/O and starving WAL replay — isolate analytics onto a dedicated replica'
+        - 'Replica B uses a different SQL syntax'
+      correct: 0
+      explanation: 'Heavy read/analytics queries on a shared read replica starve replication replay and spike lag.'
+    microExplanation: 'Sticky per-user replica routing (or LSN watermarks) guarantees monotonic reads so users never see data disappear on refresh.'
+    referenceAnchor: how-it-works
+
+  - id: lag-2
+    subskill: lag-and-read-anomalies
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How does an LSN (Log Sequence Number) watermark guarantee read-your-writes across a pool of replicas without hammering the primary with reads?'
+    options:
+      - text: "The primary returns the write's LSN; the client passes that LSN on subsequent reads, and any replica caught up to >= that LSN serves the read (falling back to primary only if lagging)"
+      - text: 'The LSN disables replication lag by making networks faster than light'
+        misconceptionTag: lsn-removes-lag
+        followUp:
+          prompt: 'An LSN is just a monotonic position in the write-ahead log. How does a replica know whether it has already applied your write?'
+          options:
+            - "By comparing its own replayed LSN against the write's LSN"
+            - 'By guessing'
+          correct: 0
+      - text: 'LSN forces every user on the site to read only from the primary'
+        misconceptionTag: lsn-all-primary
+        followUp:
+          prompt: 'Once Replica A catches up to `write_lsn` 20 ms later, can Replica A serve the read instead of the primary?'
+          options:
+            - 'Yes — keeping read load off the primary'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: "LSN/GTID watermarks let replicas serve fresh reads as soon as they pass the user's write position, falling back to primary only while behind."
+    referenceAnchor: common-follow-up-questions
+
+  # --- failover-and-write-limits ---
+  - id: fw-1
+    subskill: failover-and-write-limits
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Each Postgres node handles 2,500 total ops/s (reads + writes). Your workload has 500 writes/s, and every read replica must replay all 500 writes/s. How many reads/s can EACH replica serve before hitting 2,500 ops/s?'
+    answer: 2000
+    unit: 'reads/s'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Every replica must replay all 500 writes/s from the primary. Subtract 500 from 2,500.'
+      options:
+        - '2,000 reads/s'
+        - '2,500 reads/s'
+        - '500 reads/s'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If writes grow from 500/s to 2,500/s, what happens to your 3 read replicas?'
+      options:
+        - 'All 3 replicas spend 100% of their capacity replaying writes and have 0 capacity left for reads — you must federate or shard writes instead of adding replicas'
+        - 'Adding 10 more replicas fixes the 2,500 writes/s bottleneck'
+      correct: 0
+      explanation: 'Because every replica replays every write, read replicas cannot solve a write-bound database.'
+    microExplanation: 'Replica read capacity equals `node_capacity - write_rate`. Replicas scale reads and availability, never primary write throughput.'
+    referenceAnchor: worked-example
+
+  - id: fw-2
+    subskill: failover-and-write-limits
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'When our health check misses 2 pings to Primary A, our script immediately promotes Replica B to primary — no fencing or leader lease needed.'"
+    options:
+      - text: 'If Primary A only experienced a network blip or GC pause and wakes up still accepting writes, BOTH A and B accept divergent writes (split-brain) — you need consensus leases and fencing'
+      - text: 'Health checks should never ping a database'
+        misconceptionTag: no-health-checks
+        followUp:
+          prompt: "Health checks are fine — the danger is what happens if Primary A wasn't actually dead when Replica B got promoted. What happens when two nodes both think they are primary?"
+          options:
+            - 'Split-brain: divergent writes and data corruption — prevented by consensus leases/fencing'
+            - 'Automatic merge with zero data loss'
+          correct: 0
+      - text: 'Replicas cannot be promoted to primary'
+        misconceptionTag: cant-promote
+        followUp:
+          prompt: 'Replicas ARE promoted during failover, so why is promoting without fencing dangerous?'
+          options:
+            - 'Because the old primary may still be alive and accepting writes (split-brain)'
+            - 'Because promotion is impossible'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always fence the old primary with consensus-backed leader leases (e.g. Patroni + etcd) before promoting a replica, preventing split-brain.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  primary-replica-vs-multi:
+    prompt: "Compare primary-replica and multi-primary replication, stating when you'd pick each."
+    rubric:
+      - 'Explains primary-replica (1 writer, N read replicas, clean ACID, brief write pause on failover)'
+      - 'Explains multi-primary (multiple writers, survives region loss for writes, requires conflict resolution)'
+      - 'Recommends primary-replica as default and multi-primary only for strict multi-region active-active writes'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Primary-replica is the conflict-free default for scaling reads and availability; multi-primary adds write-conflict complexity and is reserved for multi-region local writes.'
+        - 'Multi-primary gives strong ACID transactions with zero latency cost.'
+        - 'Primary-replica splits writes evenly across all replicas.'
+      correct: 0
+      explanation: 'Single-primary avoids write conflicts; multi-primary trades simplicity for multi-region write locality.'
+  sync-vs-async-durability:
+    prompt: 'Contrast synchronous, asynchronous, and semi-synchronous replication in terms of latency, availability, and data loss (RPO).'
+    rubric:
+      - 'Explains async (fast writes, non-zero RPO on primary crash, lag)'
+      - 'Explains full sync (RPO = 0, slower writes, stalls if any sync replica dies)'
+      - 'Explains semi-sync (1 cross-AZ sync standby + async read replicas) as the production balance'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Semi-sync waits for 1 cross-AZ standby (RPO = 0, low latency) while keeping additional read replicas async so a slow read replica cannot stall writes.'
+        - 'Pure async replication guarantees zero data loss on primary crash.'
+        - 'Making all 10 read replicas synchronous improves write availability.'
+      correct: 0
+      explanation: 'Semi-sync protects durability without coupling writes to every read replica.'
+  lag-and-read-anomalies:
+    prompt: 'Explain read-your-writes and monotonic-read anomalies caused by replication lag, and how to fix each.'
+    rubric:
+      - 'Defines read-your-writes violation and fixes it via short primary routing after writes or LSN watermarks'
+      - 'Defines non-monotonic reads (time jumping backwards across replicas) and fixes it via sticky per-user replica routing'
+      - "Notes heavy analytics queries should be isolated onto a dedicated replica so they don't spike lag"
+    flawCheck:
+      prompt: 'Which fix is accurate?'
+      options:
+        - 'Use short primary routing or LSN watermarks for read-your-writes, and consistent per-user replica routing for monotonic reads.'
+        - 'Disable replication to fix replication lag.'
+        - "Send every user's reads to a random replica on every request to guarantee monotonic reads."
+      correct: 0
+      explanation: 'LSN/primary-window fixes read-your-writes; sticky replica routing fixes monotonic reads.'
+  failover-and-write-limits:
+    prompt: 'Explain why read replicas do not scale write throughput, and how safe automated failover prevents split-brain.'
+    rubric:
+      - 'Explains every replica replays every write, so write-heavy workloads saturate both primary and replicas'
+      - 'Defines split-brain during failover (old primary wakes up after new primary is promoted)'
+      - 'Names consensus-backed leader leases / fencing (e.g. Patroni + etcd) to stop old primaries from writing'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Read replicas replay every write (scaling reads, not writes), and automated failover requires leader leases/fencing to prevent split-brain.'
+        - 'Adding 5 read replicas multiplies write throughput by 5x.'
+        - 'Promoting a replica on 2 missed pings never risks split-brain.'
+      correct: 0
+      explanation: 'Replicas scale reads, and consensus fencing prevents dual-primary split-brain.'
+
+capstone:
+  title: 'Scaling a read-heavy store without split-brain'
+  scenario: 'Your Postgres primary (2,500 ops/s limit) handles 6,000 reads/s and 500 writes/s. You need read scaling, zero lost orders on primary crash (RPO = 0), and users must immediately see their own profile edits.'
+  subskills:
+    [
+      sync-vs-async-durability,
+      lag-and-read-anomalies,
+      failover-and-write-limits,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'With 500 writes/s replayed on every replica (leaving 2,000 reads/s per replica), what is the minimum number of read replicas needed to serve 6,000 reads/s?'
+      answer: 3
+      unit: 'replicas'
+      tolerance: 0.05
+      explanation: '6,000 / 2,000 = 3 read replicas (plus 1 spare for headroom/deploys).'
+    - type: choice
+      prompt: 'Which replication and failover design meets RPO = 0, read-your-writes, and split-brain safety?'
+      options:
+        - '1 semi-sync cross-AZ standby (RPO = 0) + async read replicas, consensus-fenced failover (Patroni/etcd), and LSN watermark or short primary-routing window after user writes'
+        - 'All 4 replicas purely asynchronous with un-fenced ping-based promotion'
+        - 'Multi-primary inside one AZ with no conflict resolution'
+      correct: 0
+      explanation: 'Semi-sync standby gives RPO = 0, consensus fencing stops split-brain, and LSN/primary-window gives read-your-writes.'

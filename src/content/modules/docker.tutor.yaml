@@ -1,0 +1,402 @@
+module: docker
+
+subskills:
+  - id: kernel-isolation-and-cgroups
+    title: Kernel isolation, namespaces & cgroups
+    sectionAnchor: how-it-works
+    intro: 'A container is an isolated OS process sharing the host kernel: Linux namespaces control what it can see (PID, net, mnt, user), cgroups cap what it can use (CPU throttling vs. memory OOMKill exit 137), and OverlayFS merges read-only image layers with a thin writable layer.'
+  - id: layers-caching-and-multistage
+    title: Image layers, caching & multi-stage builds
+    sectionAnchor: how-it-works
+    intro: 'Every Dockerfile instruction creates an immutable, content-addressed layer. Changing any layer invalidates all layers below it, so copy dependency manifests before source code and use multi-stage builds to keep compilers and temp files out of production images.'
+  - id: registries-tags-and-digests
+    title: Registries, layer deduplication & immutable digests
+    sectionAnchor: worked-example
+    intro: 'Registries store manifests and deduplicated layer blobs so servers pull only changed layers on deploy. Never deploy mutable `:latest` tags in production; pin commit SHA tags or `@sha256:` digests for bit-for-bit reproducibility.'
+  - id: ephemeral-state-and-hardening
+    title: Ephemeral state, PID 1 signals & least privilege
+    sectionAnchor: how-it-works
+    intro: 'Containers are disposable: anything written to the container writable layer vanishes on removal, so store persistent data in volumes or external databases/object storage. Run as a non-root `USER` and use exec-form `CMD` so PID 1 handles `SIGTERM` cleanly.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [kernel-isolation-and-cgroups]
+    prompt: 'Why does a Docker container start in milliseconds while a traditional virtual machine takes tens of seconds?'
+    options:
+      - 'Containers skip TCP networking completely'
+      - 'Containers share the existing host Linux kernel and start an isolated OS process instead of booting a full guest kernel and virtualized hardware'
+      - 'Containers always run in browser JavaScript'
+      - 'Containers disable filesystem permissions'
+    correct: 1
+    
+  - id: diag-2
+    difficulty: standard
+    subskills: [layers-caching-and-multistage]
+    prompt: 'In a Dockerfile, why should `COPY package*.json ./` and `RUN npm ci` come BEFORE `COPY . .`?'
+    options:
+      - 'Docker syntax forbids `RUN` after `COPY . .`'
+      - 'Layer caching reuses the heavy dependency layer whenever only application source files change, avoiding a full reinstall on every build'
+      - 'It compresses the base OS kernel'
+      - 'It lets the container write directly to the image registry'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [registries-tags-and-digests]
+    prompt: 'Why is deploying `shop/api:latest` across an autoscaling production fleet considered an operational hazard?'
+    options:
+      - 'Registries refuse to serve `:latest` to more than one server'
+      - '`:latest` is a mutable tag, so servers scaling up at different times can pull different image digests, causing silent version drift and broken rollbacks'
+      - '`:latest` disables OverlayFS copy-on-write'
+      - '`:latest` forces containers to run as virtual machines'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [ephemeral-state-and-hardening, kernel-isolation-and-cgroups]
+    prompt: 'A container running as default `root` saves user uploads to `/app/uploads` (no volume mounted) and hits its `--memory=512m` cgroup limit. What happens?'
+    options:
+      - 'The kernel throttles RAM gently and preserves `/app/uploads` across container replacement'
+      - 'The kernel OOM-kills the container (exit code 137), and when the container is removed and replaced, all files written to `/app/uploads` in its writable layer are lost'
+      - 'Docker automatically expands the memory limit to match the host RAM'
+      - 'The uploads are committed back into the registry image'
+    correct: 1
+
+probes:
+  # --- kernel-isolation-and-cgroups ---
+  - id: ki-1
+    subskill: kernel-isolation-and-cgroups
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Which pair of Linux kernel features gives a container its own isolated view of processes/networks AND caps how much CPU and RAM it can consume?'
+    options:
+      - text: '**Namespaces** isolate what the process can see (PID, net, mnt, uts, ipc, user), and **cgroups** cap how much CPU, memory, and I/O it can use'
+      - text: 'Hypervisors emulate a guest CPU for each container, and BIOS enforces RAM limits'
+        misconceptionTag: container-is-vm
+        followUp:
+          prompt: 'Containers do NOT run a hypervisor or guest OS kernel — they are ordinary processes on the host kernel. Which two Linux kernel features isolate visibility vs. resource usage?'
+          options:
+            - 'Namespaces (visibility) and cgroups (resource quotas)'
+            - 'BIOS and hypervisors'
+          correct: 0
+      - text: 'Docker registries enforce CPU and memory quotas over HTTPS'
+        misconceptionTag: registry-enforces-limits
+        followUp:
+          prompt: 'A registry only stores and serves image blobs. Once a container is running on a Linux host, what enforces its CPU and memory caps?'
+          options:
+            - 'Host Linux kernel cgroups (paired with namespaces for isolation)'
+            - 'The remote image registry'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If containers are faster and denser than VMs, why do multi-tenant platforms like AWS Lambda and online code-execution judges run untrusted user code inside Firecracker microVMs or gVisor instead of plain Docker containers?'
+      options:
+        - 'Because plain containers share a single host Linux kernel, so a kernel vulnerability could let untrusted code escape and compromise neighboring tenants; microVMs give each workload its own kernel with ~125 ms startup'
+        - 'Because Docker containers cannot execute Python or Node.js'
+      correct: 0
+      explanation: 'Shared-kernel speed trades off isolation depth; untrusted multi-tenant workloads add a microVM (Firecracker) or user-space kernel (gVisor) boundary.'
+    microExplanation: 'Containers use Linux namespaces (visibility) and cgroups (resource limits) on a shared host kernel — fast and dense, but weaker than a VM kernel boundary for untrusted code.'
+    referenceAnchor: how-it-works
+
+  - id: ki-2
+    subskill: kernel-isolation-and-cgroups
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Two containers run on the same host. Container A spikes past its `--cpus=1.0` quota, while Container B leaks memory past its `--memory=512m` cgroup limit. What does the Linux kernel do to each?'
+    options:
+      - text: 'Container A is **CPU-throttled** (higher latency, stays alive), while Container B is immediately terminated by the **OOM killer** with exit code `137`'
+      - text: 'Both Container A and Container B are immediately killed with exit code `137`'
+        misconceptionTag: cpu-limit-kills
+        followUp:
+          prompt: 'CPU is a compressible resource (the scheduler can pause a process until the next period), whereas memory is incompressible. Which one causes throttling and which one causes OOMKill?'
+          options:
+            - 'CPU limit -> throttling; memory limit -> OOMKill (exit code 137)'
+            - 'Both cause OOMKill'
+          correct: 0
+      - text: 'Container B automatically borrows unused RAM from the host with no error'
+        misconceptionTag: memory-limit-soft
+        followUp:
+          prompt: '`--memory=512m` is a hard cgroup ceiling so one leaking container cannot crash the whole host. What happens when Container B tries to allocate past 512 MiB?'
+          options:
+            - 'The kernel OOM-kills Container B (exit code 137) while protecting neighboring containers'
+            - 'The host silently ignores the limit'
+          correct: 0
+    correct: 0
+    microExplanation: 'CPU limits throttle scheduling latency; hard memory limits trigger the kernel OOM killer (exit code 137) to protect the rest of the host.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- layers-caching-and-multistage ---
+  - id: lc-1
+    subskill: layers-caching-and-multistage
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw in this Dockerfile snippet: `COPY . .` followed by `RUN npm ci` followed by `RUN curl -O /tmp/big.tar && tar xf /tmp/big.tar` and on the NEXT line `RUN rm -rf /tmp/big.tar`."
+    options:
+      - text: 'Two flaws: `COPY . .` before `RUN npm ci` busts the dependency cache on every code edit, AND `RUN rm -rf` in a separate later layer only writes a whiteout marker without shrinking the earlier immutable layer'
+      - text: 'Docker does not allow `curl` inside `RUN` instructions'
+        misconceptionTag: no-curl-in-run
+        followUp:
+          prompt: 'Think about how OverlayFS image layers work: what happens to cache hits when volatile source files come before `npm ci`, and can a later `RUN` erase bytes from an earlier immutable layer?'
+          options:
+            - '`COPY . .` busts the `npm ci` cache on every edit, and a later `RUN rm` cannot remove bytes from an earlier immutable layer'
+            - '`curl` is forbidden in Dockerfiles'
+          correct: 0
+      - text: 'There is no flaw; deleting `/tmp/big.tar` on the next line shrinks the image back down'
+        misconceptionTag: rm-shrinks-previous-layer
+        followUp:
+          prompt: 'Every `RUN` commits a permanent, read-only layer. If layer 3 contains a 300 MB tarball and layer 4 runs `rm`, is layer 3 rewritten?'
+          options:
+            - 'No — layer 3 stays 300 MB and layer 4 only hides the file with a whiteout marker; clean up in the same `RUN` or use a multi-stage build'
+            - 'Yes — layer 3 is automatically deleted'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'How does a **multi-stage build** solve BOTH image bloat and security attack surface at the same time?'
+      options:
+        - 'It compiles inside a full SDK stage (`builder`) and uses `COPY --from=builder` to place only the final binary/bundle into a minimal runtime stage (`alpine`/`distroless`), discarding compilers, build caches, and shells'
+        - 'It encrypts all layers with TLS so hackers cannot pull the image'
+      correct: 0
+      explanation: 'Multi-stage builds leave the entire build toolchain behind, cutting image size by 5-10x and removing tools attackers abuse.'
+    microExplanation: 'Order dependencies before source code to preserve build cache, and use same-`RUN` cleanup or multi-stage builds because earlier layers are immutable.'
+    referenceAnchor: how-it-works
+
+  - id: lc-2
+    subskill: layers-caching-and-multistage
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Your Go microservice image is 950 MB because it uses `FROM golang:1.22` as the final stage, causing 12-second cold pulls during autoscaling spikes. What is the cleanest fix?'
+    options:
+      - text: 'Use a two-stage Dockerfile: compile a static binary in `FROM golang:1.22 AS builder`, then `COPY --from=builder` into `FROM gcr.io/distroless/static-debian12` (~15-20 MB final image)'
+      - text: 'Keep `FROM golang:1.22` and add `RUN rm -rf /usr/local/go` as the last line'
+        misconceptionTag: rm-go-toolchain
+        followUp:
+          prompt: 'Remember immutable layers: if you run `rm -rf /usr/local/go` in a later layer on top of `golang:1.22`, does the downloaded image size actually drop?'
+          options:
+            - 'No — the 800 MB base layer is still pulled! A multi-stage build copying only the binary into `distroless` or `scratch` is required'
+            - 'Yes — it shrinks to 20 MB'
+          correct: 0
+      - text: 'Switch the service from Docker to a 4 GB VM image'
+        misconceptionTag: vm-faster-pull
+        followUp:
+          prompt: 'A 4 GB VM image is even larger and slower to boot. How do you shrink a 950 MB Go container image down to ~20 MB?'
+          options:
+            - 'Multi-stage build copying only the compiled binary into a minimal `distroless`/`alpine` runtime stage'
+            - 'Use a larger VM image'
+          correct: 0
+    correct: 0
+    microExplanation: 'Multi-stage builds separate compile-time SDKs from minimal runtime images, slashing cold-start pull times and CVE exposure.'
+    referenceAnchor: worked-example
+
+  # --- registries-tags-and-digests ---
+  - id: rt-1
+    subskill: registries-tags-and-digests
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A 180 MB image has 3 layers: base runtime (120 MB), dependencies (50 MB), and app bundle (10 MB). All 100 production servers already ran the previous release (so base + dependencies are cached locally). You push a code-only fix changing only the 10 MB app layer. How many total MB does the registry transmit across all 100 servers?'
+    answer: 1000
+    unit: 'MB'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Because layers are content-addressed by digest, each server skips the cached 120 MB and 50 MB layers and pulls ONLY the 10 MB app layer. What is `100 servers × 10 MB`?'
+      options:
+        - '1000 MB (1 GB)'
+        - '18000 MB (18 GB)'
+        - '6000 MB (6 GB)'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'When a brand-new EC2 autoscaling node boots with an empty local disk cache, does it pull 10 MB or the full 180 MB?'
+      options:
+        - 'The full 180 MB (all 3 layers), which is why keeping total image size small via multi-stage builds still matters critically for cold-start autoscaling'
+        - 'Still only 10 MB because the base layer is inside the Linux kernel'
+      correct: 0
+      explanation: 'Warm rolling deploys benefit from layer caching (10 MB), while cold autoscaling nodes must pull every layer (180 MB) — both optimizations matter.'
+    microExplanation: 'Registries and hosts deduplicate immutable layers by digest: warm deploys transfer only changed top layers (`100 × 10 MB = 1,000 MB`).'
+    referenceAnchor: worked-example
+
+  - id: rt-2
+    subskill: registries-tags-and-digests
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'Our Kubernetes Deployment uses `image: shop/api:latest` so every new autoscaled pod automatically gets the newest code without updating manifests.'"
+    options:
+      - text: '`:latest` is mutable: existing pods and newly scaled pods silently run different code versions, rollbacks become impossible, and staging cannot verify the exact artifact production pulls — pin an immutable Git SHA tag or `@sha256:` digest'
+      - text: 'Kubernetes refuses to parse tags containing letters'
+        misconceptionTag: k8s-no-letter-tags
+        followUp:
+          prompt: 'Kubernetes accepts `:latest`, which is why the bug is so sneaky! If CI pushes a new `:latest` at 2:05 PM, what happens when pod #11 scales up at 2:06 PM alongside pods #1-10 started at 1:00 PM?'
+          options:
+            - 'Pods #1-10 and pod #11 silently run two different code versions, breaking reproducibility and rollbacks'
+            - 'All pods automatically rewrite their running memory'
+          correct: 0
+      - text: 'Using `:latest` disables cgroup memory limits'
+        misconceptionTag: latest-disables-cgroups
+        followUp:
+          prompt: 'cgroups are unaffected. The real risk with `:latest` is that a tag is just a mutable pointer. How do production CI/CD pipelines guarantee every node runs identical bits?'
+          options:
+            - 'Pin immutable release tags (commit SHA) or content-addressed `@sha256:` digests'
+            - 'Keep using `:latest`'
+          correct: 0
+    correct: 0
+    microExplanation: 'Pin immutable commit-SHA tags or `@sha256:` digests so every node in staging and production runs bit-for-bit identical code.'
+    referenceAnchor: how-it-works
+
+  # --- ephemeral-state-and-hardening ---
+  - id: es-1
+    subskill: ephemeral-state-and-hardening
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A containerized web app writes user-uploaded PDFs to `/app/uploads` with no volume mounted. A rolling deploy replaces the container with a new image version. What happens to the PDFs?'
+    options:
+      - text: 'They are permanently deleted when the old container is removed, because they were written to its ephemeral OverlayFS writable layer; persistent files belong in external object storage (S3) or a mounted volume'
+      - text: 'Docker copies `/app/uploads` automatically into the replacement container'
+        misconceptionTag: docker-copies-writable-layer
+        followUp:
+          prompt: 'Each container gets a brand-new, empty writable layer on top of the read-only image. Where does data have to live to survive container replacement?'
+          options:
+            - 'Outside the container writable layer — in a mounted volume or external object storage / database'
+            - 'Inside `/app/uploads` with no volume'
+          correct: 0
+      - text: 'They are saved back into the read-only base image'
+        misconceptionTag: writes-mutate-image
+        followUp:
+          prompt: 'Container images are strictly read-only. Writes inside a container go to its disposable writable layer. What happens when the container is removed?'
+          options:
+            - 'The writable layer and all unmounted files inside it are destroyed'
+            - 'They become part of the image'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why is running the app process as `USER app` (non-root) important even though the container already has Linux namespaces?'
+      options:
+        - 'Without user-namespace remapping, UID 0 inside a container maps to UID 0 (root) on the host kernel — if an attacker breaks out via a kernel bug or host mount, non-root `USER` limits the blast radius (least privilege)'
+        - 'Because non-root users bypass cgroup memory limits'
+      correct: 0
+      explanation: 'Defense in depth: run as a non-root `USER`, drop Linux capabilities, and mount rootfs read-only wherever possible.'
+    microExplanation: 'Containers are disposable: externalize state to volumes, databases, or object storage, and run processes as a non-root `USER`.'
+    referenceAnchor: how-it-works
+
+  - id: es-2
+    subskill: ephemeral-state-and-hardening
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Every time your team deploys a new container, `docker stop` hangs for exactly 10 seconds before abruptly dropping active HTTP connections. Checking the Dockerfile, you see `CMD node dist/server.js`. Why is this happening and how do you fix it?'
+    options:
+      - text: 'Shell form (`CMD node ...`) runs `/bin/sh -c`, making `/bin/sh` PID 1 — it fails to forward `SIGTERM` to Node, so Docker waits 10 s and sends `SIGKILL`; switch to exec form `CMD ["node", "dist/server.js"]` so Node is PID 1 and drains requests cleanly'
+      - text: 'Node.js cannot receive `SIGTERM` inside Docker'
+        misconceptionTag: node-no-sigterm
+        followUp:
+          prompt: 'Node.js handles `SIGTERM` fine when it actually receives it! With shell-form `CMD node dist/server.js`, which process is PID 1 receiving `SIGTERM` from Docker?'
+          options:
+            - '`/bin/sh`, which swallows `SIGTERM` instead of forwarding it — use exec form `CMD ["node", "dist/server.js"]`'
+            - 'The host kernel'
+          correct: 0
+      - text: 'The container registry is delaying `docker stop` by 10 seconds'
+        misconceptionTag: registry-delays-stop
+        followUp:
+          prompt: '10 seconds is Docker default grace period between `SIGTERM` and `SIGKILL`. Why did the app ignore `SIGTERM`?'
+          options:
+            - 'Shell-form `CMD` made `/bin/sh` PID 1 and prevented `SIGTERM` from reaching Node; use exec form `CMD ["node", "dist/server.js"]`'
+            - 'Because the registry was slow'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use exec-form `CMD ["app", "arg"]` (or `tini`) so PID 1 receives `SIGTERM` and drains in-flight requests instead of timing out into `SIGKILL`.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  kernel-isolation-and-cgroups:
+    prompt: 'Explain how a Linux container works under the hood (namespaces, cgroups, OverlayFS) and how its isolation compares to a VM or Firecracker microVM.'
+    rubric:
+      - 'Explains namespaces isolate visibility (PID, net, mnt, user) and cgroups cap resource usage (CPU throttling vs. memory OOMKill exit 137)'
+      - 'Explains OverlayFS stacks immutable read-only image layers under one ephemeral copy-on-write container layer'
+      - 'Contrasts shared-kernel container speed/density with dedicated-kernel VM or microVM isolation for untrusted multi-tenant workloads'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Containers are isolated OS processes sharing the host kernel via namespaces and cgroups; exceeding CPU throttles them, while exceeding memory triggers OOMKill (exit 137).'
+        - 'Containers boot a full guest OS kernel inside a hardware hypervisor.'
+        - 'Exceeding a cgroup CPU quota immediately kills the container with exit code 137.'
+      correct: 0
+      explanation: 'Containers share the host kernel; CPU is throttled while memory hard limits trigger OOMKill.'
+  layers-caching-and-multistage:
+    prompt: 'Explain how Dockerfile layer caching works, why deleting files in a later `RUN` does not shrink an image, and how multi-stage builds fix image bloat.'
+    rubric:
+      - 'Explains top-down cache invalidation: copy dependency manifests and install packages before copying volatile source code'
+      - 'Explains earlier layers are immutable, so a later `RUN rm` only adds a whiteout marker without reducing transferred bytes'
+      - 'Explains multi-stage builds compile in an SDK stage and copy only the final artifact into a minimal `alpine`/`distroless` runtime stage'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Order infrequently changing dependency layers before source code, and use multi-stage builds so compilers and temporary files never enter the shipped runtime image.'
+        - 'Adding `RUN rm -rf /tmp/build` on the next Dockerfile line erases those bytes from the previous layer.'
+        - 'Putting `COPY . .` on line 2 maximizes dependency cache hits.'
+      correct: 0
+      explanation: 'Immutable layers require dependency-first ordering and multi-stage builds (or same-layer cleanup).'
+  registries-tags-and-digests:
+    prompt: 'Walk through the build-push-pull-run lifecycle, explaining layer deduplication on deploys and why production pins digests or commit SHAs instead of `:latest`.'
+    rubric:
+      - 'Traces Dockerfile -> layered image -> registry -> host pull -> running container'
+      - 'Explains content-addressed layer deduplication lets warm servers pull only changed top layers while cold nodes pull the full image'
+      - 'Explains `:latest` is mutable and causes version drift across autoscaled nodes, whereas commit SHA tags or `@sha256:` digests guarantee reproducibility'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Registries deduplicate immutable layers by digest so warm hosts pull only changed layers, and production pins immutable SHA tags or digests instead of mutable `:latest`.'
+        - 'Every server re-downloads the entire base OS layer on every single deploy.'
+        - '`:latest` guarantees every server in a fleet always runs the exact same digest.'
+      correct: 0
+      explanation: 'Content-addressed layers speed up warm deploys; immutable tags/digests prevent fleet drift.'
+  ephemeral-state-and-hardening:
+    prompt: 'Explain why production containers must be stateless, why they should run as a non-root `USER`, and why exec-form `CMD` matters for graceful shutdowns.'
+    rubric:
+      - 'Explains the OverlayFS writable layer vanishes on container removal, so state belongs in volumes, databases, or object storage'
+      - 'Explains non-root `USER` reduces blast radius on the shared host kernel (least privilege)'
+      - 'Explains exec-form `CMD ["..."]` makes the app PID 1 so it receives `SIGTERM` and drains connections instead of hanging for 10 s into `SIGKILL`'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Externalize persistent data to volumes or external stores, run as a non-root `USER`, and use exec-form `CMD` so PID 1 receives `SIGTERM` cleanly.'
+        - 'Store user uploads inside `/app/uploads` in the container writable layer so they survive redeploys.'
+        - 'Shell-form `CMD node server.js` always forwards `SIGTERM` cleanly to Node.'
+      correct: 0
+      explanation: 'Stateless design, non-root `USER`, and exec-form `CMD` are core production container hygiene.'
+
+capstone:
+  title: 'Hardening and scaling a containerized SaaS platform'
+  scenario: 'You are auditing a 200-server containerized API platform that suffers from 25-second cold autoscale starts, 10-second shutdown hangs, occasional lost user uploads after deploys, and a new requirement to execute untrusted customer webhook scripts safely.'
+  subskills:
+    [
+      kernel-isolation-and-cgroups,
+      layers-caching-and-multistage,
+      registries-tags-and-digests,
+      ephemeral-state-and-hardening,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'After converting to a 200 MB multi-stage image (130 MB base + 62 MB dependencies + 8 MB app layer), all 200 servers already have the base and dependency layers cached. You deploy a code-only fix changing only the 8 MB app layer. How many total MB does the registry transmit across all 200 servers?'
+      answer: 1600
+      unit: 'MB'
+      tolerance: 0.05
+      explanation: '`200 servers × 8 MB = 1,600 MB` (1.6 GB), because the unchanged 130 MB and 62 MB layers hit every host cache by digest.'
+    - type: choice
+      prompt: 'Which set of changes fixes BOTH the lost user uploads and the 10-second shutdown hangs during rolling deploys?'
+      options:
+        - 'Move uploads to external object storage (S3), pin releases by immutable commit SHA or `@sha256:` digest, run as non-root `USER`, and switch from shell-form `CMD` to exec-form `CMD ["node", "dist/server.js"]` so PID 1 handles `SIGTERM`'
+        - 'Keep uploads in `/app/uploads`, deploy `:latest`, and raise the Docker stop timeout to 60 seconds'
+        - 'Add `RUN rm -rf /app/uploads` to the Dockerfile and keep running as `root`'
+      correct: 0
+      explanation: 'Externalizing state prevents data loss on container replacement, and exec-form `CMD` ensures PID 1 receives `SIGTERM` and drains connections immediately.'
+    - type: choice
+      prompt: 'For the new feature executing untrusted customer JavaScript webhooks, why should you NOT run customer code directly in plain Docker containers alongside your API pods?'
+      options:
+        - 'Plain containers share the host Linux kernel, so a kernel escape could compromise neighboring tenants; isolate untrusted customer scripts inside Firecracker microVMs or a sandboxed runtime like gVisor with strict cgroup limits'
+        - 'Because Docker containers cannot execute JavaScript'
+        - 'Because OverlayFS only supports one container per server'
+      correct: 0
+      explanation: 'Untrusted multi-tenant code requires a stronger kernel boundary (microVM or user-space kernel sandbox) than standard shared-kernel containers.'

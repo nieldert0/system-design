@@ -1,0 +1,385 @@
+module: distributed-transactions
+
+subskills:
+  - id: two-phase-commit
+    title: Two-Phase Commit (2PC) & blocking risk
+    sectionAnchor: how-it-works
+    intro: "2PC coordinates atomic commits across databases via Phase 1 (Prepare/Vote — acquire locks & promise) and Phase 2 (Commit/Abort). Across microservices, 2PC is avoided because a coordinator crash after Phase 1 leaves participants holding locks indefinitely, and external APIs don't support XA."
+  - id: saga-and-compensations
+    title: Sagas, pivot steps & orchestration
+    sectionAnchor: how-it-works
+    intro: 'A Saga breaks a distributed workflow into local ACID commits paired with reverse compensating actions on failure. Put compensatable steps before the pivot (point of no return, e.g. charging a card) and retriable steps (email) after it. Prefer orchestration over choreography for complex flows.'
+  - id: saga-isolation-and-races
+    title: Isolation countermeasures & out-of-order races
+    sectionAnchor: how-it-works
+    intro: 'Because each Saga step commits locally, Sagas give up ACID Isolation. Guard intermediate states with semantic locks (`status = PENDING`), make every forward and compensating step idempotent, and record early aborts to block delayed out-of-order packets.'
+  - id: transactional-outbox
+    title: Transactional Outbox & CDC
+    sectionAnchor: how-it-works
+    intro: 'Writing to a DB and publishing to Kafka/SQS sequentially in code risks silent divergence on crash (dual-write bug). The Transactional Outbox saves the domain row and an `outbox_events` row in ONE local ACID transaction, then relays events via polling or Debezium CDC.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [two-phase-commit]
+    prompt: 'Why do most microservice architectures avoid classic Two-Phase Commit (2PC) across services?'
+    options:
+      - "2PC is a blocking protocol (a coordinator crash after Phase 1 leaves participants holding locks in doubt), adds latency, and external APIs don't support it"
+      - '2PC does not guarantee atomicity'
+      - '2PC only runs on NoSQL'
+      - '2PC cannot be used with SQL'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [saga-and-compensations, saga-isolation-and-races]
+    prompt: 'Which ACID property does the Saga pattern give up in exchange for lock-free high availability?'
+    options:
+      - 'Durability'
+      - 'Isolation (intermediate committed states are visible to other transactions until the saga finishes or compensates)'
+      - 'Atomicity of each individual local step'
+      - 'Availability'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [transactional-outbox]
+    prompt: 'How does the Transactional Outbox pattern guarantee that a Postgres order insert and its Kafka `OrderCreated` event never get out of sync on a pod crash?'
+    options:
+      - 'It inserts the order row AND an `outbox_events` row inside the exact same local Postgres ACID transaction, then a relay/CDC process publishes outbox rows to Kafka at-least-once'
+      - 'It calls `kafka.publish()` before `postgres.insert()`'
+      - 'It disables Kafka durability'
+      - 'It runs 2PC between Postgres and Kafka over UDP'
+    correct: 0
+
+probes:
+  # --- two-phase-commit ---
+  - id: tpc-1
+    subskill: two-phase-commit
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'In Two-Phase Commit, Participant A and Participant B both vote `YES` in Phase 1 (acquiring row locks and writing to their WAL). Right before sending Phase 2 `COMMIT`, the Coordinator crashes and loses its network link for 20 minutes. What must Participants A and B do?'
+    options:
+      - text: 'Remain blocked holding their row locks for the entire 20 minutes until the coordinator recovers — because neither participant can safely decide to commit or abort unilaterally'
+      - text: 'Automatically abort after 1 second and release locks'
+        misconceptionTag: 2pc-auto-abort
+        followUp:
+          prompt: 'Once Participant A votes `YES`, it promised the coordinator it WILL commit if the coordinator already told Participant B to commit. If A aborts unilaterally while B committed, what breaks?'
+          options:
+            - "Atomicity! That's why participants are forced to block holding locks until the coordinator returns"
+            - 'Nothing'
+          correct: 0
+      - text: 'Commit immediately without hearing from the coordinator'
+        misconceptionTag: 2pc-auto-commit
+        followUp:
+          prompt: 'What if Participant B actually voted `NO` and aborted before the coordinator crashed? Can A safely commit on its own?'
+          options:
+            - 'No — A is in doubt and must stay blocked holding locks'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If 2PC blocks when a single coordinator crashes, how does Google Spanner run 2PC across shards in production safely?'
+      options:
+        - 'Spanner replicates the coordinator (and every participant shard) as a Paxos consensus group — so if one coordinator machine dies, the Paxos group elects a new leader and finishes Phase 2 without blocking'
+        - 'Spanner skips Phase 1 completely'
+      correct: 0
+      explanation: 'Consensus-replicated coordinators remove the single-node blocking SPOF of classic 2PC.'
+    microExplanation: 'In classic 2PC, voting `YES` surrenders unilateral abort rights, forcing participants to hold locks indefinitely if a single coordinator crashes.'
+    referenceAnchor: how-it-works
+
+  - id: tpc-2
+    subskill: two-phase-commit
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: "Suppose 500 bookings/s each hold cross-service 2PC locks for 800 ms (0.8 s) waiting on external calls. By Little's law, how many concurrent transactions are holding locks simultaneously?"
+    answer: 400
+    unit: 'transactions'
+    tolerance: 0.1
+    defaultFollowUp:
+      prompt: 'Multiply arrival rate (500/s) by lock hold duration (0.8 s).'
+      options:
+        - '400 concurrent locked transactions'
+        - '625 concurrent locked transactions'
+        - '40 concurrent locked transactions'
+      correct: 0
+    microExplanation: 'Long lock durations across slow external RPCs create hundreds of simultaneously locked transactions; Sagas commit each local step in milliseconds instead.'
+    referenceAnchor: worked-example
+
+  # --- saga-and-compensations ---
+  - id: sag-1
+    subskill: saga-and-compensations
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the Saga ordering flaw: 'Step 1: Send order-confirmation email to customer. Step 2: Charge credit card. Step 3: Reserve last item in inventory.'"
+    options:
+      - text: 'You cannot un-send an email! Order steps as: compensatable steps first (reserve inventory), pivot step (charge card), and retriable non-undoable steps LAST (send confirmation email)'
+      - text: 'Sagas must always send emails in Step 1'
+        misconceptionTag: email-first
+        followUp:
+          prompt: "If Step 2 (credit card) declines after Step 1 already emailed the customer 'Your order is confirmed!', can a compensating action delete that email from their inbox?"
+          options:
+            - 'No — put compensatable holds first, the pivot charge in the middle, and retriable emails last'
+            - 'Yes'
+          correct: 0
+      - text: 'Inventory cannot be reserved before charging a card'
+        misconceptionTag: inv-after-charge
+        followUp:
+          prompt: 'Reserving a seat/item with a 10-minute hold IS easily compensatable (`release hold`), whereas sending an email is NOT. Which belongs first?'
+          options:
+            - 'Compensatable inventory hold first, pivot payment next, retriable email last'
+            - 'Email first'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What should the Saga orchestrator do if a **compensating action** (`C2`: release hotel hold) fails with a `503` timeout?'
+      options:
+        - 'Retry `C2` with exponential backoff until it succeeds (ensuring `C2` is idempotent) and alert on-call if retries exhaust — you cannot abandon a compensation halfway'
+        - 'Ignore the failure and mark the saga clean'
+      correct: 0
+      explanation: 'Compensating actions must be retriable and idempotent because giving up leaves leaked reservations or funds.'
+    microExplanation: 'Structure Sagas as `Compensatable steps -> Pivot transaction -> Retriable steps`, and make every compensation idempotent and retried until completion.'
+    referenceAnchor: how-it-works
+
+  - id: sag-2
+    subskill: saga-and-compensations
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A travel booking workflow has 7 services, conditional branching (international flights need passport checks), 10-minute hold timers, and reverse compensations. Should you coordinate this Saga with **Choreography** or **Orchestration**?'
+    options:
+      - text: 'Orchestration (e.g. Temporal or AWS Step Functions) — one durable state machine makes 7-step branching, timers, retries, and reverse compensations legible and auditable'
+      - text: "Choreography — let 7 services react to each other's Kafka events with no central coordinator"
+        misconceptionTag: choreo-for-complex
+        followUp:
+          prompt: 'With 7 services, branching rules, and reverse compensations spread across 14 implicit event topics, how hard is it to debug why Booking #77 got stuck?'
+          options:
+            - 'Very hard (event spaghetti) — orchestration shines for complex multi-step workflows, while choreography fits simple 2-3 step flows'
+            - 'Trivial'
+          correct: 0
+      - text: 'Classic 2PC across all 7 external travel APIs'
+        misconceptionTag: 2pc-external-apis
+        followUp:
+          prompt: 'Do external airline and hotel APIs expose 2PC XA prepare locks?'
+          options:
+            - 'No — use an orchestrated Saga'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use Choreography for tiny 2–3 step flows and Orchestration (Temporal / Step Functions) for complex workflows with branching, timers, and compensations.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- saga-isolation-and-races ---
+  - id: sir-1
+    subskill: saga-isolation-and-races
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'Orchestrator sends `T2` (reserve seat) to Inventory Service. The network delays `T2` for 10 seconds, so Orchestrator times out and sends `C2` (cancel seat). `C2` arrives BEFORE the delayed `T2`. If `C2` simply does nothing when it finds no seat, what bug happens 1 second later when `T2` finally arrives?'
+    options:
+      - text: '`T2` reserves a seat for an already-cancelled saga and leaks it forever! Fix by recording `saga_id = ABORTED` on early `C2` so delayed `T2` is rejected'
+      - text: 'TCP guarantees `T2` always arrives before `C2` across separate RPCs'
+        misconceptionTag: tcp-orders-separate-rpcs
+        followUp:
+          prompt: '`T2` and `C2` are two separate HTTP/RPC calls (often on different connections/retries). If `C2` lands first and does nothing, what happens when the delayed `T2` arrives?'
+          options:
+            - '`T2` creates a leaked reservation unless `C2` leaves an `ABORTED` tombstone for `saga_id`'
+            - 'Nothing'
+          correct: 0
+      - text: 'The database deletes `T2` automatically'
+        misconceptionTag: db-deletes-late-t2
+        followUp:
+          prompt: 'How does Inventory Service know a late-arriving `T2` belongs to a saga that was already cancelled?'
+          options:
+            - 'Because early `C2` recorded `saga_id = ABORTED` in the database'
+            - 'It guesses'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'How does a **semantic lock** (`status = PENDING`) protect a concurrent user or shipping worker while a Saga is still halfway through?'
+      options:
+        - 'Because shipping workers only fulfill `status = CONFIRMED` orders and concurrent edits see `PENDING` (rejecting or queuing changes until the saga finishes or compensates)'
+        - 'Because `status = PENDING` acquires a global 2PC lock across all microservices'
+      correct: 0
+      explanation: 'Semantic locks are application-level state flags (`PENDING`/`RESERVED`) that make uncommitted saga states safe without holding DB locks.'
+    microExplanation: 'Record `ABORTED` tombstones on early compensations to block delayed out-of-order forward calls, and use semantic locks (`PENDING`) to guard uncommitted saga states.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: sir-2
+    subskill: saga-isolation-and-races
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why is a single-database ACID transaction STILL better than a Saga whenever two tables (like `orders` and `order_items`) can reasonably live in the same database?'
+    options:
+      - text: 'Single-DB ACID gives full Isolation, instant rollback, zero compensation code, and zero eventual-consistency anomalies in milliseconds'
+      - text: 'Sagas cannot run on SQL databases'
+        misconceptionTag: sagas-no-sql
+        followUp:
+          prompt: 'Sagas work with SQL fine — why should you STILL prefer a single local ACID transaction whenever data belongs together?'
+          options:
+            - 'Full Isolation, zero compensation/outbox complexity, and simpler correctness'
+            - "Sagas don't support SQL"
+          correct: 0
+      - text: 'Single-DB ACID transactions never use locks'
+        misconceptionTag: acid-no-locks
+        followUp:
+          prompt: "Single-DB ACID uses fast local locks/MVCC (milliseconds) and gives you full Isolation for free. Why add Saga complexity if you don't need to split services?"
+          options:
+            - "You shouldn't — avoid distributed transactions whenever co-locating data is practical"
+            - 'Always split into Sagas'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always prefer a single-database ACID transaction (or co-located shard) when possible; reach for Sagas only when data genuinely spans independent services.'
+    referenceAnchor: what-it-is
+
+  # --- transactional-outbox ---
+  - id: to-1
+    subskill: transactional-outbox
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To avoid the Transactional Outbox, our Order Service publishes `OrderCreated` to Kafka FIRST, and then inserts the order into Postgres.'"
+    options:
+      - text: 'Reversing the order still has a dual-write bug: if the Postgres insert fails (e.g. constraint violation or crash), Kafka already broadcast a phantom `OrderCreated` event that never existed in the DB'
+      - text: 'Publishing to Kafka first makes both operations atomic'
+        misconceptionTag: kafka-first-atomic
+        followUp:
+          prompt: 'Suppose `kafka.publish(OrderCreated)` succeeds, and then `postgres.insert()` fails with a unique-constraint error or pod crash. What happens to downstream Inventory and Shipping services?'
+          options:
+            - "They ship a phantom order that doesn't exist in Postgres! Only Transactional Outbox makes DB + event atomic"
+            - 'Kafka automatically rolls back the published message'
+          correct: 0
+      - text: 'Kafka cannot publish before Postgres'
+        misconceptionTag: kafka-cant-publish-first
+        followUp:
+          prompt: 'Kafka will happily publish first — what is the correctness bug if the subsequent Postgres commit fails?'
+          options:
+            - 'Downstream consumers act on a phantom event whose DB transaction never committed'
+            - 'None'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Between a polling relay (`SELECT * FROM outbox WHERE sent = false`) and **Debezium CDC** tailing Postgres's WAL, why do high-throughput teams prefer CDC?"
+      options:
+        - 'CDC reads the sequential WAL stream with millisecond latency and zero extra polling `SELECT`/`UPDATE` load on the primary database'
+        - 'CDC eliminates the need for idempotent downstream consumers'
+      correct: 0
+      explanation: 'Both give at-least-once delivery (still needing idempotent consumers), while CDC avoids polling overhead on the primary DB.'
+    microExplanation: 'Neither DB-first nor Kafka-first avoids dual-write failure. Write both domain row and `outbox_events` in one local ACID transaction, then relay via polling or CDC.'
+    referenceAnchor: how-it-works
+
+  - id: to-2
+    subskill: transactional-outbox
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'In the Transactional Outbox pattern, what must every downstream Kafka/SQS consumer implement because the outbox relay guarantees **at-least-once** publishing?'
+    options:
+      - text: "Idempotent consumption (deduplicating on `event_id` in the consumer's database) so a relayed duplicate never applies the side effect twice"
+      - text: "Two-Phase Commit back to the producer's database"
+        misconceptionTag: consumer-2pc
+        followUp:
+          prompt: 'If the outbox relay publishes `event_99` to Kafka and crashes before advancing its offset, it will publish `event_99` again on restart. How does the consumer stay safe?'
+          options:
+            - 'Deduplicate `event_99` idempotently in its own DB'
+            - 'Run 2PC'
+          correct: 0
+      - text: 'Disable consumer acknowledgements'
+        misconceptionTag: disable-acks
+        followUp:
+          prompt: 'When a message arrives twice at a consumer, what property guarantees the outcome is identical to arriving once?'
+          options:
+            - 'Idempotency (tracking processed `event_id`s)'
+            - 'Disabling acks'
+          correct: 0
+    correct: 0
+    microExplanation: 'Transactional Outbox guarantees at-least-once delivery from DB to broker; idempotent consumers complete end-to-end reliability.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  two-phase-commit:
+    prompt: 'Explain how Two-Phase Commit (2PC) works, why it blocks on coordinator failure, and how Google Spanner avoids that blocking risk.'
+    rubric:
+      - 'Explains Phase 1 (Prepare/Vote: lock + WAL + promise) and Phase 2 (Commit/Abort)'
+      - 'Explains participants hold locks indefinitely if a single coordinator crashes after Phase 1'
+      - "Explains Spanner replicates the coordinator as a Paxos group so a single node crash doesn't block Phase 2"
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Classic 2PC blocks participants holding locks if the coordinator crashes after Phase 1; Spanner avoids this by replicating coordinators via Paxos.'
+        - 'In 2PC, participants can safely abort unilaterally 1 second after voting YES.'
+        - 'External payment APIs like Stripe support XA 2PC locks.'
+      correct: 0
+      explanation: 'Once a participant votes YES, it must wait for the coordinator unless the coordinator itself is consensus-replicated.'
+  saga-and-compensations:
+    prompt: 'Explain the Saga pattern, how to order compensatable/pivot/retriable steps, and when to choose Orchestration vs. Choreography.'
+    rubric:
+      - 'Defines Saga as local ACID commits + reverse compensating transactions on failure'
+      - 'Orders steps as compensatable -> pivot (point of no return) -> retriable'
+      - 'Picks Choreography for 2-3 simple steps and Orchestration (Temporal/Step Functions) for complex branching workflows'
+    flawCheck:
+      prompt: 'Which Saga design is accurate?'
+      options:
+        - 'Place compensatable holds first, the pivot charge in the middle, and retriable emails last, using an orchestrator for complex multi-step flows.'
+        - 'Send confirmation emails in Step 1 before checking inventory or charging the card.'
+        - 'If a compensating action times out, ignore it and move on.'
+      correct: 0
+      explanation: 'Pivot ordering + idempotent retried compensations keep Sagas sound.'
+  saga-isolation-and-races:
+    prompt: 'Explain why Sagas sacrifice ACID Isolation and how semantic locks and `ABORTED` tombstones make them safe.'
+    rubric:
+      - 'Explains local commits expose intermediate states to concurrent readers (no ACID Isolation)'
+      - 'Explains semantic locks (`status = PENDING` / `RESERVED`) prevent premature action by other workflows'
+      - 'Explains recording `ABORTED` on early compensations prevents delayed out-of-order forward calls from leaking resources'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Sagas trade Isolation for lock-free availability; use semantic locks (`PENDING`) and `ABORTED` tombstones on early compensations to handle concurrency and out-of-order packets.'
+        - 'Sagas provide strict serializable isolation across all microservices automatically.'
+        - 'Separate RPCs across microservices can never arrive out of order.'
+      correct: 0
+      explanation: 'Semantic locks and early-abort tombstones close the isolation and out-of-order gaps.'
+  transactional-outbox:
+    prompt: 'Explain the dual-write problem between a database and Kafka/SQS, and how the Transactional Outbox (+ CDC) solves it.'
+    rubric:
+      - 'Shows why neither DB-first nor Kafka-first is atomic (crash in between causes lost or phantom events)'
+      - 'Explains writing domain row + `outbox_events` in ONE local ACID transaction'
+      - 'Explains relaying outbox rows (via polling or Debezium CDC) at-least-once to idempotent consumers'
+    flawCheck:
+      prompt: 'Which approach eliminates dual-write divergence?'
+      options:
+        - 'Commit the domain row and `outbox_events` row in the same local DB transaction, relay via CDC/polling at-least-once, and deduplicate by `event_id` in consumers.'
+        - 'Publish to Kafka first and insert into Postgres second.'
+        - 'Insert into Postgres first and call `kafka.publish()` in the HTTP handler.'
+      correct: 0
+      explanation: 'Local ACID commit of domain + outbox row guarantees zero lost or phantom events.'
+
+capstone:
+  title: 'Architecting a 3-service travel booking checkout'
+  scenario: 'Your travel checkout books a Flight, books a Hotel, charges a Credit Card (Stripe), and emails a confirmation PDF at 500 bookings/s across independent microservices. External APIs take 500-800 ms.'
+  subskills:
+    [
+      two-phase-commit,
+      saga-and-compensations,
+      saga-isolation-and-races,
+      transactional-outbox,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Why do you reject 2PC and how should you order the Orchestrated Saga steps?'
+      options:
+        - "Reject 2PC (blocking locks + external APIs don't support XA); run an Orchestrated Saga: T1 create `PENDING` booking -> T2 hold flight & T3 hold hotel (compensatable) -> T4 charge Stripe with `Idempotency-Key` (pivot) -> T5 confirm holds + mark `CONFIRMED` + email PDF (retriable)"
+        - 'Run 2PC across Flight, Hotel, and Stripe, sending the email in Step 1'
+        - 'Use 4-service Choreography with no `PENDING` status and no retries on compensations'
+      correct: 0
+      explanation: 'Orchestrated Saga with semantic `PENDING` lock, compensatable holds before the payment pivot, and retriable confirmation/email after.'
+    - type: choice
+      prompt: 'Inside Booking Service, how do you guarantee the `CONFIRMED` database update and the `BookingConfirmed` Kafka event (for the email worker) never diverge on pod crash?'
+      options:
+        - 'Write the `CONFIRMED` update and an `outbox_events` row in the same local ACID transaction, relay via Debezium CDC to Kafka, and deduplicate by `event_id` in the email worker'
+        - 'Publish `BookingConfirmed` to Kafka first and update Postgres second'
+        - 'Update Postgres and ignore any Kafka publish error'
+      correct: 0
+      explanation: 'Transactional Outbox + CDC + idempotent consumer eliminates the dual-write gap.'

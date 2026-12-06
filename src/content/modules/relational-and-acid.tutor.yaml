@@ -1,0 +1,483 @@
+module: relational-and-acid
+
+subskills:
+  - id: acid-and-wal
+    title: ACID guarantees & WAL crash recovery
+    sectionAnchor: how-it-works
+    intro: 'ACID promises all-or-nothing transactions (Atomicity), preserved constraints/invariants (Consistency — distinct from CAP consistency), concurrent safety (Isolation), and crash survival via Write-Ahead Logging (Durability).'
+  - id: mvcc-and-isolation-levels
+    title: MVCC & ANSI isolation levels
+    sectionAnchor: how-it-works
+    intro: 'MVCC keeps multiple row versions so readers never block writers and writers never block readers. Stronger isolation levels (Read Committed -> Repeatable Read -> Serializable) prevent more anomalies at the cost of extra contention or retries.'
+  - id: lost-updates-and-locking
+    title: Preventing lost updates (atomic SQL, FOR UPDATE, OCC)
+    sectionAnchor: how-it-works
+    intro: 'Read Committed allows read-modify-write lost updates. Prevent them with single atomic SQL updates (`SET stock = stock - 1 WHERE stock >= 1`), pessimistic row locks (`SELECT ... FOR UPDATE` in sorted key order), or optimistic versioning (`WHERE version = ?`).'
+  - id: write-skew-and-serializable
+    title: Write skew, Snapshot Isolation & Serializable
+    sectionAnchor: how-it-works
+    intro: 'Snapshot Isolation (PostgreSQL Repeatable Read) catches same-row write-write conflicts but misses write skew, where two transactions read an overlapping premise and update disjoint rows. Fix write skew by locking a shared parent row or using `SERIALIZABLE` (SSI) with `40001` retries.'
+  - id: contention-and-scaling
+    title: Lock contention, WAL durability & scaling trade-offs
+    sectionAnchor: worked-example
+    intro: 'Never hold a DB row lock across an external network call — a 20 ms lock caps a hot row at 50 ops/sec. Shrink critical sections, rely on WAL group commit, and scale reads via replicas before federation or sharding.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [acid-and-wal]
+    prompt: 'A transfer debits Account A and the server loses power before crediting Account B or writing COMMIT. On restart, what ensures Account A returns to its original balance?'
+    options:
+      - 'Atomicity backed by Write-Ahead Log (WAL) undo recovery'
+      - 'Eventual consistency'
+      - 'Read replicas'
+      - 'Connection pooling'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [mvcc-and-isolation-levels, lost-updates-and-locking]
+    prompt: 'Under PostgreSQL default Read Committed, two concurrent checkouts both read `stock = 10` in application code and both run `UPDATE items SET stock = 9`. What happens?'
+    options:
+      - 'PostgreSQL automatically aborts the second transaction with a serialization error'
+      - 'A lost update occurs: both commit and `stock` ends at 9 after 2 sales'
+      - 'A dirty read occurs'
+      - 'The database automatically decrements `stock` to 8'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [write-skew-and-serializable]
+    prompt: 'Why does Snapshot Isolation (PostgreSQL Repeatable Read) allow write skew when Alice and Bob simultaneously take themselves off call (leaving 0 doctors on call)?'
+    options:
+      - 'Because Snapshot Isolation disables row locks entirely'
+      - 'Because Alice and Bob update two different rows (disjoint write sets), so there is no same-row write-write conflict'
+      - 'Because Snapshot Isolation allows dirty reads'
+      - 'Because `COUNT(*)` is not transactional'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [contention-and-scaling]
+    prompt: 'A checkout transaction locks a hot flash-sale SKU row with `SELECT ... FOR UPDATE`, then calls an external payment API taking 18 ms before committing (total lock hold = 20 ms). What is the maximum checkout throughput on that SKU?'
+    options:
+      - '50 checkouts/sec (1,000 ms / 20 ms)'
+      - '500 checkouts/sec'
+      - '2,000 checkouts/sec'
+      - 'Unlimited because MVCC prevents all blocking'
+    correct: 0
+
+probes:
+  # --- acid-and-wal ---
+  - id: aw-1
+    subskill: acid-and-wal
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our relational database is ACID-consistent, which means every read replica is guaranteed to see every write immediately with zero replication lag.'"
+    options:
+      - text: 'ACID Consistency means transactions preserve schema/data invariants (constraints, balances), NOT replica freshness — zero lag across replicas is CAP strong consistency (synchronous replication)'
+      - text: 'ACID Consistency only applies to NoSQL databases'
+        misconceptionTag: acid-c-nosql
+        followUp:
+          prompt: 'ACID Consistency is a relational property, but it does NOT mean zero replication lag. What does the C in ACID actually refer to?'
+          options:
+            - 'Preserving database constraints and invariants from one valid state to another'
+            - 'Replicating across three continents'
+          correct: 0
+      - text: 'Relational databases cannot have read replicas'
+        misconceptionTag: rdbms-no-replicas
+        followUp:
+          prompt: 'Relational databases commonly use asynchronous read replicas, which can lag. Why does ACID Consistency not guarantee zero lag?'
+          options:
+            - 'Because ACID C is about valid state/constraints, whereas replica freshness is CAP consistency'
+            - 'Because ACID disables replication'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If the database already has data pages on disk, why bother writing changes to a Write-Ahead Log (WAL) before acknowledging `COMMIT`?'
+      options:
+        - 'Because flushing scattered random B-tree pages on every commit is slow and risks half-written pages on power loss; sequential WAL appends + `fsync` are fast, support group commit, and enable exact redo/undo crash recovery'
+        - 'Because relational databases never write data pages to disk'
+      correct: 0
+      explanation: 'WAL turns random page updates into fast sequential `fsync`s and guarantees both Atomicity (undo uncommitted) and Durability (redo committed) after crashes.'
+    microExplanation: 'ACID Consistency = data invariants/constraints (not CAP replica freshness); WAL sequential `fsync` enables fast Durability and atomic crash recovery.'
+    referenceAnchor: what-it-is
+
+  - id: aw-2
+    subskill: acid-and-wal
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A server loses power 5 ms after acknowledging `COMMIT` on Transfer T1 (written and `fsync`ed to WAL, but dirty B-tree pages were not yet flushed to data files) while Transfer T2 had written a debit to WAL without a `COMMIT` record. What happens during crash recovery on restart?'
+    options:
+      - text: 'Recovery replays the WAL from the last checkpoint: T1 is redone (durable) and T2 is undone (atomic)'
+      - text: 'Both T1 and T2 are lost because the B-tree pages were not flushed'
+        misconceptionTag: wal-no-redo
+        followUp:
+          prompt: 'T1 already had its changes and `COMMIT` record `fsync`ed to the WAL before power loss. What is the redo phase of WAL recovery for?'
+          options:
+            - 'Replaying committed WAL records (T1) into the data pages while undoing uncommitted ones (T2)'
+            - 'Deleting the entire WAL'
+          correct: 0
+      - text: 'Both T1 and T2 are committed on restart'
+        misconceptionTag: wal-commits-uncommitted
+        followUp:
+          prompt: 'T2 never wrote a `COMMIT` record before the crash. Which ACID property requires discarding T2?'
+          options:
+            - 'Atomicity — uncommitted transactions are rolled back (undone) on recovery'
+            - 'Durability'
+          correct: 0
+    correct: 0
+    microExplanation: 'WAL recovery redoes every committed transaction (Durability) and undoes every uncommitted transaction (Atomicity).'
+    referenceAnchor: how-it-works
+
+  # --- mvcc-and-isolation-levels ---
+  - id: mi-1
+    subskill: mvcc-and-isolation-levels
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does Multi-Version Concurrency Control (MVCC) allow a long-running `SELECT` and a concurrent `UPDATE` on the same table to run without blocking each other?'
+    options:
+      - text: 'The `UPDATE` creates a new versioned copy of the row instead of overwriting in place, so the `SELECT` reads an older committed snapshot while the `UPDATE` commits the newer version'
+      - text: 'MVCC disables ACID isolation for all `SELECT` queries'
+        misconceptionTag: mvcc-no-isolation
+        followUp:
+          prompt: 'MVCC still enforces strong snapshot isolation — readers never see uncommitted writes. How does it avoid taking shared read locks?'
+          options:
+            - 'By keeping multiple committed row versions (`xmin`/`xmax`) so each reader sees its snapshot without blocking writers'
+            - 'By allowing dirty reads'
+          correct: 0
+      - text: 'MVCC runs every query on a separate physical replica'
+        misconceptionTag: mvcc-replicas
+        followUp:
+          prompt: 'MVCC works inside a single database node. What does an `UPDATE` write instead of overwriting the existing row in place?'
+          options:
+            - 'A new version of the row tagged with transaction IDs, cleaned up later by `VACUUM`/purge'
+            - 'Nothing until the reader finishes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If MVCC means readers never block writers, why can a 3-hour analytics `SELECT` running on your OLTP PostgreSQL primary still degrade production performance?'
+      options:
+        - 'Because the open transaction holds back the snapshot horizon, preventing `VACUUM` from reclaiming dead row versions updated during those 3 hours and causing severe table/index bloat'
+        - 'Because MVCC locks the entire database during `SELECT`'
+      correct: 0
+      explanation: 'Long-lived snapshots block garbage collection (`VACUUM`), causing bloat; run long analytics on a read replica or warehouse.'
+    microExplanation: 'MVCC avoids reader-writer locking by storing versioned rows, at the cost of background cleanup (`VACUUM` / undo purge) that long transactions can stall.'
+    referenceAnchor: how-it-works
+
+  - id: mi-2
+    subskill: mvcc-and-isolation-levels
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Why do PostgreSQL, Oracle, and SQL Server default to **Read Committed** instead of **Serializable**?'
+    options:
+      - text: 'Read Committed avoids dirty reads with minimal lock waits and no serialization-failure retry loops, giving high throughput for most CRUD queries while letting engineers opt into locking or Serializable on critical paths'
+      - text: 'Because Read Committed prevents all anomalies including lost updates and write skew'
+        misconceptionTag: rc-prevents-all
+        followUp:
+          prompt: 'Read Committed still allows non-repeatable reads, lost updates, and write skew. Why is it still chosen as the default?'
+          options:
+            - 'Higher concurrency and simpler client code (no `40001` retry loops) for everyday queries, with explicit locking/Serializable reserved for sensitive paths'
+            - 'Because Serializable is broken'
+          correct: 0
+      - text: 'Because Read Committed skips writing to the WAL'
+        misconceptionTag: rc-skips-wal
+        followUp:
+          prompt: 'Isolation levels do not disable WAL durability. What trade-off actually separates Read Committed from Serializable?'
+          options:
+            - 'Lower contention and no serialization aborts vs. automatic prevention of lost updates and write skew'
+            - 'Disk durability'
+          correct: 0
+    correct: 0
+    microExplanation: 'Read Committed is the pragmatic default for throughput and simplicity; apply atomic SQL, `FOR UPDATE`, or `SERIALIZABLE` where invariants require it.'
+    referenceAnchor: trade-offs
+
+  # --- lost-updates-and-locking ---
+  - id: lu-1
+    subskill: lost-updates-and-locking
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To fix our lost-update inventory bug on PostgreSQL (Read Committed), we wrapped our Python `SELECT stock` -> `stock -= 1` -> `UPDATE items SET stock = ?` inside `BEGIN ... COMMIT`.'"
+    options:
+      - text: 'Read Committed takes a fresh snapshot per statement and takes no read locks on `SELECT`, so two transactions inside `BEGIN ... COMMIT` still both read 10 and both write 9; use atomic `SET stock = stock - 1 WHERE stock >= 1`, `SELECT ... FOR UPDATE`, or OCC `WHERE version = ?`'
+      - text: 'PostgreSQL does not support `BEGIN ... COMMIT` from Python'
+        misconceptionTag: pg-no-tx-python
+        followUp:
+          prompt: 'The transaction block works fine — the issue is Read Committed semantics. Does a plain `SELECT` inside `BEGIN` lock the row against another reader?'
+          options:
+            - 'No — both readers still see 10 and clobber each other unless you use atomic SQL, `FOR UPDATE`, or OCC versioning'
+            - 'Yes, `BEGIN` locks the whole table'
+          correct: 0
+      - text: 'Wrapping in `BEGIN ... COMMIT` fixes lost updates completely'
+        misconceptionTag: begin-fixes-lost-update
+        followUp:
+          prompt: 'Trace T1 and T2 interleaved at Read Committed: T1 `SELECT`s 10, T2 `SELECT`s 10, T1 `UPDATE`s to 9 and commits, then T2 `UPDATE`s to 9 and commits. Did `BEGIN` stop T2 from overwriting T1?'
+          options:
+            - 'No — T2 overwrote 9 with 9; you need an atomic SQL decrement, `FOR UPDATE`, or OCC'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When locking two rows in a bank transfer with `SELECT ... FOR UPDATE`, Transaction 1 locks Account 10 then Account 20, while Transaction 2 locks Account 20 then Account 10. What happens, and how do you prevent it?'
+      options:
+        - 'Deadlock (circular wait); prevent it by always locking rows in a consistent global order (`ORDER BY account_id ASC FOR UPDATE`)'
+        - 'MVCC prevents deadlocks on `FOR UPDATE`'
+      correct: 0
+      explanation: 'Consistent lock ordering breaks circular wait mathematically so `FOR UPDATE` transfers cannot deadlock.'
+    microExplanation: 'Plain `BEGIN ... COMMIT` at Read Committed does not prevent lost updates; use atomic SQL updates, ordered `SELECT ... FOR UPDATE`, or OCC.'
+    referenceAnchor: how-it-works
+
+  - id: lu-2
+    subskill: lost-updates-and-locking
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A document editor lets users open a draft, edit it for 5 minutes in their browser, and click Save. Contention on the same document is rare. Should you use pessimistic `SELECT ... FOR UPDATE` or optimistic concurrency control (`WHERE id = ? AND version = ?`)?'
+    options:
+      - text: 'Optimistic concurrency control (`WHERE version = ?`) — holding a DB row lock across 5 minutes of user think-time would exhaust connections and block everyone, whereas OCC holds zero locks and cleanly detects rare concurrent edits'
+      - text: 'Pessimistic `SELECT ... FOR UPDATE` held open for the entire 5-minute editing session'
+        misconceptionTag: long-for-update
+        followUp:
+          prompt: 'Holding a DB transaction and row lock open for 5 minutes ties up a connection pool slot and stalls `VACUUM`. Which pattern avoids holding locks during user think-time?'
+          options:
+            - 'Optimistic concurrency control (`version` check on save)'
+            - 'Table-level locks'
+          correct: 0
+      - text: 'Read Uncommitted with no version check'
+        misconceptionTag: ru-no-version
+        followUp:
+          prompt: 'Without a version check, two users editing the same draft will silently overwrite each other. How does OCC catch that safely?'
+          options:
+            - 'By checking `WHERE version = expected_version` on `UPDATE` and prompting/retrying if 0 rows matched'
+            - 'By disabling transactions'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use OCC (`WHERE version = ?`) for low-contention or multi-step human workflows; use atomic SQL or short `FOR UPDATE` for hot-row contention.'
+    referenceAnchor: trade-offs
+
+  # --- write-skew-and-serializable ---
+  - id: ws-1
+    subskill: write-skew-and-serializable
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'Under PostgreSQL `REPEATABLE READ` (Snapshot Isolation), Alice and Bob are the only 2 doctors on call (rule: at least 1 must remain on call). Both transactions start simultaneously, run `SELECT COUNT(*) FROM doctors WHERE on_call = true` (both see `2`), and each runs `UPDATE doctors SET on_call = false` on their OWN row. What happens when both commit?'
+    options:
+      - text: 'Both commit successfully, leaving 0 doctors on call (write skew), because Snapshot Isolation only aborts write-write conflicts on the exact same row'
+      - text: 'PostgreSQL aborts Bob with a serialization error because Repeatable Read prevents all anomalies'
+        misconceptionTag: si-prevents-write-skew
+        followUp:
+          prompt: 'Did Alice and Bob update the same row or two different rows?'
+          options:
+            - 'Two different rows — Snapshot Isolation misses disjoint-row write skew; you need `FOR UPDATE` on a shared parent row or `SERIALIZABLE`'
+            - 'The same row'
+          correct: 0
+      - text: 'The second `SELECT COUNT(*)` blocks until Alice commits'
+        misconceptionTag: mvcc-select-blocks
+        followUp:
+          prompt: 'Under MVCC Snapshot Isolation, plain `SELECT` never blocks and reads from the transaction start snapshot. So what do both Alice and Bob see and commit?'
+          options:
+            - 'Both see `count = 2` and both commit their disjoint updates, leaving 0 doctors on call'
+            - 'Neither commits'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'You switch that on-call transaction to PostgreSQL `SERIALIZABLE` (SSI). Now Alice commits and Bob gets `SQLSTATE 40001`. What must your application do, and why is `40001` NOT a bug?'
+      options:
+        - 'Catch `40001` and retry the transaction from `BEGIN` — on retry Bob sees `count = 1` and is cleanly rejected by the business rule; `40001` is how SSI enforces serializability without reader locks'
+        - 'Ignore the error and return HTTP 200 to Bob'
+      correct: 0
+      explanation: 'Serializable Snapshot Isolation trades lock-blocking for occasional `40001` aborts; retry loops are mandatory.'
+    microExplanation: 'Write skew slips past Snapshot Isolation because transactions modify disjoint rows; fix it with a shared `FOR UPDATE` lock target or `SERIALIZABLE` + `40001` retries.'
+    referenceAnchor: how-it-works
+
+  - id: ws-2
+    subskill: write-skew-and-serializable
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'A meeting-room booking app prevents double-booking any room for overlapping time slots. Currently there are NO rows yet for Room 7 at 10:00. Two users simultaneously check `SELECT COUNT(*) ... WHERE room = 7 AND slot = 10:00` (both see `0`) and `INSERT` a new booking row. Which database-level technique reliably prevents double-booking even when no row exists yet to lock?'
+    options:
+      - text: 'Enforce a `UNIQUE` (or PostgreSQL `EXCLUDE`) constraint on `(room_id, time_slot)`, or lock the parent `rooms` row (`WHERE id = 7 FOR UPDATE`), or run at `SERIALIZABLE`'
+      - text: 'Run `SELECT * FROM bookings WHERE room = 7 AND slot = 10:00 FOR UPDATE` at Read Committed'
+        misconceptionTag: for-update-empty-set
+        followUp:
+          prompt: 'If 0 rows match `WHERE room = 7 AND slot = 10:00`, how many rows does `SELECT ... FOR UPDATE` lock in PostgreSQL?'
+          options:
+            - 'Zero rows! You cannot lock a row that does not exist yet — use a `UNIQUE`/exclusion constraint, lock the parent `rooms` row, or use `SERIALIZABLE`'
+            - 'It locks the entire table'
+          correct: 0
+      - text: 'Switch from Read Committed to Repeatable Read (Snapshot Isolation)'
+        misconceptionTag: rr-fixes-insert-skew
+        followUp:
+          prompt: 'Two concurrent `INSERT`s create two distinct new rows (phantom/write skew). Does Snapshot Isolation stop them without a unique constraint?'
+          options:
+            - 'No — you need a `UNIQUE`/exclusion constraint, a parent-row lock, or `SERIALIZABLE`'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'You cannot `FOR UPDATE` a row that does not exist yet; prevent phantom/insert write skew with `UNIQUE`/exclusion constraints, a parent-row lock, or `SERIALIZABLE`.'
+    referenceAnchor: how-it-works
+
+  # --- contention-and-scaling ---
+  - id: cs-1
+    subskill: contention-and-scaling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A flash-sale handler locks a single hot SKU row (`FOR UPDATE`), calls a payment gateway for 18 ms inside the transaction, and commits in 2 ms (total lock hold = 20 ms). What is the maximum throughput on that single SKU in checkouts per second?'
+    answer: 50
+    unit: 'checkouts/sec'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Only 1 transaction can hold an exclusive lock on that row at a time. Divide 1,000 ms (1 second) by 20 ms per checkout.'
+      options:
+        - '50 checkouts/sec (`1000 / 20`)'
+        - '200 checkouts/sec'
+        - '500 checkouts/sec'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If you move the 18 ms payment API call OUTSIDE the DB transaction (reserve stock in 2 ms -> call Stripe with an idempotency key -> confirm/release in 1 ms), what happens to max SKU throughput?'
+      options:
+        - 'It jumps 10x from 50/sec to ~500/sec (`1000 ms / 2 ms`), and connection pool saturation disappears'
+        - 'Throughput stays at 50/sec because total user latency is still ~21 ms'
+      correct: 0
+      explanation: 'User latency stays ~21 ms, but the serialized critical section shrinks from 20 ms to 2 ms — raising hot-row throughput 10x.'
+    microExplanation: 'Single-row lock throughput is `1,000 ms / lock_hold_ms`. Never hold DB locks across external network RPCs.'
+    referenceAnchor: worked-example
+
+  - id: cs-2
+    subskill: contention-and-scaling
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Your single PostgreSQL primary handles 1,500 writes/sec comfortably but is CPU-bound at 18,000 read queries/sec. What is the lowest-complexity scaling step to take FIRST?'
+    options:
+      - text: 'Add read replicas (plus connection pooling and proper indexing/caching) to offload read traffic before considering federation or sharding'
+      - text: 'Immediately shard the database across 16 primaries'
+        misconceptionTag: premature-sharding
+        followUp:
+          prompt: 'Sharding gives up easy joins and cross-shard ACID transactions and adds huge operational complexity — and writes are only 1,500/sec (well within one primary). What scales reads much more simply?'
+          options:
+            - 'Read replicas (and indexing/caching), keeping single-primary ACID writes intact'
+            - 'Switching to Read Uncommitted'
+          correct: 0
+      - text: 'Disable Write-Ahead Logging to free CPU'
+        misconceptionTag: disable-wal-for-reads
+        followUp:
+          prompt: 'Disabling WAL breaks crash recovery and durability without helping read-heavy CPU load. What scales reads safely?'
+          options:
+            - 'Adding read replicas, tuning indexes, and caching hot reads'
+            - 'Deleting foreign keys'
+          correct: 0
+    correct: 0
+    microExplanation: 'Scale relational reads with indexes, caching, and read replicas first; reserve sharding for when a single primary truly hits a write or storage ceiling.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  acid-and-wal:
+    prompt: 'Explain all four ACID properties, how ACID Consistency differs from CAP Consistency, and how a Write-Ahead Log (WAL) delivers Atomicity and Durability.'
+    rubric:
+      - 'Correctly defines Atomicity, Consistency, Isolation, and Durability'
+      - 'Distinguishes ACID Consistency (schema/data invariants) from CAP Consistency (replica freshness)'
+      - 'Explains sequential WAL `fsync` on commit with redo (committed) and undo (uncommitted) recovery after a crash'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'ACID Consistency enforces data invariants/constraints (distinct from CAP replica freshness), and WAL sequential `fsync` enables redoing committed work and undoing uncommitted work after crashes.'
+        - 'ACID Consistency guarantees zero replication lag on asynchronous read replicas.'
+        - 'Durability means dirty B-tree pages are never written to disk.'
+      correct: 0
+      explanation: 'ACID C is about invariants; WAL redo/undo guarantees Durability and Atomicity.'
+  mvcc-and-isolation-levels:
+    prompt: 'Explain how MVCC prevents readers and writers from blocking each other, and summarize the trade-off across Read Committed, Repeatable Read, and Serializable.'
+    rubric:
+      - 'Explains row versioning (`xmin`/`xmax` snapshots) so readers do not block writers and writers do not block readers'
+      - 'Contrasts anomalies prevented at Read Committed vs. Repeatable Read (Snapshot Isolation) vs. Serializable'
+      - 'Notes background cleanup (`VACUUM`) and why Read Committed is the common default'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'MVCC stores versioned rows so readers see a consistent snapshot without blocking writers; stronger isolation prevents more anomalies at the cost of extra contention or `40001` retries.'
+        - 'MVCC uses exclusive table locks on every `SELECT` query.'
+        - 'Read Committed prevents lost updates and write skew automatically.'
+      correct: 0
+      explanation: 'MVCC eliminates reader-writer locks via snapshots; stricter isolation trades throughput/retries for fewer anomalies.'
+  lost-updates-and-locking:
+    prompt: 'Explain why Read Committed allows lost updates and compare the three ways to prevent them: atomic SQL updates, `SELECT ... FOR UPDATE`, and optimistic concurrency control (OCC).'
+    rubric:
+      - 'Traces the interleaved read-modify-write lost update (both read 10, both write 9)'
+      - 'Explains atomic SQL (`SET stock = stock - 1 WHERE stock >= 1`), pessimistic `FOR UPDATE` (with consistent key ordering to avoid deadlocks), and OCC (`WHERE version = ?`)'
+      - 'Explains when to choose OCC (low contention / long user steps) vs. pessimistic locking (hot rows)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Prevent Read Committed lost updates with atomic SQL expressions, ordered `SELECT ... FOR UPDATE` (for hot-row contention), or OCC `WHERE version = ?` (for low contention or human think-time).'
+        - 'Wrapping `SELECT` and `UPDATE` inside `BEGIN ... COMMIT` at Read Committed prevents lost updates.'
+        - 'Holding `SELECT ... FOR UPDATE` across a 5-minute user edit session is best practice.'
+      correct: 0
+      explanation: 'Plain `BEGIN` at Read Committed still loses updates; pick atomic SQL, ordered `FOR UPDATE`, or OCC to match contention.'
+  write-skew-and-serializable:
+    prompt: 'Explain write skew with an example, why Snapshot Isolation misses it, and two ways to prevent it.'
+    rubric:
+      - 'Gives a concrete cross-row invariant example (e.g., on-call doctors or overlapping bookings) where transactions update disjoint rows'
+      - 'Explains Snapshot Isolation only detects same-row write-write conflicts'
+      - 'Identifies materializing a shared lock target (`FOR UPDATE` on parent row / `UNIQUE` constraint) or `SERIALIZABLE` (SSI) with `SQLSTATE 40001` retry loops'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Write skew breaks multi-row invariants via disjoint writes that Snapshot Isolation misses; prevent it with a shared parent lock / unique constraint or `SERIALIZABLE` + `40001` retries.'
+        - 'Snapshot Isolation prevents all forms of write skew automatically.'
+        - 'When `SERIALIZABLE` returns `SQLSTATE 40001`, the database is corrupted.'
+      correct: 0
+      explanation: 'Snapshot Isolation misses disjoint-row write skew; `40001` is a normal retry signal under SSI.'
+  contention-and-scaling:
+    prompt: 'Explain how lock hold time caps hot-row throughput, why external RPCs must stay outside DB transactions, and the progression for scaling a relational database.'
+    rubric:
+      - 'Calculates single-row throughput as `1,000 ms / lock_hold_ms` and explains how external RPCs inside transactions destroy throughput'
+      - 'Describes the reserve -> external RPC with idempotency key -> confirm/release pattern'
+      - 'Orders scaling steps sensibly: indexing/pooling/caching -> read replicas -> vertical scaling/federation -> sharding last'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Keep transactions short by moving external API calls outside DB locks (reserve -> pay with idempotency key -> confirm), and scale reads with replicas before sharding.'
+        - 'Keeping payment gateway calls inside `SELECT ... FOR UPDATE` improves checkout throughput.'
+        - 'Always shard a relational database on day one before adding indexes or read replicas.'
+      correct: 0
+      explanation: 'Short critical sections maximize hot-row throughput; replicas scale reads far more simply than sharding.'
+
+capstone:
+  title: 'Designing a flash-sale checkout & ledger on PostgreSQL'
+  scenario: 'You are designing the checkout and double-entry ledger service for a limited-edition sneaker drop (5,000 units, 2,000 buyers/sec) on PostgreSQL at default Read Committed isolation. It must never oversell inventory, never double-charge or lose ledger transfers, and avoid connection-pool collapse during the drop.'
+  subskills:
+    [
+      acid-and-wal,
+      lost-updates-and-locking,
+      write-skew-and-serializable,
+      contention-and-scaling,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'Your teammate proposes locking the SKU row with `SELECT ... FOR UPDATE`, calling Stripe (23 ms RTT) inside the transaction, and committing (2 ms DB work; total lock hold = 25 ms). What max throughput (checkouts/sec) would that single SKU support?'
+      answer: 40
+      unit: 'checkouts/sec'
+      tolerance: 0.05
+      explanation: '`1,000 ms / 25 ms = 40 checkouts/sec` — 50x slower than the 2,000/sec drop traffic.'
+    - type: choice
+      prompt: 'How should you refactor the inventory reservation and payment flow so you prevent overselling/lost updates AND keep hot-row throughput high?'
+      options:
+        - 'Short 2 ms DB tx with atomic `UPDATE inventory SET stock = stock - 1 WHERE sku_id = ? AND stock >= 1` + insert `PENDING` reservation -> commit -> call Stripe outside the tx with an idempotency key -> short tx to confirm or release'
+        - 'Keep Stripe inside the DB transaction and switch isolation to `READ UNCOMMITTED`'
+        - 'Read `stock` in Python, subtract 1, and update without locks inside `BEGIN ... COMMIT` at Read Committed'
+      correct: 0
+      explanation: 'Atomic conditional `UPDATE` prevents lost updates and overselling, while moving Stripe outside the transaction cuts lock hold time by >10x.'
+    - type: choice
+      prompt: 'When recording the final double-entry transfer between `buyer_account_id` and `merchant_account_id` using `SELECT ... FOR UPDATE`, what prevents deadlocks if two accounts transfer to each other simultaneously?'
+      options:
+        - 'Always lock both account rows in deterministic sorted order (`ORDER BY account_id ASC FOR UPDATE`) and keep a retry handler for `40P01`'
+        - 'Lock the sender first and receiver second so every transfer uses a different lock order'
+        - 'Disable WAL `fsync` on the ledger table'
+      correct: 0
+      explanation: 'Deterministic lock ordering eliminates circular waits mathematically, keeping concurrent transfers deadlock-free.'

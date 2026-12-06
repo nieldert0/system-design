@@ -1,0 +1,378 @@
+module: how-the-internet-works
+
+subskills:
+  - id: ip-and-packet-switching
+    title: IP addressing, NAT & best-effort packet switching
+    sectionAnchor: what-it-is
+    intro: 'The internet is a packet-switched network of Autonomous Systems. IP addresses identify network interfaces, NAT maps private RFC 1918 subnets onto shared public IPv4s, and IP itself is deliberately stateless and best effort.'
+  - id: layers-and-encapsulation
+    title: Network layers, encapsulation & L4 vs. L7
+    sectionAnchor: how-it-works
+    intro: 'Each layer wraps the payload above it in its own header (HTTP -> TCP -> IP -> Link). A proxy can only inspect headers at or below its own layer: L4 sees IPs and ports, while L7 terminates TLS and parses HTTP.'
+  - id: routing-and-page-load
+    title: Hop-by-hop routing, BGP & end-to-end page load
+    sectionAnchor: how-it-works
+    intro: 'Routers forward each packet independently using longest-prefix matching on the destination IP populated by BGP. A cold HTTPS request sequences DNS, TCP handshake, TLS handshake, and HTTP request/response.'
+  - id: physics-and-rtt-budgets
+    title: Speed of light, RTT budgets & bandwidth vs. latency
+    sectionAnchor: worked-example
+    intro: 'Light in fiber travels ~200 km/ms, setting a hard latency floor that extra bandwidth cannot overcome. Cutting geographic latency requires eliminating round trips (keep-alive, batching) or terminating closer via a CDN edge.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [ip-and-packet-switching]
+    prompt: 'What delivery guarantee does the Internet Protocol (IP) provide for packets?'
+    options:
+      - 'Guaranteed in-order delivery with automatic retries'
+      - 'Best effort only — packets may be dropped, duplicated, or reordered, leaving reliability to higher layers like TCP'
+      - 'End-to-end encryption of payloads'
+      - 'Guaranteed sub-50 ms arrival time'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [layers-and-encapsulation]
+    prompt: 'Why can an L7 load balancer route `/api/orders` and `/static/app.js` to different backend pools while an L4 load balancer cannot?'
+    options:
+      - 'L4 load balancers do not support IPv4'
+      - 'URL paths live in the encrypted Layer 7 HTTP payload; L4 only inspects IP addresses and TCP/UDP ports without terminating TLS'
+      - 'L4 load balancers only work with UDP'
+      - 'L7 load balancers skip IP routing'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [physics-and-rtt-budgets, routing-and-page-load]
+    prompt: 'A Tokyo user makes a cold HTTPS request to a Virginia origin (11,000 km fiber path, ~150 ms real RTT). Roughly why does Time to First Byte approach ~475 ms even on a 10 Gbps link?'
+    options:
+      - 'Because TCP handshake (1 RTT), TLS 1.3 handshake (1 RTT), and HTTP GET (1 RTT) stack 3 sequential cross-ocean round trips on top of DNS and server compute — and bandwidth cannot shrink propagation delay'
+      - 'Because 10 Gbps is too slow to serialize a 1 KB HTTP request'
+      - 'Because routers buffer every packet for 100 ms before forwarding'
+      - 'Because DNS requires 3 cross-ocean round trips on every request'
+    correct: 0
+
+probes:
+  # --- ip-and-packet-switching ---
+  - id: ip-1
+    subskill: ip-and-packet-switching
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: "Why did the internet's designers make IP (Layer 3) stateless and best-effort instead of making every core router track connections and retransmit lost packets?"
+    options:
+      - text: 'Keeping core routers simple and stateless lets them forward billions of packets/s and reroute around link failures automatically, while endpoints at the edges handle reliability only when needed'
+      - text: 'Because routers in the 1970s had no electricity'
+        misconceptionTag: routers-no-power
+        followUp:
+          prompt: 'Think about the end-to-end principle: if a router fails mid-download and traffic reroutes through a different ISP, what would happen if reliability state lived inside the crashed router?'
+          options:
+            - 'The connection would break — keeping reliability at the endpoints (TCP/QUIC) lets the stateless core scale and heal around failures'
+            - 'Nothing would happen'
+          correct: 0
+      - text: 'Because IP already guarantees zero packet loss on fiber'
+        misconceptionTag: ip-zero-loss
+        followUp:
+          prompt: 'Can a congested router queue still drop an IP packet even over fiber? Who detects and resends it?'
+          options:
+            - 'Yes — router queues drop packets under congestion, and Layer 4 (TCP/QUIC) at the endpoints detects and retransmits them'
+            - 'No — fiber never drops packets'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If IPv4 only has ~4.3 billion addresses, how do billions of phones, laptops, and cloud containers all reach the internet today?'
+      options:
+        - 'Private RFC 1918 subnets (`10.0.0.0/8`, `192.168.0.0/16`) share public IPv4 addresses via NAT (mapping private IP + port to public IP + port), alongside growing IPv6 adoption'
+        - 'Multiple computers on the public internet are given identical public IPv4 addresses simultaneously with no NAT'
+      correct: 0
+      explanation: 'NAT stretches IPv4 by multiplexing private hosts onto shared public IPs using 16-bit port numbers, though it hits SNAT port-exhaustion limits at high concurrency.'
+    microExplanation: 'The end-to-end principle keeps IP routers stateless and best effort so the core scales and reroutes around failures while endpoints manage reliability.'
+    referenceAnchor: what-it-is
+
+  - id: ip-2
+    subskill: ip-and-packet-switching
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our 200 microservices in a private VPC all call the same external payment gateway IP through a single NAT Gateway with 1 public IPv4 address. At 80,000 concurrent outbound connections, we'll have plenty of headroom.'"
+    options:
+      - text: 'A single public IPv4 has only ~55,000–64,000 ephemeral ports per `(destination IP, destination port)` tuple, so 80,000 concurrent connections to one gateway IP will trigger SNAT port exhaustion and drop connections'
+      - text: 'NAT Gateways only allow 10 connections total'
+        misconceptionTag: nat-10-conns
+        followUp:
+          prompt: 'How many bits wide is a TCP port number, and what cap does that place on unique `(public IP, src port)` mappings to one destination IP:port?'
+          options:
+            - '16 bits (~65,535 max ports, ~55k usable per public IP), so 80k concurrent connections to one destination exhausts a single public IP'
+            - '8 bits (256 ports)'
+          correct: 0
+      - text: 'Private VPC subnets cannot make outbound internet calls'
+        misconceptionTag: private-no-outbound
+        followUp:
+          prompt: 'Private subnets CAN reach the internet via a NAT Gateway — the limit here is 80,000 concurrent connections to the SAME destination IP through ONE public IP. What resource runs out?'
+          options:
+            - 'Ephemeral SNAT ports (~55k–64k per public IP per destination)'
+            - 'DNS cache entries'
+          correct: 0
+    correct: 0
+    microExplanation: 'SNAT maps `(private IP, port)` onto `(public IP, ephemeral port)` — a single public IP caps out at ~55k–64k concurrent connections to any single destination IP:port.'
+    referenceAnchor: in-the-real-world
+
+  # --- layers-and-encapsulation ---
+  - id: le-1
+    subskill: layers-and-encapsulation
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'When a packet travels across three internet routers from your laptop to a web server, which header is stripped and rewritten at EVERY single router hop?'
+    options:
+      - text: 'The Layer 2 Link frame header (source/destination MAC addresses for the next physical hop), while Layer 3 IP addresses remain intact end to end (absent NAT)'
+      - text: 'The Layer 7 HTTP URL path'
+        misconceptionTag: router-rewrites-http
+        followUp:
+          prompt: 'Does an intermediate internet router decrypt TLS and rewrite HTTP, or does it only swap the local-link MAC header to forward onto the next wire?'
+          options:
+            - 'It only swaps the Layer 2 Link header (MAC addresses) for the next hop'
+            - 'It rewrites the HTTP URL'
+          correct: 0
+      - text: 'The TCP sequence number'
+        misconceptionTag: router-rewrites-tcp
+        followUp:
+          prompt: 'TCP sequence numbers are end-to-end between client and server. Which layer handles moving a frame across ONE physical link (Ethernet/Wi-Fi) to the next router?'
+          options:
+            - 'Layer 2 (Link layer), which is replaced at every hop'
+            - 'Layer 4 (Transport layer)'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If standard Ethernet MTU is 1,500 bytes, why is a typical TCP Maximum Segment Size (MSS) only 1,460 bytes?'
+      options:
+        - 'Because encapsulation reserves 20 bytes for the IPv4 header and 20 bytes for the TCP header inside the 1,500-byte Ethernet payload (`1500 - 20 - 20 = 1460`)'
+        - 'Because Ethernet drops the last 40 bytes of every frame'
+      correct: 0
+      explanation: 'Each encapsulating layer consumes header bytes inside the link MTU; tunneling protocols (like VPNs or VXLAN) shrink MSS even further.'
+    microExplanation: 'Layer 2 Link headers change at every hop; Layer 3 IP and Layer 4 TCP headers travel end to end (unless rewritten by NAT or a proxy).'
+    referenceAnchor: how-it-works
+
+  - id: le-2
+    subskill: layers-and-encapsulation
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You need a load balancer in front of a fleet of custom binary TCP game servers (not HTTP) that handles 2 million packets/second with minimal latency. Should you choose an L4 or L7 load balancer?'
+    options:
+      - text: 'An L4 load balancer — it routes on IP and port without parsing HTTP or terminating TLS, supporting arbitrary TCP/UDP protocols at maximum throughput'
+      - text: 'An L7 HTTP load balancer — it always has lower latency than L4'
+        misconceptionTag: l7-faster-than-l4
+        followUp:
+          prompt: 'First, can an HTTP L7 proxy parse a custom binary game protocol? Second, does doing less work (L4) or more parsing (L7) have lower CPU and latency?'
+          options:
+            - 'L4 is required for arbitrary non-HTTP TCP/UDP protocols and has lower CPU/latency overhead'
+            - 'L7 parses custom binary protocols automatically'
+          correct: 0
+      - text: 'A DNS server instead of any load balancer'
+        misconceptionTag: dns-replaces-lb
+        followUp:
+          prompt: 'DNS only maps names to IPs and caches answers for TTL seconds — it does not proxy live TCP streams. Between L4 and L7 load balancers, which handles raw binary TCP at high packet rates?'
+          options:
+            - 'L4 load balancer'
+            - 'L7 HTTP load balancer'
+          correct: 0
+    correct: 0
+    microExplanation: 'Pick L4 for raw TCP/UDP protocols and extreme packet rates; pick L7 when you need HTTP-aware routing, TLS termination, or header inspection.'
+    referenceAnchor: trade-offs
+
+  # --- routing-and-page-load ---
+  - id: rp-1
+    subskill: routing-and-page-load
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How does **Anycast** let Cloudflare or `1.1.1.1` serve a user in Madrid from a Madrid data center and a user in Seoul from a Seoul data center using the **exact same IP address**?'
+    options:
+      - text: "Every PoP announces the same IP prefix via BGP, so internet routers automatically forward each user's packets to the topologically closest PoP"
+      - text: 'DNS changes the IP address to a different random number every millisecond'
+        misconceptionTag: anycast-via-dns
+        followUp:
+          prompt: 'Notice the prompt says both users connect to the EXACT SAME IP address (`1.1.1.1`). What global Layer 3 protocol decides which data center receives packets for that IP?'
+          options:
+            - 'BGP routing — each PoP announces the same prefix and routers pick the shortest path'
+            - 'HTTP redirects'
+          correct: 0
+      - text: 'All traffic goes to one central server in Virginia first'
+        misconceptionTag: anycast-centralized
+        followUp:
+          prompt: 'If every PoP advertises `1.1.1.0/24` via BGP, where does a router in Seoul send packets addressed to `1.1.1.1`?'
+          options:
+            - 'To the nearest PoP (Seoul), not across the ocean to Virginia'
+            - 'To Virginia'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What happens if an Anycast PoP in Madrid crashes or loses power?'
+      options:
+        - 'It stops announcing its BGP route (withdraws the prefix), and routers converge within seconds to forward Madrid users to the next-closest healthy PoP'
+        - 'The entire global internet loses access to `1.1.1.1` permanently'
+      correct: 0
+      explanation: 'BGP route withdrawal gives Anycast automatic regional failover, though long-lived TCP connections active on the failed PoP must reconnect.'
+    microExplanation: 'Anycast announces one IP prefix from many PoPs via BGP so routers naturally steer users to the nearest healthy edge.'
+    referenceAnchor: in-the-real-world
+
+  - id: rp-2
+    subskill: routing-and-page-load
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'On a cold browser visit to `https://shop.example.com` (assuming DNS is already cached locally), in what order do the network handshakes occur before the first HTTP `GET` leaves the browser?'
+    options:
+      - text: 'TCP three-way handshake (1 RTT), then TLS 1.3 handshake (1 RTT), then encrypted HTTP `GET`'
+      - text: 'HTTP `GET` first, then TCP handshake, then TLS'
+        misconceptionTag: http-before-tcp
+        followUp:
+          prompt: 'HTTP runs on top of TLS, which runs on top of a TCP byte stream. Which connection must exist first before TLS bytes can even be exchanged?'
+          options:
+            - 'TCP handshake first, then TLS handshake, then HTTP'
+            - 'HTTP first'
+          correct: 0
+      - text: 'TLS handshake first, then DNS, then TCP'
+        misconceptionTag: tls-before-dns
+        followUp:
+          prompt: 'Can you negotiate TLS with a server before opening a TCP connection to its IP address?'
+          options:
+            - 'No — TCP opens first (1 RTT), then TLS negotiates encryption (1 RTT), then HTTP sends the request'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'A cold HTTPS request pays TCP (1 RTT) -> TLS 1.3 (1 RTT) -> HTTP request/response (1 RTT), which is why connection reuse and edge termination matter.'
+    referenceAnchor: worked-example
+
+  # --- physics-and-rtt-budgets ---
+  - id: pr-1
+    subskill: physics-and-rtt-budgets
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A user in London connects to a server in New York over a 6,000 km submarine optical fiber path. Using the rule of thumb that light in glass fiber travels at 200 km/ms, what is the minimum physical round-trip time (RTT) in milliseconds?'
+    answer: 60
+    unit: 'ms'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'First divide 6,000 km by 200 km/ms to get the one-way propagation delay, then multiply by 2 for a round trip (there and back).'
+      options:
+        - '60 ms (`30 ms` one-way × 2)'
+        - '30 ms (one-way only)'
+        - '120 ms'
+      correct: 0
+    microExplanation: 'At ~200 km/ms in fiber, 6,000 km takes 30 ms one way and 60 ms for a full round trip before counting router queuing.'
+    referenceAnchor: worked-example
+
+  - id: pr-2
+    subskill: physics-and-rtt-budgets
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'Our checkout page makes 6 sequential 1 KB API calls from Europe to our US-East backend (~100 ms RTT). Upgrading the office and datacenter links from 1 Gbps to 100 Gbps will cut checkout latency from 600 ms down to 6 ms.'"
+    options:
+      - text: '1 KB takes microseconds to transmit at 1 Gbps; the 600 ms is dominated by 6 sequential 100 ms propagation RTTs, so 100x more bandwidth will barely change latency — fix it by batching/parallelizing calls or moving servers closer'
+      - text: '100 Gbps links do not support HTTPS'
+        misconceptionTag: 100g-no-https
+        followUp:
+          prompt: '100 Gbps supports HTTPS fine — the issue is physics. Does widening the pipe (bandwidth) make light travel faster across the Atlantic Ocean?'
+          options:
+            - 'No — propagation RTT stays ~100 ms per sequential call regardless of bandwidth; reduce round trips or shorten distance'
+            - 'Yes — higher bandwidth speeds up light'
+          correct: 0
+      - text: 'Checkout latency will drop to 60 ms instead of 6 ms'
+        misconceptionTag: bandwidth-cuts-rtt-10x
+        followUp:
+          prompt: 'How long does 6 sequential round trips across a 100 ms RTT ocean link take even at infinite bandwidth?'
+          options:
+            - 'At least `6 × 100 ms = 600 ms` — bandwidth cannot reduce propagation delay'
+            - '60 ms'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you cannot move the primary database out of US-East, how can a CDN edge PoP in Frankfurt STILL cut cold-start API TTFB by more than half?'
+      options:
+        - 'By terminating the TCP and TLS handshakes locally in Frankfurt (~10 ms RTT) and forwarding the HTTP request over a warm, persistent connection pool to US-East — paying 1 trans-Atlantic RTT instead of 3'
+        - 'By accelerating light above 300 km/ms inside the transatlantic cable'
+      correct: 0
+      explanation: 'Edge TLS termination + persistent origin connection pooling removes 2 of the 3 cross-ocean RTTs on cold connections.'
+    microExplanation: 'Bandwidth widens the pipe; only reducing round trips or shortening physical distance lowers RTT-bound latency.'
+    referenceAnchor: worked-example
+
+teachIt:
+  ip-and-packet-switching:
+    prompt: 'Explain what IP does, why the internet core is stateless and best effort, and how private IPs + NAT let billions of devices share IPv4.'
+    rubric:
+      - "Explains packet switching and IP's best-effort, stateless design (end-to-end principle: reliability lives at endpoints)"
+      - 'Explains IPv4 vs IPv6 and how NAT maps private RFC 1918 `(IP, port)` pairs onto a shared public IP'
+      - 'Notes SNAT ephemeral port exhaustion (~55k–64k per destination IP per public IP) at high scale'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'IP is stateless and best effort so routers scale and heal around failures; NAT stretches IPv4 using ephemeral ports, while TCP/QUIC handle reliability at the edges.'
+        - 'IP guarantees in-order, lossless delivery on every fiber link.'
+        - 'Every private EC2 instance in a VPC must have its own public IPv4 address to make outbound calls.'
+      correct: 0
+      explanation: 'Best-effort IP keeps the core fast; NAT lets private subnets share public IPv4s up to port limits.'
+  layers-and-encapsulation:
+    prompt: 'Walk through the four-layer internet model, how encapsulation works as a packet moves down the stack, and why L4 vs. L7 matters for load balancers.'
+    rubric:
+      - 'Names Application, Transport, Internet, and Link layers with concrete protocol examples (HTTP, TCP/UDP, IP, Ethernet)'
+      - 'Explains encapsulation (wrapping headers down the stack, L2 MAC swapping at each hop, 1,500-byte MTU / 1,460-byte MSS)'
+      - 'Contrasts L4 (IP + port, fast, protocol-agnostic) vs. L7 (TLS termination, HTTP path/header routing)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Each layer wraps the layer above in its own header; L4 load balancers route on IP/port without decrypting TLS, while L7 load balancers terminate TLS to inspect HTTP paths and headers.'
+        - 'L4 load balancers inspect HTTP cookies and URL paths without terminating TLS.'
+        - 'Intermediate internet routers rewrite TCP sequence numbers and HTTP paths at every hop.'
+      correct: 0
+      explanation: 'Encapsulation restricts each layer to its own headers; L7 visibility requires terminating TLS and parsing HTTP.'
+  routing-and-page-load:
+    prompt: 'Trace what happens when you type an HTTPS URL into a browser, including DNS, TCP, TLS, BGP/router hops, and how Anycast routes users to the nearest edge.'
+    rubric:
+      - 'Sequences DNS lookup -> TCP 3-way handshake -> TLS handshake -> HTTP request/response'
+      - 'Explains routers use longest-prefix match on destination IP populated by BGP across Autonomous Systems'
+      - 'Explains Anycast announces one IP prefix from many PoPs so BGP steers users to the closest healthy site'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'A cold HTTPS request runs DNS -> TCP (1 RTT) -> TLS (1 RTT) -> HTTP (1 RTT), with routers forwarding IP packets via BGP tables; Anycast advertises one IP from many PoPs for automatic proximity routing.'
+        - 'A browser sends the encrypted HTTP GET before opening a TCP connection.'
+        - 'Anycast requires giving every user a unique IP address.'
+      correct: 0
+      explanation: 'TCP precedes TLS, which precedes HTTP; BGP Anycast steers all users of one IP to their nearest PoP.'
+  physics-and-rtt-budgets:
+    prompt: "Explain why the speed of light in fiber (~200 km/ms) sets a hard latency floor, why more bandwidth won't fix chatty cross-ocean RPCs, and how to actually cut latency."
+    rubric:
+      - 'Calculates propagation delay using ~200 km/ms one way (×2 for RTT)'
+      - 'Distinguishes bandwidth (pipe width) from latency (propagation time) for small vs. bulk transfers'
+      - 'Lists real mitigations: fewer sequential round trips (batching, keep-alive, multiplexing) and shorter distance (CDN, edge TLS termination, regional servers)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Light in fiber (~200 km/ms) fixes a propagation RTT floor that extra bandwidth cannot beat; cut latency by eliminating sequential round trips or terminating connections at a nearby edge PoP.'
+        - 'Upgrading from 10 Gbps to 100 Gbps cuts cross-ocean RTT by 10x.'
+        - 'A CDN edge only helps static files and cannot reduce cold-start latency for dynamic API calls.'
+      correct: 0
+      explanation: 'Edge TLS termination + persistent origin pools remove 2 of 3 cross-ocean RTTs even for uncacheable dynamic APIs.'
+
+capstone:
+  title: 'Slashing global cold-start latency for a multi-continent SaaS app'
+  scenario: "Your SaaS app's origin runs in Virginia (us-east-1). Users in Tokyo (11,000 km fiber path, ~150 ms real RTT) report ~500 ms TTFB on cold HTTPS loads and 1.2 s page loads because the frontend makes 4 sequential API calls after HTML arrives. You need to diagnose the physics and redesign the network edge."
+  subskills:
+    [layers-and-encapsulation, routing-and-page-load, physics-and-rtt-budgets]
+  stages:
+    - type: numeric
+      prompt: 'At 200 km/ms in optical fiber, what is the minimum physical round-trip time (RTT) in milliseconds across the 11,000 km Tokyo-to-Virginia path?'
+      answer: 110
+      unit: 'ms'
+      tolerance: 0.05
+      explanation: '`11,000 / 200 = 55 ms` one way, so `2 × 55 = 110 ms` minimum physical RTT (real-world ~150 ms with hops and queuing).'
+    - type: choice
+      prompt: 'Without moving the Virginia database yet, which network architecture best cuts cold-start TTFB and eliminates the 4 sequential cross-ocean API round trips for Tokyo users?'
+      options:
+        - 'Deploy an Anycast L7 edge PoP in Tokyo to terminate TCP/TLS locally (~10 ms), cache static assets at the edge, reuse persistent origin connections to Virginia, and batch/parallelize the 4 API calls into 1 aggregated request'
+        - 'Upgrade the Virginia datacenter uplink from 10 Gbps to 100 Gbps and keep all handshakes and 4 sequential calls going straight from Tokyo to Virginia'
+        - 'Replace the L7 edge with a DNS round-robin record pointing directly to private `10.0.x.x` VPC IPs'
+      correct: 0
+      explanation: 'Edge TLS termination removes 2 cross-ocean RTTs on cold start, persistent origin pools save handshakes, and batching collapses 4 sequential API RTTs into 1.'

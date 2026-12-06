@@ -3,6 +3,7 @@ slug: back-of-the-envelope
 title: Back-of-the-envelope numbers
 section: start-here
 upgraded: true
+socratic: true
 readFirst:
   - latency-vs-throughput
 sources:
@@ -86,6 +87,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 </script>
 
 Rough estimates tell you how big a system must be before you design it. Know a handful of numbers, round hard, and aim for the right <Term id="order-of-magnitude">order of magnitude</Term>.
@@ -169,6 +172,15 @@ The lessons to take from it: memory is far faster than disk, sequential reads be
 
 A photo app has **10 million daily active users**. Each uploads **2 photos a day** at about **500 KB** each, and views **50 photos a day** as 50 KB thumbnails. Photos are kept forever.
 
+<Checkpoint
+	prompt="Estimate bandwidth first: at 50,000 peak thumbnail views/s × 50 KB each (= 2.5 GB/s), how many Gbps of egress is that?"
+	answer={20}
+	unit="Gbps"
+	tolerance={0.1}
+	nudge="Network links are rated in bits per second, not bytes. Multiply 2.5 GB/s by 8."
+	explanation="2.5 GB/s × 8 = 20 Gbps of egress — immediately showing why thumbnails must come from a CDN, not the origin."
+/>
+
 **Step 1, write rate.** 10^7 users × 2 = 2 × 10^7 uploads a day. Divided by 10^5 seconds, that is **about 200 uploads per second** on average. With a 5× peak, **about 1,000 per second**. One app server could nearly handle that, so upload request rate is not the hard part.
 
 **Step 2, read rate.** 10^7 × 50 = 5 × 10^8 views a day, or **about 5,000 per second** on average and **25,000 to 50,000 at peak**. The read to write ratio is 25:1, so read paths deserve caching.
@@ -218,19 +230,35 @@ The conclusion matters more than the digits: storage and egress, not request rat
 
 ### How many servers do you need?
 
+<FollowUpProbe>
+
 Divide peak load by what one server can handle at a safe utilisation, then add spares. If one server handles 2,000 requests per second at 60% busy and the peak is 20,000, that is 10 servers, plus one or two so losing a single server does not overload the rest. Surviving a whole availability zone needs more: size so the servers left after losing the largest zone still carry the peak at a safe load. Across three zones that means 10 servers' worth in any two, so 15 in total, 5 per zone. Say the per-server figure is an assumption to be confirmed by a load test.
+
+</FollowUpProbe>
 
 ### Will the data fit in memory?
 
+<FollowUpProbe>
+
 Estimate the working set, the part of the data that is read often, not the whole dataset. If 20% of 1 TB is hot, that is 200 GB, which fits in a cache cluster of a few nodes with 64 GB each. If the whole dataset fits in one machine's RAM, a cache may be unnecessary and an in-memory store can be the primary.
+
+</FollowUpProbe>
 
 ### How long would a full scan or backup take?
 
+<FollowUpProbe>
+
 Divide size by throughput. Reading 10 TB sequentially from SSD at about 1 GB/s takes 10^4 seconds, almost 3 hours on one disk, or minutes when spread over 50 machines in parallel. The same arithmetic tells you how long rebuilding a failed replica takes, which affects how many copies you keep.
+
+</FollowUpProbe>
 
 ### How do you estimate how many IDs or codes you need?
 
+<FollowUpProbe>
+
 Multiply the creation rate by the lifetime and leave a large margin. 100 million new items a month for 10 years is 1.2 × 10^10; a 64-bit integer (about 1.8 × 10^19) is plenty, and 7 base62 characters (about 3.5 × 10^12) also fit. See the [URL shortener](/modules/url-shortener) for the full version.
+
+</FollowUpProbe>
 
 ## Go deeper
 

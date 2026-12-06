@@ -3,6 +3,7 @@ slug: url-shortener
 title: Design a URL shortener
 section: case-studies
 upgraded: true
+socratic: true
 readFirst:
   - approach-a-design-interview
   - back-of-the-envelope
@@ -77,6 +78,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import UrlShortenerFlow from '#lib/diagrams/UrlShortenerFlow.svelte';
 </script>
 
@@ -86,7 +90,7 @@ A URL shortener turns a long link into a short one and redirects anyone who open
 
 The problem: long URLs with tracking parameters break in emails, overflow SMS limits, and look suspicious on slides. A shortener stores a mapping from a short key to the long URL, so `sho.rt/aZ3kQ9x` stands in for a 300-character link. Opening the short link returns an HTTP redirect to the long one. <Src id="wiki-url-shortening" /> Bit.ly and TinyURL are the well-known examples. Pastebin is the same design with a block of text stored instead of a URL. <Src id="primer-pastebin" />
 
-The interesting parts are not the redirect itself but: how to make keys short *and* unique without a bottleneck, how to serve far more reads than writes cheaply, and what to do about expiry and abuse.
+The interesting parts are not the redirect itself but: how to make keys short _and_ unique without a bottleneck, how to serve far more reads than writes cheaply, and what to do about expiry and abuse.
 
 ## Requirements
 
@@ -111,6 +115,15 @@ Out of scope for now: user accounts, link editing, and detailed analytics dashbo
 ## Capacity estimates
 
 Show the arithmetic; the numbers drive the design. See [Back-of-the-envelope numbers](/modules/back-of-the-envelope) for the method. <Src id="primer-pastebin" />
+
+<Checkpoint
+	prompt="Estimate first: 10M new links/month over 3 years (360M links) at ~500 bytes/row with indexes. Roughly how many GB of storage is that?"
+	answer={180}
+	unit="GB"
+	tolerance={0.2}
+	nudge="Multiply 360 million by 500 bytes: 360 * 500 = 180,000 million bytes. How many GB is 180 billion bytes?"
+	explanation="360M × 500 B ≈ 180 GB — fits comfortably on a single database server, so sharding is not a day-one need."
+/>
 
 - **Writes.** 10 million new links a month ÷ 2.6 million seconds in a month ≈ **4 writes a second** on average.
 - **Reads.** At 10 reads per write, about **40 redirects a second** on average. Plan for peaks of 10×, so 400/s.
@@ -216,6 +229,8 @@ This is [cache-aside](/modules/cache-strategies-and-eviction), the right default
 
 ### 2. 301 or 302
 
+>
+
 A **301 Moved Permanently** lets the browser cache the redirect, so the second click from the same browser never reaches the service. That cuts load but makes clicks invisible and makes it impossible to change or disable a link for that user. A **302 Found** sends every click through the service, which keeps analytics accurate and lets you kill an abusive link immediately. <Src id="mdn-301" /> <Src id="wiki-url-shortening" /> At 400 peak reads a second, the extra load is trivial, so 302 is the usual choice when analytics matter.
 
 ### 3. Expiry and clean-up
@@ -232,12 +247,12 @@ Check `expires_at` on every redirect, so an expired link returns 404 immediately
 
 ## Trade-offs
 
-| | Counter + base62 | Hash of the long URL |
-| --- | --- | --- |
-| Collisions | None | Possible; needs a check and retry |
-| Same URL twice | Two different keys | Same key (dedupes for free) |
-| Guessable | Yes, unless shuffled | Hard to guess |
-| Coordination | Range allocator | None |
+|                | Counter + base62     | Hash of the long URL              |
+| -------------- | -------------------- | --------------------------------- |
+| Collisions     | None                 | Possible; needs a check and retry |
+| Same URL twice | Two different keys   | Same key (dedupes for free)       |
+| Guessable      | Yes, unless shuffled | Hard to guess                     |
+| Coordination   | Range allocator      | None                              |
 
 - **301 vs 302**: fewer requests, or accurate analytics and the ability to disable links.
 - **SQL vs key-value store**: SQL gives constraints and easy ad hoc queries; a key-value store scales writes and storage with less operational effort. Either works at this size.
@@ -261,23 +276,43 @@ Check `expires_at` on every redirect, so an expired link returns 404 immediately
 
 ### How would you count clicks without slowing redirects?
 
+<FollowUpProbe>
+
 Keep the redirect read-only. Emit a click event (key, time, country, referrer) to a [message queue](/modules/queues-and-back-pressure) such as Kafka, and have a consumer aggregate counts per key per minute into a separate analytics store. The redirect returns immediately and counts appear a few seconds later.
+
+</FollowUpProbe>
 
 ### What if the same long URL is submitted twice?
 
+<FollowUpProbe>
+
 With a counter, it gets two keys, which is usually fine and keeps each user's link independent. If deduplication matters, add a unique index on a hash of the long URL and return the existing key, but only within the same owner, otherwise one user's expiry or deletion affects another's link.
+
+</FollowUpProbe>
 
 ### How do you run this in several regions?
 
+<FollowUpProbe>
+
 Serve redirects from every region with local caches and read replicas, because links are created once and read many times. Either keep a single writing region or give each region its own ID ranges (for example, a region prefix in the high bits) so regions never hand out the same ID without talking to each other.
+
+</FollowUpProbe>
 
 ### How would you design the ID allocator to survive failure?
 
+<FollowUpProbe>
+
 Store the next free block in a strongly consistent store (a single database row updated in a transaction, or ZooKeeper). Each server holds a block in memory, so the allocator being down for a few minutes does not stop creation until blocks run out. Losing a server's unused block only leaves a gap.
+
+</FollowUpProbe>
 
 ### Can you avoid the database lookup entirely?
 
+<FollowUpProbe>
+
 Not for arbitrary URLs: the key carries 41 bits, and a long URL carries far more information, so the mapping must be stored. You can make the lookup nearly free with caching, but some store has to hold the row.
+
+</FollowUpProbe>
 
 ## Go deeper
 

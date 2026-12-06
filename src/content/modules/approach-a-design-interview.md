@@ -3,6 +3,7 @@ slug: approach-a-design-interview
 title: How to approach a design interview
 section: start-here
 upgraded: true
+socratic: true
 readFirst: []
 sources:
   - id: primer
@@ -53,7 +54,7 @@ quiz:
     explanation: Every component should be added to fix a bottleneck the numbers expose. With 100 reads per write and popular links, the read path is that bottleneck.
   - prompt: The interviewer asks "why not just use a cache?" What makes a strong answer?
     options:
-      - "Caches are always good."
+      - 'Caches are always good.'
       - Name what the cache improves, what it costs, and when you'd add it
       - Refuse to change the design
       - Add three more caches
@@ -72,12 +73,17 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import InterviewGrowsFlow from '#lib/diagrams/InterviewGrowsFlow.svelte';
 </script>
 
 A design interview is a conversation you lead. Work through four steps: scope the problem, sketch a high-level design, go deep on the core parts, then scale it. Every box you draw should be there because a number or a requirement put it there.
 
 ## What it is
+
+>
 
 Here is the failure this module is about. A candidate hears "design a URL shortener", says "sure", and draws a load balancer, Kafka, three databases and a cache in the first two minutes. Twenty minutes later the interviewer asks how many links a day it stores, and the candidate does not know, so nobody can tell whether any of those boxes were needed. The design might even be fine, but it reads as memorised, and the interviewer has learned nothing about how the candidate thinks.
 
@@ -144,6 +150,15 @@ For a 45-minute interview, a workable split is about 5 to 10 minutes on step 1, 
 
 Here is the URL shortener run through the four steps with real numbers, as a candidate might say it.
 
+<Checkpoint
+	prompt="Before reading Step 1's math: 100M new links/month (~2.5M seconds/month) with a 100:1 read-to-write ratio. Roughly how many redirects/s is the average read rate?"
+	answer={4000}
+	unit="reads/s"
+	tolerance={0.2}
+	nudge="First divide 100M by 2.5M to get writes/s (40/s). Now multiply by 100 reads per write."
+	explanation="100M / 2.5M ≈ 40 writes/s; × 100 reads per write ≈ 4,000 reads/s average (~20,000/s peak) — proving reads dominate."
+/>
+
 **Step 1, requirements (7 minutes).** The candidate asks and the interviewer answers:
 
 - Functional: shorten a URL, redirect on visit, optional expiry. No custom aliases, no analytics for now.
@@ -204,19 +219,35 @@ The whole design came from the numbers in step 1. That is what the interviewer w
 
 ### What if the interviewer gives you no numbers?
 
+<FollowUpProbe>
+
 Propose them and ask for confirmation: "I'll assume 10 million daily users and 10 actions each, so about 1,000 requests per second, peaking at 5,000. Does that sound right?" An interviewer who wanted different numbers will say so. Never design without any scale at all.
+
+</FollowUpProbe>
 
 ### How do you handle a part of the design you don't know well?
 
+<FollowUpProbe>
+
 Say so briefly, reason from first principles, and describe the properties you need rather than a product name: "I need a store with fast key lookups and replication; something like DynamoDB or Cassandra would fit, but the key point is a partitioned key-value store." Interviewers value honest reasoning far more than confident guessing.
+
+</FollowUpProbe>
 
 ### The interviewer changes a requirement halfway. What now?
 
+<FollowUpProbe>
+
 Treat it as a gift: it is a scaling or trade-off question in disguise. Restate the new requirement, say which part of your design it breaks, and change only that part. "If links must work in all regions within 100 ms, a single-region database no longer works, so I'd replicate reads to each region and accept a short delay before new links work everywhere."
+
+</FollowUpProbe>
 
 ### How do you know when to stop going deep?
 
+<FollowUpProbe>
+
 When you have explained how the component meets its requirement and named its main trade-off, stop and offer a choice: "I can go deeper on ID generation, or move on to scaling. Which is more useful?" That keeps the interviewer in control of depth and you in control of the clock.
+
+</FollowUpProbe>
 
 ## Go deeper
 

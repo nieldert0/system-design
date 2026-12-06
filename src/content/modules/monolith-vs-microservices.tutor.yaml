@@ -1,0 +1,383 @@
+module: monolith-vs-microservices
+
+subskills:
+  - id: modular-monolith-vs-split
+    title: Modular monolith vs. when to split
+    sectionAnchor: what-it-is
+    intro: 'A monolith is a deployment unit, not a synonym for messy code. Start with a modular monolith (clean internal boundaries, single deploy, single-DB ACID transactions) and extract services only when organizational friction, divergent scaling/hardware needs, or fault/security isolation justify the distributed-systems tax.'
+  - id: microservices-boundaries-and-data
+    title: Database per service & avoiding distributed monoliths
+    sectionAnchor: how-it-works
+    intro: 'Microservices only deliver independent deploys if each service owns its private datastore and communicates via APIs or events. Sharing a central SQL database or chaining synchronous RPCs creates a distributed monolith with the worst of both worlds.'
+  - id: distributed-reliability-and-sagas
+    title: Composite availability, latency & sagas
+    sectionAnchor: worked-example
+    intro: 'Synchronous call chains multiply failure risk (`A^k`) and sum tail latencies. Keep critical paths shallow, offload non-critical steps to async queues, and replace cross-service ACID transactions with the Transactional Outbox pattern and compensating sagas.'
+  - id: serverless-and-hybrid-compute
+    title: Serverless (FaaS) vs. always-on containers
+    sectionAnchor: trade-offs
+    intro: 'Serverless scales automatically to zero and shines for spiky, event-driven, or glue workloads, but incurs cold starts, execution limits, DB connection storms, and higher unit cost at steady high utilization. Production systems are typically hybrids.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [modular-monolith-vs-split]
+    prompt: 'A 4-person startup is building its first B2B SaaS product. Which architecture is the strongest default choice?'
+    options:
+      - 'Split immediately into 18 microservices so each table has its own service'
+      - 'Start with a well-structured modular monolith and extract services later once real team or scaling bottlenecks emerge'
+      - 'Run every endpoint and background worker inside a single unmodularized file'
+      - 'Avoid relational databases completely'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [microservices-boundaries-and-data]
+    prompt: 'Why should each microservice own its own database schema instead of sharing tables with other services?'
+    options:
+      - 'Because HTTP cannot carry JSON from shared tables'
+      - 'Because a shared database re-couples service schemas and deployments: changing a column in one service breaks others at runtime'
+      - 'Because relational databases cannot serve more than one service'
+      - 'Because microservices never need persistence'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [distributed-reliability-and-sagas, serverless-and-hybrid-compute]
+    prompt: 'Your core API serves a steady 2,000 RPS with a 35 ms p99 SLA, while an invoice job bursts to 500 concurrent PDF renders once a month and sits idle 99.9% of the time. What is the best compute split?'
+    options:
+      - 'Run both on serverless functions without connection pooling'
+      - 'Keep 50 dedicated servers idle all month just for PDF rendering'
+      - 'Run the steady, latency-sensitive core API on always-on containers and offload the bursty monthly PDF job to queue-triggered serverless functions'
+      - 'Chain 6 synchronous microservices on every API request'
+    correct: 2
+
+probes:
+  # --- modular-monolith-vs-split ---
+  - id: mm-1
+    subskill: modular-monolith-vs-split
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our 6-engineer startup is launching an MVP next month, so we are starting with 14 microservices to ensure our codebase stays clean and modular.'"
+    options:
+      - text: 'Modularity is a code-structure discipline, not a deployment topology — starting with 14 microservices before understanding domain boundaries imposes massive operational overhead and locks in bad API seams'
+      - text: 'Microservices cannot be deployed by 6 engineers because Kubernetes requires 100 engineers'
+        misconceptionTag: k8s-headcount-rule
+        followUp:
+          prompt: 'You can get clean module boundaries inside ONE deployable binary (a modular monolith). What is the real cost of splitting into 14 services before the domain stabilizes?'
+          options:
+            - 'High operational overhead (CI/CD, tracing, network failures) plus expensive cross-service refactors when early domain boundaries turn out wrong'
+            - 'Kubernetes refuses to run'
+          correct: 0
+      - text: 'A monolith cannot scale horizontally behind a load balancer'
+        misconceptionTag: monolith-no-horizontal-scale
+        followUp:
+          prompt: 'Can you run 20 identical copies of a monolith behind a load balancer?'
+          options:
+            - 'Yes — monoliths scale horizontally easily; you only need microservices when parts must scale or deploy independently'
+            - 'No, monoliths only run on 1 machine'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS it genuinely worth extracting a service out of a healthy modular monolith?'
+      options:
+        - 'When multiple teams block each other on deploys, when one workload has radically different scaling/hardware needs (e.g., GPU inference), or when strict fault/security isolation (e.g., PCI vault) is required'
+        - 'Whenever a codebase exceeds 10,000 lines of code'
+      correct: 0
+      explanation: 'Extract services for concrete organizational, scaling, or isolation pain — not arbitrary line counts.'
+    microExplanation: 'Start with a modular monolith (MonolithFirst): get clean boundaries and ACID transactions cheaply, and split only when a real bottleneck justifies the distributed-systems tax.'
+    referenceAnchor: what-it-is
+
+  - id: mm-2
+    subskill: modular-monolith-vs-split
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Your company has a 5-year-old monolith handling web requests, billing, and video transcoding. Video transcoding spikes CPU to 100% and occasionally OOM-kills the whole app server, taking down checkout. How should you migrate safely?'
+    options:
+      - text: 'Use the Strangler Fig pattern: extract ONLY the video transcoding pipeline into an isolated worker service fed by a queue, while keeping the rest of the monolith intact'
+      - text: 'Freeze all product features for 18 months to rewrite the entire monolith into 30 microservices at once'
+        misconceptionTag: big-bang-rewrite
+        followUp:
+          prompt: 'Which part of the monolith is actually causing the pain — all 30 domains, or just video transcoding?'
+          options:
+            - 'Just video transcoding — extracting that one bounded workload via Strangler Fig fixes the OOM blast radius immediately with minimal risk'
+            - 'All 30 domains must be rewritten simultaneously'
+          correct: 0
+      - text: 'Disable checkout whenever a video is uploaded'
+        misconceptionTag: disable-core-flow
+        followUp:
+          prompt: 'How do you isolate a CPU/memory-heavy background job so it cannot crash your synchronous checkout path?'
+          options:
+            - 'Extract it into a separate deployable worker service triggered asynchronously via a message queue'
+            - 'Keep it in the same process'
+          correct: 0
+    correct: 0
+    microExplanation: 'The Strangler Fig pattern extracts one high-pain capability at a time (like CPU/memory-heavy transcoding) instead of risking a big-bang rewrite.'
+    referenceAnchor: how-it-works
+
+  # --- microservices-boundaries-and-data ---
+  - id: mb-1
+    subskill: microservices-boundaries-and-data
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A team splits Orders, Shipping, and Analytics into three microservices, but all three query the same `orders` PostgreSQL table directly. The Orders team renames `shipping_zip` to `postal_code` and deploys. What happens?'
+    options:
+      - text: 'Shipping and Analytics break in production until all three teams coordinate a lockstep deploy — proving they built a distributed monolith'
+      - text: 'PostgreSQL automatically updates the SQL queries inside Shipping and Analytics'
+        misconceptionTag: db-auto-rewrites-clients
+        followUp:
+          prompt: 'Does PostgreSQL know about SQL queries compiled inside separate service repositories? What happens when a column they select disappears?'
+          options:
+            - 'Their queries fail at runtime — shared tables couple deployments across services'
+            - 'Postgres fixes their code automatically'
+          correct: 0
+      - text: 'Nothing breaks because microservices are always decoupled by HTTP'
+        misconceptionTag: microservices-magically-decoupled
+        followUp:
+          prompt: 'They bypassed HTTP and coupled directly to the underlying database table! How should Shipping and Analytics read order data instead?'
+          options:
+            - 'Through Orders service APIs or published domain events, keeping the `orders` schema private to Orders'
+            - 'By sharing the database password'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If each service owns its own database, how can an Analytics or Search service answer queries that span Orders and Users without doing slow cross-service API joins on every request?'
+      options:
+        - 'Each service publishes domain events (e.g., to Kafka) and the Search/Analytics service builds its own read-optimized projection (CQRS / materialized view)'
+        - 'Give Search direct read-write access to every service database'
+      correct: 0
+      explanation: 'Event-driven read projections keep write schemas decoupled while still serving fast cross-domain queries.'
+    microExplanation: 'Database-per-service is mandatory for independent deploys; share data via versioned APIs or asynchronous domain events, never shared tables.'
+    referenceAnchor: how-it-works
+
+  - id: mb-2
+    subskill: microservices-boundaries-and-data
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why is a "distributed monolith" considered worse than a traditional single-process monolith?'
+    options:
+      - text: 'It retains the monolith pain (tight coupling, coordinated lockstep deploys) while adding distributed-system pain (network latency, partial failures, distributed tracing, and complex rollbacks)'
+      - text: 'Because it uses less RAM than a monolith'
+        misconceptionTag: dist-mono-less-ram
+        followUp:
+          prompt: 'Compare what you GAIN vs. what you PAY in a distributed monolith: do you get independent deploys? Do you pay network latency and partial failures?'
+          options:
+            - 'You gain NO independent deploys, yet you pay full network latency, partial failure, and operational overhead'
+            - 'You get zero network overhead'
+          correct: 0
+      - text: 'Because distributed monoliths cannot use load balancers'
+        misconceptionTag: dist-mono-no-lb
+        followUp:
+          prompt: 'What two sets of downsides combine inside a distributed monolith?'
+          options:
+            - 'Lockstep deployment coupling (from bad boundaries/shared DB) PLUS network failures and latency (from splitting over the network)'
+            - 'No load balancers'
+          correct: 0
+    correct: 0
+    microExplanation: 'A distributed monolith combines lockstep deployment coupling with network latency and partial failures — the worst of both worlds.'
+    referenceAnchor: how-it-works
+
+  # --- distributed-reliability-and-sagas ---
+  - id: dr-1
+    subskill: distributed-reliability-and-sagas
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A checkout endpoint synchronously calls 5 independent microservices in sequence. Each service has 99.9% availability (0.999). What is the composite availability of checkout, as a percentage rounded to one decimal place (e.g. 99.5)?'
+    answer: 99.5
+    unit: '%'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'For a synchronous chain of 5 independent services, multiply their availabilities: `0.999^5`.'
+      options:
+        - '99.5% (`0.999^5 ≈ 0.99501`, ~3.6 hours/month downtime)'
+        - '99.9% (same as one service)'
+        - '99.0% (`0.999^10`)'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'How do you raise checkout availability back toward 99.9% without abandoning microservices?'
+      options:
+        - 'Remove non-critical steps (like Notifications and Analytics) from the synchronous path onto an async queue, and keep the synchronous critical chain shallow with circuit breakers and fallbacks'
+        - 'Add 5 more synchronous microservices to double-check every response'
+      correct: 0
+      explanation: 'Every synchronous hop multiplies failure risk; async decoupling removes non-critical services from the availability product.'
+    microExplanation: 'Synchronous chains multiply failure probabilities (`A^k`): five 99.9% services drop composite availability to 99.5% (~3.6 hours/month downtime).'
+    referenceAnchor: worked-example
+
+  - id: dr-2
+    subskill: distributed-reliability-and-sagas
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'In a microservices e-commerce app, Orders commits a new order in its Postgres DB, then Payments fails to charge the card. Why do most teams use the Transactional Outbox + Saga pattern instead of a distributed 2-phase commit (2PC)?'
+    options:
+      - text: '2PC holds database locks across the network and blocks if the coordinator crashes; Outbox + Sagas keep each DB transaction local, guarantee event publication, and run compensating actions (like releasing inventory or cancelling the order) on failure'
+      - text: 'Because PostgreSQL does not support local ACID transactions'
+        misconceptionTag: pg-no-acid
+        followUp:
+          prompt: 'PostgreSQL supports rock-solid local ACID transactions! What goes wrong when you stretch a single locked transaction across multiple services over a network (2PC)?'
+          options:
+            - 'Locks stay held across network latency and a crashed coordinator blocks participants; local transactions + Outbox + compensating sagas stay available and decoupled'
+            - 'Nothing goes wrong'
+          correct: 0
+      - text: 'Because sagas eliminate eventual consistency and make everything strongly consistent'
+        misconceptionTag: sagas-strong-consistency
+        followUp:
+          prompt: 'Between the moment Orders writes `PENDING` and Payments charges the card, is the system strongly consistent or eventually consistent?'
+          options:
+            - 'Eventually consistent — sagas trade strict cross-service ACID for availability and local transactions with compensating actions'
+            - 'Strongly consistent'
+          correct: 0
+    correct: 0
+    microExplanation: 'Outbox + Sagas avoid cross-network 2PC locks by pairing local ACID transactions with reliable event delivery and compensating actions.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- serverless-and-hybrid-compute ---
+  - id: sh-1
+    subskill: serverless-and-hybrid-compute
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Your team deploys an AWS Lambda function triggered by SQS to process a sudden burst of 10,000 webhook events. Each Lambda opens a fresh direct TCP connection to your primary PostgreSQL database (`max_connections = 300`). What happens?'
+    options:
+      - text: 'Lambda scales to hundreds/thousands of concurrent instances in seconds, exhausts Postgres `max_connections`, and causes connection errors across both webhooks and core user traffic'
+      - text: 'PostgreSQL automatically raises `max_connections` to 10,000 with zero memory overhead'
+        misconceptionTag: pg-infinite-connections
+        followUp:
+          prompt: 'Each Postgres connection spawns a backend OS process and consumes RAM. What happens when 1,000 concurrent Lambda instances hit a DB capped at 300 connections?'
+          options:
+            - 'Postgres rejects new connections (`too many clients`), taking down core traffic unless you bound Lambda concurrency and use a connection pooler (RDS Proxy / PgBouncer)'
+            - 'Postgres silently handles 10,000 connections'
+          correct: 0
+      - text: 'SQS refuses to invoke more than 1 Lambda at a time'
+        misconceptionTag: sqs-single-lambda
+        followUp:
+          prompt: 'By default, SQS + Lambda scales out aggressively to drain bursts. What two controls protect a relational DB from serverless fan-out?'
+          options:
+            - 'Reserved/maximum concurrency limits on the function AND a managed connection pooler (PgBouncer / RDS Proxy)'
+            - 'Disabling TLS'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you have a steady 1,500 RPS API with strict p99 < 30 ms latency, why did Prime Video and similar teams move steady high-throughput workloads OFF serverless back to always-on containers?'
+      options:
+        - 'At steady high utilization, per-invocation + API Gateway + intermediate storage costs exceed always-on containers by multiples, and containers eliminate cold-start tail latency'
+        - 'Because serverless functions cannot run for more than 10 milliseconds'
+      correct: 0
+      explanation: 'Serverless wins on spiky/idle workloads; always-on containers win on steady high-throughput, low-latency workloads.'
+    microExplanation: 'Serverless instant scaling can overwhelm relational DB connection limits (fix with poolers + concurrency caps) and becomes costly at steady high load.'
+    referenceAnchor: in-the-real-world
+
+  - id: sh-2
+    subskill: serverless-and-hybrid-compute
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We want to cut our AWS bill for our steady 24/7 WebSocket chat server (200,000 persistent connections) by moving it to AWS Lambda functions.'"
+    options:
+      - text: 'FaaS functions are stateless and have strict execution timeouts (e.g., 15 min max), so they cannot hold long-lived WebSocket connections directly and are expensive for continuous 24/7 workloads'
+      - text: 'AWS Lambda cannot return JSON payloads'
+        misconceptionTag: lambda-no-json
+        followUp:
+          prompt: 'What happens to an in-memory TCP/WebSocket connection when an ephemeral serverless function freezes or hits its 15-minute execution timeout?'
+          options:
+            - 'The connection drops — persistent stateful sockets belong on always-on containers/servers (or behind a dedicated managed WebSocket gateway)'
+            - 'The connection stays open forever inside Lambda'
+          correct: 0
+      - text: 'WebSockets only work inside a monolith'
+        misconceptionTag: ws-monolith-only
+        followUp:
+          prompt: 'Why is FaaS a poor fit for 24/7 persistent connections compared to always-on container fleets?'
+          options:
+            - 'Ephemeral lifecycles, execution time limits, and higher steady-state cost vs. long-lived containers'
+            - 'WebSockets require a monolith'
+          correct: 0
+    correct: 0
+    microExplanation: 'Serverless FaaS is stateless and time-bounded; persistent connections and steady 24/7 workloads fit always-on containers.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  modular-monolith-vs-split:
+    prompt: 'Explain why most teams should start with a modular monolith (MonolithFirst) and name the concrete triggers that justify extracting a microservice later.'
+    rubric:
+      - 'Clarifies monolith is a deployment unit and a modular monolith keeps clean internal boundaries + single-DB ACID transactions'
+      - 'Names concrete split triggers: team/deploy friction, divergent scaling/hardware needs, or fault/security isolation'
+      - 'Recommends incremental Strangler Fig extraction over big-bang rewrites'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Start with a modular monolith to learn domain boundaries cheaply with ACID transactions; extract individual services via Strangler Fig only when team, scaling, or isolation pain justifies the distributed-systems tax.'
+        - 'Every new startup should launch with 20 microservices so the code stays clean.'
+        - 'Monoliths cannot be scaled horizontally behind a load balancer.'
+      correct: 0
+      explanation: 'MonolithFirst + Strangler Fig avoids premature distributed-systems overhead.'
+  microservices-boundaries-and-data:
+    prompt: 'Explain the database-per-service rule and why breaking it creates a distributed monolith.'
+    rubric:
+      - 'Explains each microservice must own its private schema and expose data only through APIs or published events'
+      - 'Explains shared tables re-couple deployments (a schema change breaks other services at runtime)'
+      - 'Defines a distributed monolith as lockstep deploy coupling PLUS network latency and partial failures'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Database-per-service keeps services independently deployable; sharing a database creates a distributed monolith that combines tight coupling with network failures.'
+        - 'Sharing one SQL database across 10 microservices is the best way to keep them decoupled.'
+        - 'Microservices automatically prevent cascading failures without timeouts or circuit breakers.'
+      correct: 0
+      explanation: 'Shared databases secretly turn microservices back into a tightly coupled distributed monolith.'
+  distributed-reliability-and-sagas:
+    prompt: 'Explain how synchronous microservice chains impact availability and latency, and how Outbox + Sagas handle cross-service consistency.'
+    rubric:
+      - 'Shows composite availability degrades exponentially across synchronous hops (`A^k`) and tail latencies add up'
+      - 'Recommends keeping critical paths shallow and moving non-critical steps to async queues'
+      - 'Explains Transactional Outbox + compensating Sagas replace fragile cross-network 2PC locks'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Five synchronous 99.9% services yield 99.5% composite availability; move non-critical work to async queues and use Transactional Outbox + compensating sagas instead of distributed 2PC.'
+        - 'Chaining 5 synchronous 99.9% services keeps composite availability at 99.9%.'
+        - 'Distributed 2-phase commit is the fastest, most available pattern for microservices.'
+      correct: 0
+      explanation: 'Synchronous hops multiply failure risk; async queues and Outbox + Sagas keep services resilient.'
+  serverless-and-hybrid-compute:
+    prompt: 'Explain when serverless (FaaS) beats always-on containers, when containers win, and the main operational pitfalls of serverless.'
+    rubric:
+      - 'Matches serverless to spiky, idle-heavy, event-driven workloads (scale to zero, pay per use)'
+      - 'Matches always-on containers to steady high-QPS, low-latency, or persistent-connection workloads'
+      - 'Calls out cold starts, execution limits, vendor lock-in, and DB connection storms (needing poolers + concurrency caps)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use containers for steady low-latency baseline traffic and serverless for spiky event-driven jobs, guarding relational DBs with connection poolers and concurrency caps.'
+        - 'Serverless is always cheaper than containers at steady 24/7 high utilization.'
+        - 'Serverless functions never experience cold starts or database connection limits.'
+      correct: 0
+      explanation: 'Hybrid architectures pair always-on containers for steady traffic with serverless for bursty event work.'
+
+capstone:
+  title: 'Evolving an e-commerce platform from monolith to hybrid architecture'
+  scenario: 'Your 45-engineer e-commerce platform runs as a Rails monolith serving 1,200 steady RPS. Three pain points have emerged: (1) checkout deploys are blocked by 4 other teams; (2) seller-uploaded product videos spike CPU and OOM-kill web servers; and (3) a once-a-week partner catalog webhook bursts to 50,000 events in 5 minutes and sits idle the rest of the week.'
+  subskills:
+    [
+      modular-monolith-vs-split,
+      microservices-boundaries-and-data,
+      distributed-reliability-and-sagas,
+      serverless-and-hybrid-compute,
+    ]
+  stages:
+    - type: choice
+      prompt: 'How should you address the video transcoding OOM crashes and the spiky weekly webhook burst without creating a distributed monolith?'
+      options:
+        - 'Extract video transcoding into an isolated container worker service fed by a queue (Strangler Fig), handle the spiky weekly webhooks with concurrency-capped serverless functions + connection pooler, and keep the core web API as a modular monolith / small set of coarse services with private schemas'
+        - 'Rewrite all 20 domains into 20 synchronous microservices sharing the original Postgres database'
+        - 'Move the steady 1,200 RPS checkout API onto AWS Lambda and leave video transcoding inside the web server'
+      correct: 0
+      explanation: 'Extract only the workloads with distinct failure/scaling profiles, keep private data boundaries, and match compute model to traffic shape.'
+    - type: numeric
+      prompt: 'If you later split checkout into a synchronous chain of 4 independent services, each with 99.9% availability, what is the composite availability as a percentage (rounded to one decimal place)?'
+      answer: 99.6
+      unit: '%'
+      tolerance: 0.05
+      explanation: '`0.999^4 = 0.996006`, or **99.6%** (~2.9 hours/month downtime) — reinforcing why non-critical steps like emails and analytics must stay asynchronous.'

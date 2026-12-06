@@ -128,11 +128,11 @@ Telemetry comes in three main signals: logs, metrics and traces. <Src id="otel-s
 
 ## Trade-offs
 
-| Signal | Answers | Cost | Watch out for |
-| --- | --- | --- | --- |
-| Logs | What happened, in detail | High at volume | Noise; secrets in logs |
-| Metrics | How much, how often, trends | Low | High-cardinality labels |
-| Traces | Where the time went in one request | Medium | Usually sampled |
+| Signal  | Answers                            | Cost           | Watch out for           |
+| ------- | ---------------------------------- | -------------- | ----------------------- |
+| Logs    | What happened, in detail           | High at volume | Noise; secrets in logs  |
+| Metrics | How much, how often, trends        | Low            | High-cardinality labels |
+| Traces  | Where the time went in one request | Medium         | Usually sampled         |
 
 - **Sampling** keeps tracing affordable, but you may miss the rare slow request; tail-based sampling keeps the interesting ones. <Src id="otel-traces" />
 - **Vendor-neutral instrumentation** such as OpenTelemetry lets you change backends without rewriting code. <Src id="otel-obs" />

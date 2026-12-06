@@ -1,0 +1,391 @@
+module: availability-patterns
+
+subskills:
+  - id: active-passive-and-standby
+    title: Active-passive failover & standby modes
+    sectionAnchor: how-it-works
+    intro: 'Active-passive failover monitors heartbeats between an active server and a standby; when heartbeats stop, the standby promotes and takes over traffic. RTO depends on hot vs. warm vs. cold standby, and split-brain is prevented via quorum consensus + fencing.'
+  - id: active-active-and-headroom
+    title: Active-active & static-stability headroom
+    sectionAnchor: how-it-works
+    intro: 'Active-active serves live traffic across all pools simultaneously, eliminating idle hardware—but requires shared-state coordination and pre-provisioned `N + 1` headroom (<= 50% peak utilization across 2 zones) so losing one pool never cascades into total overload.'
+  - id: availability-math-and-nines
+    title: Nines, error budgets & series/parallel math
+    sectionAnchor: worked-example
+    intro: 'Availability is measured in nines (four 9s = ~52.6 min/year). Serial dependencies multiply downward (`A1 × A2`), while independent parallel redundancy increases availability (`1 - (1 - A1)(1 - A2)`). Decouple non-critical calls off the critical path.'
+  - id: correlated-failures-and-rpo
+    title: Correlated failures, RTO & RPO trade-offs
+    sectionAnchor: trade-offs
+    intro: 'Parallel math assumes independent failures; real outages come from correlated failure domains (bad deploys, shared AZ, single DB). Pair hot standby (low RTO) with synchronous replication (`RPO = 0`) when data loss on crash is unacceptable.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [active-passive-and-standby]
+    prompt: 'In active-passive failover, what primarily determines how long clients experience downtime after the active server dies?'
+    options:
+      - 'Only the programming language of the web server'
+      - 'Heartbeat failure detection time plus whether the passive server is in hot, warm, or cold standby'
+      - 'The number of rows in the database'
+      - 'Active-passive failover always has zero downtime'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [availability-math-and-nines]
+    prompt: 'Four independent microservices sit in sequence on a checkout request path, each with 99.9% availability. What happens to the overall availability of checkout?'
+    options:
+      - 'It stays at 99.9%'
+      - 'It rises to 99.9999%'
+      - 'It drops to roughly 99.6% because serial availabilities multiply (`0.999^4`)'
+      - 'It drops to 50%'
+    correct: 2
+  - id: diag-3
+    difficulty: hard
+    subskills: [active-active-and-headroom, correlated-failures-and-rpo]
+    prompt: 'You run two active-active regions at 75% peak CPU each, backed by a single primary database in Region A. Why does this design fail BOTH static stability and parallel availability?'
+    options:
+      - 'If Region A fails, Region B gets hit with 150% load (cascading overload) AND the single primary DB in Region A is a serial SPOF that caps overall availability'
+      - 'Because active-active requires 100% CPU utilization to work'
+      - 'Because two regions cannot share DNS'
+      - "Because Region B automatically clones Region A's CPU"
+    correct: 0
+
+probes:
+  # --- active-passive-and-standby ---
+  - id: ap-1
+    subskill: active-passive-and-standby
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'In an active-passive database setup, the network link carrying heartbeats between Active and Passive breaks, even though Active is still healthy and serving clients. Without quorum consensus or fencing, what happens?'
+    options:
+      - text: 'Passive stops receiving heartbeats, assumes Active is dead, and promotes itself—creating split-brain where both nodes accept conflicting writes'
+      - text: 'Both nodes shut down cleanly with zero data conflict'
+        misconceptionTag: auto-clean-shutdown
+        followUp:
+          prompt: "Passive only sees 'no heartbeats arrived.' Without a quorum or fencing mechanism, how can Passive tell the difference between a dead Active and a cut heartbeat cable?"
+          options:
+            - 'It cannot—so Passive promotes itself while Active is still writing (split-brain)'
+            - 'TCP heartbeats magically detect cable cuts vs. crashes'
+          correct: 0
+      - text: 'Clients automatically merge conflicting SQL writes'
+        misconceptionTag: clients-merge-sql
+        followUp:
+          prompt: 'Standard SQL clients do not merge dual-primary conflicts. What failure mode occurs when two nodes both believe they are the sole active primary?'
+          options:
+            - 'Split-brain data divergence; prevented by consensus quorums + fencing (STONITH / fencing tokens)'
+            - 'Normal load balancing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If hot standby cuts failover RTO from 30 minutes down to 10 seconds, why would any team ever choose warm or cold standby?'
+      options:
+        - 'Cost—hot standby keeps duplicate production-sized hardware running idle 24/7, whereas non-critical internal tools or disaster-recovery tiers with an hour-long RTO can save money with warm or cold standby'
+        - 'Because hot standby cannot be used with relational databases'
+      correct: 0
+      explanation: 'Match standby warmth to the business RTO and budget—hot standby for 99.99% user-facing APIs, warm/cold for lower-tier DR.'
+    microExplanation: 'Heartbeats alone cannot distinguish a crashed active from a network partition; prevent split-brain with consensus quorums and fencing.'
+    referenceAnchor: how-it-works
+
+  - id: ap-2
+    subskill: active-passive-and-standby
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does manual failover (paging an on-call engineer at 3 a.m. to run a promotion script) make a **99.99% (four 9s)** SLA nearly impossible to sustain?'
+    options:
+      - text: 'Four 9s allows only ~52.6 minutes of downtime per year (~4.4 min/month); waking up, diagnosing, and manually failing over takes 15–30 minutes per incident, burning half the annual budget in one event'
+      - text: 'Manual scripts are not allowed by Linux'
+        misconceptionTag: manual-scripts-disallowed
+        followUp:
+          prompt: 'How many minutes of downtime per year does 99.99% allow, and how long does a human on-call response typically take?'
+          options:
+            - 'Only ~52.6 min/year—human response (15–30 min) eats the budget immediately, so automated health checks and failover are required'
+            - 'Over 24 hours/year'
+          correct: 0
+      - text: 'Because manual failover always deletes backups'
+        misconceptionTag: manual-deletes-backups
+        followUp:
+          prompt: "The main issue isn't deleting backups—it's human reaction time versus a 52.6-minute/year downtime budget. What replaces manual failover for four 9s?"
+          options:
+            - 'Automated health checking and quorum-backed failover completing in seconds'
+            - 'Longer pager rings'
+          correct: 0
+    correct: 0
+    microExplanation: 'Four 9s allows only ~52.6 min/year (~4.4 min/month), making automated detection and failover mandatory.'
+    referenceAnchor: worked-example
+
+  # --- active-active-and-headroom ---
+  - id: aa-1
+    subskill: active-active-and-headroom
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We run active-active across 2 Availability Zones, each at 80% peak CPU utilization, so if AZ-1 fails, AZ-2 will seamlessly absorb all traffic while autoscaling spins up new VMs.'"
+    options:
+      - text: 'AZ-2 will immediately be hit with 160% load and collapse before autoscaling finishes (and cloud control planes are often degraded during AZ outages); static stability requires keeping a 2-AZ fleet at <= 50% peak utilization'
+      - text: 'Active-active cannot run across 2 Availability Zones'
+        misconceptionTag: no-2az-active-active
+        followUp:
+          prompt: "2-AZ active-active works great—IF each AZ has spare headroom. If AZ-2 is already at 80% CPU and AZ-1's 80% load shifts onto it, what happens immediately?"
+          options:
+            - 'AZ-2 hits 160% demand and suffers cascading overload before autoscaling can react'
+            - 'AZ-2 stays at 80%'
+          correct: 0
+      - text: 'Load balancers refuse to route traffic to AZ-2'
+        misconceptionTag: lb-refuses-az2
+        followUp:
+          prompt: "The load balancer WILL route traffic to AZ-2—that's precisely the problem! Why can't AZ-2 survive receiving 2x traffic when it's already at 80%?"
+          options:
+            - 'Lack of pre-provisioned N + 1 headroom (static stability requires <= 50% peak load per AZ in a 2-AZ setup)'
+            - 'DNS blocks the traffic'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you spread that same fleet across **3 Availability Zones** instead of 2, how does static-stability headroom improve your hardware efficiency?'
+      options:
+        - 'Each AZ can safely run up to ~66% peak utilization (instead of 50%), because losing 1 of 3 zones shifts its load across 2 surviving zones (only +50% load per survivor instead of +100%)'
+        - 'You can run all 3 AZs at 100% utilization'
+      correct: 0
+      explanation: 'Moving from 2 AZs to 3 AZs lowers the static-stability over-provisioning tax from 100% extra capacity down to 50%.'
+    microExplanation: 'Static stability means pre-provisioning `N + 1` headroom (<= 50% in 2 AZs, <= 66% in 3 AZs) so failover never depends on emergency autoscaling.'
+    referenceAnchor: how-it-works
+
+  - id: aa-2
+    subskill: active-active-and-headroom
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Why is active-active straightforward for stateless API servers behind a load balancer, yet far harder for a relational database?'
+    options:
+      - text: 'Stateless servers hold no durable per-user state so any pool can serve any request independently; active-active databases must replicate concurrent writes across sites and resolve write conflicts or pay cross-region synchronous commit latency'
+      - text: 'Relational databases cannot bind to IP addresses'
+        misconceptionTag: db-no-ip
+        followUp:
+          prompt: 'What happens if User 1 withdraws $100 in US-East and simultaneously withdraws $100 in EU-West on two active-active database primaries?'
+          options:
+            - 'Concurrent writes can conflict or double-spend unless coordinated synchronously or merged with conflict resolution'
+            - 'Nothing—databases are stateless'
+          correct: 0
+      - text: 'Stateless API servers cannot run in two regions'
+        misconceptionTag: stateless-no-multi-region
+        followUp:
+          prompt: 'Stateless servers are the EASIEST tier to run active-active across regions. What makes databases uniquely hard in active-active?'
+          options:
+            - 'Synchronizing mutable shared state and resolving concurrent write conflicts across regions'
+            - 'CPU speed'
+          correct: 0
+    correct: 0
+    microExplanation: 'Stateless compute scales active-active trivially; stateful databases face multi-primary conflict resolution or cross-region sync latency.'
+    referenceAnchor: how-it-works
+
+  # --- availability-math-and-nines ---
+  - id: am-1
+    subskill: availability-math-and-nines
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'A service commits to a **99.99% (four 9s)** availability SLA over a 365-day year (525,600 minutes). Roughly how many minutes of total downtime per year are allowed?'
+    answer: 52.6
+    unit: 'minutes'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Calculate `525,600 minutes × (1 - 0.9999) = 525,600 × 0.0001`.'
+      options:
+        - 'About 52.6 minutes per year'
+        - 'About 8 hours 45 minutes per year (that is 99.9%, three 9s)'
+        - 'About 5.26 minutes per year (that is 99.999%, five 9s)'
+      correct: 0
+    microExplanation: '99.9% ≈ 8.76 h/yr; 99.99% ≈ 52.6 min/yr; 99.999% ≈ 5.26 min/yr—each extra 9 divides allowed downtime by 10.'
+    referenceAnchor: worked-example
+
+  - id: am-2
+    subskill: availability-math-and-nines
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: "Your checkout endpoint currently calls `Auth -> Payment -> Inventory -> Recommendations` synchronously in series. Each service is `99.9%` available (`0.999^4 ≈ 99.6%`). What is the highest-leverage architectural change to remove Recommendations from dragging down checkout's availability?"
+    options:
+      - text: 'Wrap Recommendations in a short timeout and circuit breaker with a graceful fallback (returning an empty list on failure), removing it from the serial critical path'
+      - text: 'Make Recommendations synchronous with a 60-second retry loop'
+        misconceptionTag: long-retry-critical-path
+        followUp:
+          prompt: 'If Recommendations is down for 10 minutes, a 60-second retry loop blocks every checkout request for a minute and fails it. Does checkout actually NEED product recommendations to charge a card?'
+          options:
+            - 'No—degrade gracefully with a fast timeout + fallback so Recommendations is no longer a serial dependency'
+            - 'Yes—block all payments until recommendations recover'
+          correct: 0
+      - text: 'Merge all four services into a single un-replicated server'
+        misconceptionTag: single-server-merge
+        followUp:
+          prompt: 'How do you stop a non-critical feature from multiplying downward in your serial availability formula?'
+          options:
+            - 'Decouple it from the critical path using timeouts, circuit breakers, and graceful fallbacks (or async queues for writes)'
+            - 'Put everything on one single machine'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What if a downstream service is a write side effect—like sending an order-confirmation email after checkout? How do you remove it from the serial availability chain?'
+      options:
+        - 'Publish an `OrderPlaced` event to a durable message queue (or outbox) asynchronously so an email-provider outage never blocks checkout'
+        - 'Call the SMTP server synchronously inside the database transaction'
+      correct: 0
+      explanation: 'Decouple non-critical reads with timeouts + fallbacks, and decouple non-critical writes with async queues.'
+    microExplanation: 'Every synchronous serial hop lowers availability; isolate non-critical reads with fallbacks and non-critical writes with async queues.'
+    referenceAnchor: worked-example
+
+  # --- correlated-failures-and-rpo ---
+  - id: cf-1
+    subskill: correlated-failures-and-rpo
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Two `99.9%` servers in parallel mathematically yield `99.9999%` (`1 - 0.001^2`), yet in production the service still only achieves `99.9%`. Why?'
+    options:
+      - text: 'Correlated failures violate the independence assumption—both servers share the same bad deploy/config push, the same AZ power/network, or a single downstream 99.9% database in series'
+      - text: 'Because parallel availability is calculated by multiplying `0.999 × 0.999`'
+        misconceptionTag: confused-series-parallel
+        followUp:
+          prompt: '`0.999 × 0.999` is the SERIES formula. The parallel formula `1 - (1 - A)^2` gives 99.9999% ONLY IF the two servers fail independently. What makes both fail at the exact same moment in real life?'
+          options:
+            - 'Shared failure domains: simultaneous buggy deploys, same rack/AZ outage, or a single shared database in series'
+            - 'Math errors'
+          correct: 0
+      - text: 'Because servers cannot run in parallel behind a load balancer'
+        misconceptionTag: no-parallel-lb
+        followUp:
+          prompt: 'Servers DO run in parallel behind load balancers—why do real outages still knock out both copies together?'
+          options:
+            - 'Correlated failures (bad config push, shared AZ/power, or a shared serial SPOF)'
+            - 'Load balancers block parallel traffic'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'How do teams protect against a buggy code deploy acting as a correlated failure across all 3 Availability Zones simultaneously?'
+      options:
+        - 'Use staged canary rollouts (1% -> 10% -> 50% -> 100%, one AZ/region at a time) with automated rollback on 5xx spikes so a bad release is caught before touching every zone'
+        - 'Deploy to all 3 AZs simultaneously at 2 a.m.'
+      correct: 0
+      explanation: 'Hardware isolation across AZs means nothing if your CI/CD pipeline pushes a broken config to all AZs at the exact same second.'
+    microExplanation: 'Parallel math only holds for independent failures; eliminate correlated failures with multi-AZ isolation, canary rollouts, and zero serial SPOFs.'
+    referenceAnchor: how-it-works
+
+  - id: cf-2
+    subskill: correlated-failures-and-rpo
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: "A payments database runs active-passive across two AZs using **asynchronous replication** (average lag: 200 ms) and automated hot-standby failover (takes 15 seconds). The primary's power supply explodes. What are the approximate **RTO** and **RPO**?"
+    options:
+      - text: 'RTO ≈ 15 seconds of write downtime, and RPO ≈ 200 ms (writes committed on the primary during the last 200 ms before crash are lost); achieving RPO = 0 requires synchronous replication'
+      - text: 'RTO = 0 and RPO = 0 because the standby is hot'
+        misconceptionTag: hot-standby-zero-rpo
+        followUp:
+          prompt: 'Hot standby shrinks downtime (RTO) to ~15 seconds, but if replication was ASYNCHRONOUS with 200 ms lag, did the standby receive the last 200 ms of commits before the primary died?'
+          options:
+            - 'No—RPO is ~200 ms of potential data loss; only synchronous replication gives RPO = 0'
+            - 'Yes—hot standby automatically recovers un-replicated disk writes'
+          correct: 0
+      - text: 'RTO ≈ 200 ms and RPO ≈ 15 seconds'
+        misconceptionTag: swapped-rto-rpo
+        followUp:
+          prompt: 'Remember: RTO = Recovery TIME (downtime length), RPO = Recovery POINT (data-loss window). Which is 15 seconds and which is 200 ms?'
+          options:
+            - 'RTO (downtime) ≈ 15 seconds; RPO (data loss) ≈ 200 ms'
+            - 'RTO ≈ 200 ms; RPO ≈ 15 seconds'
+          correct: 0
+    correct: 0
+    microExplanation: 'Standby warmth controls RTO (downtime); sync vs. async replication controls RPO (data loss).'
+    referenceAnchor: how-it-works
+
+teachIt:
+  active-passive-and-standby:
+    prompt: 'Explain active-passive failover, how hot/warm/cold standby affects RTO, and how split-brain is prevented.'
+    rubric:
+      - 'Explains active serves traffic while passive monitors heartbeats and takes over on failure'
+      - 'Distinguishes hot (seconds), warm (minutes), and cold (tens of min–hours) standby impact on RTO'
+      - 'Explains split-brain risk on heartbeat partition and prevention via consensus quorum + fencing (STONITH/tokens)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Active-passive relies on heartbeats to trigger failover, standby warmth sets RTO, and consensus + fencing prevent split-brain if only the heartbeat link breaks.'
+        - 'Cold standby fails over in under 1 second.'
+        - 'Heartbeats alone mathematically prevent split-brain.'
+      correct: 0
+      explanation: 'Heartbeats cannot distinguish a dead primary from a partitioned one; fencing and quorum consensus prevent split-brain.'
+  active-active-and-headroom:
+    prompt: 'Explain active-active failover and why static-stability headroom (`N + 1`) is essential.'
+    rubric:
+      - 'Explains all active pools serve live traffic simultaneously, avoiding idle hardware'
+      - 'Explains static-stability headroom: keep 2-AZ/region pools at <= 50% peak utilization (or 3-AZ at <= 66%) so losing one pool never causes cascading overload'
+      - 'Notes active-active is easy for stateless tiers but complex for stateful databases'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'In a 2-zone active-active setup, keep each zone at or below 50% peak load (static stability) so losing one zone does not overload the survivor while waiting for autoscaling.'
+        - 'Running 2 active-active regions at 85% CPU each safely survives a full region outage.'
+        - 'Active-active eliminates the need for database replication.'
+      correct: 0
+      explanation: 'Without pre-provisioned headroom, shifting 100% of traffic onto a survivor running at 85% causes immediate cascading failure.'
+  availability-math-and-nines:
+    prompt: 'Explain how availability combines in series vs. in parallel and how to reach a 99.99% target.'
+    rubric:
+      - 'Translates 99.99% into ~52.6 minutes/year (~4.4 min/month) downtime budget'
+      - 'States series formula (`A1 × A2`, lowers total) vs. parallel formula (`1 - (1 - A1)(1 - A2)`, raises total)'
+      - 'Explains removing non-critical dependencies from the serial chain via timeouts/fallbacks and async queues'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Components in series multiply downward, while independent redundant components in parallel raise availability; 99.99% allows ~52.6 min/year.'
+        - 'Adding more synchronous microservices in series increases overall availability.'
+        - '99.99% allows 8 hours and 45 minutes of downtime per year.'
+      correct: 0
+      explanation: '8h 45m/year is three 9s (99.9%); every extra serial dependency reduces total availability.'
+  correlated-failures-and-rpo:
+    prompt: 'Explain why correlated failures break theoretical parallel math, and distinguish RTO from RPO during database failover.'
+    rubric:
+      - 'Explains correlated failures (bad deploys, shared AZ/power, shared serial DB) violate independence in `1 - (1 - A)^2`'
+      - 'Recommends multi-AZ isolation and staged canary rollouts to bound blast radius'
+      - 'Distinguishes RTO (downtime duration, driven by standby warmth + automation) from RPO (data-loss window, driven by sync vs. async replication)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Isolate failure domains (multi-AZ + canary deploys) to prevent correlated outages, and pair automated hot standby (low RTO) with synchronous replication (`RPO = 0`) when zero data loss is required.'
+        - 'Two servers in the same rack receiving the same deploy simultaneously fail independently.'
+        - 'Hot standby with async replication guarantees `RPO = 0`.'
+      correct: 0
+      explanation: 'Async replication always carries `RPO > 0` risk on sudden primary crash, even with a hot standby.'
+
+capstone:
+  title: 'Hardening a checkout platform to four 9s (99.99%)'
+  scenario: 'You are upgrading a single-AZ e-commerce checkout platform (`LB -> API -> Primary DB -> Email Service`, each 99.9% available) to meet a strict 99.99% availability SLA with zero lost orders (`RPO = 0`).'
+  subskills:
+    [
+      active-passive-and-standby,
+      active-active-and-headroom,
+      availability-math-and-nines,
+      correlated-failures-and-rpo,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'First, establish your annual error budget: roughly how many minutes of total downtime per year does a 99.99% SLA allow?'
+      answer: 52.6
+      unit: 'minutes'
+      tolerance: 0.05
+      explanation: '`525,600 min/yr × 0.0001 ≈ 52.6 minutes/year` (~4.4 minutes/month).'
+    - type: choice
+      prompt: 'You deploy the stateless Checkout API active-active across 2 Availability Zones, and you want it to survive a sudden complete AZ outage without depending on cloud autoscaling. What maximum peak CPU utilization should you plan per AZ, and what should you do with the synchronous Email Service call?'
+      options:
+        - 'Cap each AZ at <= 50% peak utilization (static stability) so 1 survivor absorbs 100% load immediately, and decouple Email Service via a durable async queue so email outages never block checkout'
+        - 'Run each AZ at 85% peak utilization to save money and keep Email Service synchronous with 30-second retries'
+        - "Keep the API in 1 AZ and double the Email Service's CPU"
+      correct: 0
+      explanation: 'Static stability (`<= 50%` across 2 AZs) prevents cascading overload on AZ failure, and async queues remove non-critical writes from the serial chain.'
+    - type: choice
+      prompt: 'Finally, how should you configure the Postgres database failover to guarantee `RPO = 0` (zero lost orders) AND keep failover downtime well within your 52.6-minute/year budget without split-brain?'
+      options:
+        - 'Multi-AZ active-passive hot standby with synchronous replication (`RPO = 0`), automated quorum-backed failover (`RTO < 30s`), and storage/STONITH fencing'
+        - 'Single-AZ cold standby restored manually from nightly S3 backups'
+        - 'Multi-AZ hot standby with asynchronous replication and manual 3 a.m. failover'
+      correct: 0
+      explanation: 'Synchronous Multi-AZ replication guarantees `RPO = 0`, automated hot standby keeps `RTO` to seconds, and quorum + fencing prevent split-brain.'
