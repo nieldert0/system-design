@@ -1,6 +1,7 @@
 ---
 slug: handling-failure
 title: Timeouts, retries and idempotency
+socratic: true
 section: availability
 readFirst:
   - availability-patterns
@@ -93,6 +94,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RetryIdempotencyFlow from '#lib/diagrams/RetryIdempotencyFlow.svelte';
 </script>
 
@@ -171,6 +174,15 @@ A checkout service at **500 requests/s** calls a payment API. Normally the payme
 
 **Step 2, add a 250 ms timeout.** Now each stuck call frees its thread after 250 ms: 500 × 0.25 = 125 threads busy. That fits in the pool of 200. Checkout stays up and returns "payment unavailable, try again" quickly. In normal times, only calls slower than 250 ms, well under 0.1%, time out by mistake.
 
+<Checkpoint
+	prompt="The mobile app, checkout and the payment database client each retry 3 times (4 attempts each). In the worst case, how many database calls can one user tap cause?"
+	answer={64}
+	unit="calls"
+	tolerance={0.01}
+	nudge="Retries at stacked layers multiply rather than add: each attempt at one layer triggers a full set of attempts below it."
+	explanation="4 × 4 × 4 = 64 calls per tap, so 500 requests a second can become 32,000 database calls a second."
+/>
+
 **Step 3, add naive retries everywhere.** The mobile app retries 3 times, checkout retries 3 times, and the payment API's own database client retries 3 times. During the stall, one user tap can cause 4 × 4 × 4 = **64** database calls, and 500 requests/s becomes up to **32,000 calls/s** on a database that normally sees 500. It will not recover while that continues.
 
 **Step 4, retry at one layer, with backoff, jitter and a budget.** Only checkout retries, at most 2 times, with full jitter on a 100 ms base (first retry waits 0 to 100 ms, second 0 to 200 ms), and a retry budget of 10%. The payment API now sees at most 500 × 1.1 = **550 calls/s**. A short blip, such as a 2-second leader election in the payment database, is absorbed: most retries land after it ends.
@@ -218,23 +230,43 @@ A checkout service at **500 requests/s** calls a payment API. Normally the payme
 
 ### Is exactly-once delivery possible?
 
+<FollowUpProbe>
+
 Not over an unreliable network: a sender cannot tell a lost message from a lost acknowledgement, so it must either risk sending twice or risk losing it. What systems offer is exactly-once *effect*: at-least-once delivery plus an idempotent receiver that deduplicates by key. Kafka's "exactly-once" is this idea applied inside Kafka, with transactional writes and idempotent producers.
+
+</FollowUpProbe>
 
 ### How long should you keep idempotency keys?
 
+<FollowUpProbe>
+
 Long enough to cover every retry a client could reasonably make, plus margin. Stripe uses 24 hours. Keep them in the same database as the data they protect so they commit together, and expire old rows with a TTL or a nightly delete. A key reused after expiry is treated as a new request, so clients should not retry a day later.
+
+</FollowUpProbe>
 
 ### What is the difference between a timeout and a circuit breaker?
 
+<FollowUpProbe>
+
 A timeout bounds one call. A circuit breaker looks across many calls and decides to stop making them. With only timeouts, every request during an outage still waits the full timeout; with a breaker, after the first few failures the rest fail in microseconds.
+
+</FollowUpProbe>
 
 ### Where do you put retries: the client, a sidecar, or the server?
 
+<FollowUpProbe>
+
 At one layer, as close to the failure as is practical, and usually the one with the most context, such as the service that knows the operation is idempotent. If a service mesh retries, application code should not also retry the same call. Browsers and mobile apps should retry rarely and with long backoff, because there are millions of them.
+
+</FollowUpProbe>
 
 ### What is a bulkhead?
 
+<FollowUpProbe>
+
 Separate pools of threads or connections per dependency, named after the walls in a ship's hull. If the recommendations service hangs, it can only exhaust its own pool of 20 threads, not the 200 that checkout needs for payments.
+
+</FollowUpProbe>
 
 ## Go deeper
 
