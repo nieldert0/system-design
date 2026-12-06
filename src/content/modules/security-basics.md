@@ -1,6 +1,7 @@
 ---
 slug: security-basics
 title: Security basics
+socratic: true
 section: security
 readFirst:
   - http-https-tls
@@ -119,6 +120,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TransitVsRest from '#lib/diagrams/TransitVsRest.svelte';
 </script>
 
@@ -163,6 +167,31 @@ Never store passwords in plain text, encrypted with a key, or hashed with a fast
 
 Every user, service and process gets only the access it needs, and no more. The reporting service connects with a read-only database user; the image resizer can read one bucket and write another; engineers use personal accounts with short-lived elevated access instead of a shared root login. The goal is to shrink the **blast radius**, the amount of damage one compromised account or one bug can cause. <Src id="wiki-lp" />
 
+<SocraticStep
+	label="Find the hole"
+	prompt="Your API gateway checks every request for a valid session token. Behind it, `GET /invoices/:id` loads the invoice by ID and returns it. A logged-in user changes the ID in the URL and downloads other customers' invoices. Which check is missing?"
+	options={[
+		'The gateway should reject tokens issued to other users',
+		'The service must check this invoice belongs to the caller',
+		'Invoice IDs should be encrypted inside the URL instead'
+	]}
+	correct={1}
+	nudge="The token is valid and belongs to a real, logged-in user. Who ever compared that user to the invoice’s owner?"
+	devilsAdvocate={{
+		prompt: 'A teammate proposes random UUIDs instead of sequential IDs, and says that fixes it. Does it?',
+		options: [
+			'Yes; nobody can guess a random 128-bit ID',
+			'No; IDs leak through links, logs and shares'
+		],
+		correct: 1,
+		note: 'Unguessable IDs make enumeration harder, which is a fine extra layer, but an ID that leaks still opens the record. The ownership check is the fix.'
+	}}
+>
+
+This is an insecure direct object reference. The gateway can only say who the caller is; it does not know who owns invoice 1002. Every service that loads a record by ID must check that the caller may see that specific record, for example `WHERE id = ? AND customer_id = ?`. <Src id="owasp-top10" />
+
+</SocraticStep>
+
 ### Manage secrets
 
 API keys, database passwords and signing keys never go in source code, [container images](/modules/docker) or front-end bundles. Load them at run time from a secrets manager, give each one an owner, and rotate them on a schedule and immediately after any suspected leak. Better still, use short-lived credentials that the platform issues per service, so there is no long-lived secret to leak in the first place. <Src id="owasp-secrets" />
@@ -183,6 +212,15 @@ No single control is perfect, so you layer them, and an attacker has to beat eve
 A consumer app has **10 million users**. An attacker finds an SQL injection bug in an old search endpoint and dumps the `users` table. Let us replay the breach under two designs.
 
 **Design A: unsalted SHA-256.** A single modern GPU computes on the order of **20 billion SHA-256 hashes a second**. Because there is no salt, the attacker hashes each guess once and compares it against all 10 million rows at once.
+
+<Checkpoint
+	prompt="Every 8-character password of lowercase letters and digits is 36⁸ ≈ 2.8 × 10¹² guesses. At 2 × 10¹⁰ SHA-256 hashes a second on one GPU, how many seconds to try them all?"
+	answer={140}
+	unit="s"
+	tolerance={0.05}
+	nudge="Divide the number of guesses by the guesses per second."
+	explanation="2.8 × 10¹² ÷ 2 × 10¹⁰ = 140 seconds, and with no salt that cracks every such user at once. bcrypt at cost 12 makes it 60 years per user."
+/>
 
 - Every 8-character password made of lowercase letters and digits: 36⁸ ≈ 2.8 × 10¹² guesses. At 2 × 10¹⁰ a second that is about **140 seconds**, and it cracks every user with such a password simultaneously.
 - A list of the 100 million most common leaked passwords takes well under a second. Typically a large share of accounts fall in the first hour.
@@ -239,23 +277,43 @@ The difference is about a factor of 10⁷ in attacker cost, from one design deci
 
 ### Encryption at rest is on. Why isn't the data safe?
 
+<FollowUpProbe>
+
 Because disk encryption is transparent to anything running with the application's permissions. If an attacker gets SQL injection or the app's credentials, the database decrypts rows for them like any other query. Encryption at rest protects lost hardware, leaked snapshots and backups. Against application-level attacks you need input safety, least privilege, and for the most sensitive fields (card numbers, national IDs) application-level encryption or tokenisation, where the stored value is a meaningless placeholder that only one narrow service can map back to the real data.
+
+</FollowUpProbe>
 
 ### How do services authenticate to each other?
 
+<FollowUpProbe>
+
 Use mutual TLS, where each service has a certificate identifying it, issued and rotated automatically by a service mesh or internal certificate authority, or signed short-lived tokens issued by a central identity service. Avoid shared static API keys between services: they spread, rarely rotate, and do not say which service made a call.
+
+</FollowUpProbe>
 
 ### How do you rotate a secret without downtime?
 
+<FollowUpProbe>
+
 Support two valid versions at once. Issue the new secret, deploy services that accept both old and new, switch callers to the new one, confirm nothing uses the old one (logs help), then revoke it. For signing keys, publish the new public key before signing with it, so verifiers already know it. Dynamic secrets with short leases avoid manual rotation entirely.
+
+</FollowUpProbe>
 
 ### How do you defend against DDoS?
 
+<FollowUpProbe>
+
 In layers. A CDN or <Term id="anycast">anycast</Term> network soaks up volumetric floods far from your servers. A WAF and per-IP and per-account rate limits handle application-level floods, which look like real requests. Autoscaling buys time but costs money, so cap it. Make expensive endpoints, such as search and login, cheap to reject early, before they touch the database.
+
+</FollowUpProbe>
 
 ### What do you log, and what must you never log?
 
+<FollowUpProbe>
+
 Log who did what, when, from where, and whether it was allowed: user ID, action, object ID, outcome, IP and request ID. Never log passwords, full tokens, session cookies, card numbers or secrets, and mask personal data. Ship audit logs to storage the application cannot modify, so an attacker cannot cover their tracks.
+
+</FollowUpProbe>
 
 ## Go deeper
 

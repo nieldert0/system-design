@@ -1,6 +1,7 @@
 ---
 slug: authentication-and-authorization
 title: Authentication and authorization
+socratic: true
 section: security
 readFirst:
   - security-basics
@@ -149,6 +150,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import OAuthCodeFlow from '#lib/diagrams/OAuthCodeFlow.svelte';
 	import TokenAuthFlow from '#lib/diagrams/TokenAuthFlow.svelte';
 </script>
@@ -188,6 +192,31 @@ In a typical token flow, the client logs in at the auth server and gets back a s
 
 <TokenAuthFlow />
 
+<SocraticStep
+label="Design safe token revocation"
+prompt="A banking API issues stateless JWT access tokens that expire in 30 days, so users rarely hit the auth server. A user reports their phone stolen and clicks log out of all devices. Why does this fail, and what fixes it?"
+options={[
+'The token stays valid until it expires in 30 days; use short-lived access tokens with revocable refresh tokens',
+'The phone keeps its copy of the token; push a remote wipe so the app deletes it from local storage',
+'Logout only clears the web session; sign the JWT with a per-device key and rotate that key on logout'
+]}
+correct={0}
+nudge="Services verify the JWT locally from its signature and `exp`, without calling the auth server. How long does the thief keep access?"
+devilsAdvocate={{
+		prompt: 'If every request also checks a Redis deny list of revoked token IDs, have you reinvented sessions?',
+		options: [
+			'Partly: it costs a lookup, but the list holds only revoked tokens until expiry, small enough to cache',
+			'No: a deny list check is still stateless, since Redis is not part of the token itself'
+		],
+		correct: 0,
+		note: 'If you need instant revocation on every endpoint of a single web app, plain server sessions may be simpler than JWTs plus a deny list.'
+	}}
+>
+
+Long-lived stateless JWTs are a classic mistake. Keep access tokens short (5 to 15 minutes), store refresh tokens server-side with rotation so they can be revoked, and keep a small deny list (`jti`, or a user’s revoked-before time) for cases where even minutes are too long. <Src id="owasp-jwt" />
+
+</SocraticStep>
+
 ### OAuth 2.0
 
 **<Term id="oauth">OAuth 2.0</Term>** solves a different problem: letting a user grant an app limited access to their data on another service without giving that app their password. A scheduling app wants to read your Google Calendar; you approve it at Google, and the app receives a token that can only read calendars. In the authorization code flow: <Src id="wiki-oauth" />
@@ -214,11 +243,45 @@ Mobile and single-page apps cannot keep a client secret, so they add <Term id="p
 
 Whatever the model, the check has to be against the **specific object**: not "may this user read invoices?" but "may this user read invoice 1043?" Broken access control is number one in the OWASP Top 10. <Src id="owasp-top10" />
 
+<SocraticStep
+label="Catch broken object-level authorization"
+prompt="The gateway verifies the JWT and checks `role == customer`. The handler for `GET /api/invoices/9081` runs `SELECT * FROM invoices WHERE id = 9081` and returns it. Alice changes the URL from 4201 to 9081 and sees Bob’s invoice. What went wrong?"
+options={[
+'Only the role was checked, never that the invoice belongs to Alice: add `AND owner_id = :user` to the lookup',
+'The JWT carried the role in plain text, so Alice edited it; the token should have been encrypted, not just signed',
+'The gateway should have returned 401, since Alice’s token did not include invoice 9081 in its scope claim'
+]}
+correct={0}
+nudge="Alice is authenticated and does have the customer role. What check links her `sub` claim to invoice 9081?"
+devilsAdvocate={{
+		prompt: 'Would switching invoice IDs to random UUIDs fix this on its own?',
+		options: [
+			'No: UUIDs make guessing harder, but a leaked ID in a log or shared link still opens Bob’s invoice',
+			'Yes: once IDs cannot be guessed, a missing ownership check can no longer be reached by anyone'
+		],
+		correct: 0,
+		note: 'Never rely on obscure IDs; enforce ownership or relationship checks in the service on every request.'
+	}}
+>
+
+Broken access control, including this object-level kind, tops the OWASP Top 10. Authentication and role checks at the gateway are not enough: every endpoint must check that this caller may act on this specific object. <Src id="owasp-top10" />
+
+</SocraticStep>
+
 ## Worked example
 
 An API platform serves **20,000 requests a second** across **40 services** behind an [API gateway](/modules/reverse-proxies-api-gateways). Users log in about **50 times a second**. Let us compare sessions and JWTs and then replay a revocation.
 
 **Option 1, a central session store.** Every request needs a session lookup. At 20,000 a second and about 0.5 ms per Redis round trip, the store handles 20,000 lookups a second, which one Redis primary with replicas can do: a single Redis instance serves well over 100,000 simple operations a second, so this uses about a fifth of one instance, and the replicas exist for failover and to spread reads rather than for throughput. But every request in all 40 services now depends on that store: if it is slow, everything is slow, and if it is down, every user is logged out at once. Revocation is instant: delete the key.
+
+<Checkpoint
+	prompt="With JWTs, 300,000 active users each refresh their 15-minute access token about once every 15 minutes. Roughly how many refreshes a second reach the auth service?"
+	answer={333}
+	unit="refreshes/s"
+	tolerance={0.05}
+	nudge="Fifteen minutes is 900 seconds; spread the users over that."
+	explanation="300,000 ÷ 900 ≈ 333 refreshes a second, plus 50 logins: about 2% of the load a session lookup on every request would put on the store."
+/>
 
 **Option 2, JWTs verified locally.** The auth service issues an access token with a **15-minute** `exp` and a **30-day** refresh token. Each client refreshes about every 15 minutes, so with 300,000 active users the auth service sees 300,000 / 900 s ≈ **333 refreshes a second**, plus 50 logins. That is the only traffic it gets. The other 20,000 requests a second are verified in each service with the cached JWKS public key, at a few tens of microseconds each. The auth service handles about 2% of the load it would in option 1 and is no longer on the hot path.
 
@@ -272,23 +335,43 @@ To close it, the auth service adds the token's ID (the `jti` claim) to a **deny 
 
 ### How do you log a user out everywhere?
 
+<FollowUpProbe>
+
 With sessions, delete all of that user's session records; keep a per-user index so you can find them. With JWTs, revoke every refresh token for the user and add a "tokens issued before" timestamp for that user that services check against the token's `iat` (issued at) claim, or add the live tokens' IDs to the deny list. Either way, the current access tokens die within their short lifetime at most.
+
+</FollowUpProbe>
 
 ### Where should a browser app keep its tokens?
 
+<FollowUpProbe>
+
 Prefer an `HttpOnly`, `Secure`, `SameSite` cookie, so scripts cannot read it. Many teams use a "backend for frontend": the browser holds only a session cookie to its own server, and that server holds the OAuth tokens and attaches them to API calls. localStorage is convenient but readable by any injected script.
+
+</FollowUpProbe>
 
 ### How does authorization work across microservices?
 
+<FollowUpProbe>
+
 The gateway authenticates and forwards a verified identity, usually the JWT itself, to downstream services. Each service enforces authorization for its own objects, because only it knows who owns invoice 1043. Shared rules can live in a policy engine (such as Open Policy Agent) or a central authorization service (Zanzibar-style), but the call to it still happens inside the service that owns the data.
+
+</FollowUpProbe>
 
 ### How do you rotate JWT signing keys?
 
+<FollowUpProbe>
+
 Give each key an ID (`kid`) and publish both old and new public keys in the JWKS. Start signing with the new key; tokens signed with the old one keep verifying until they expire, which is at most one access-token lifetime. Then remove the old key. Services fetch the JWKS on an unknown `kid`, so no deploy is needed.
+
+</FollowUpProbe>
 
 ### How do you add multi-factor authentication?
 
+<FollowUpProbe>
+
 After the password check, require a second factor before issuing the session or token: a time-based code from an authenticator app, a push approval, or a passkey (WebAuthn), which is phishing-resistant because the browser only signs challenges for the real domain. Record which factors were used (OIDC's `amr` claim) so sensitive actions, such as changing the payout bank account, can demand a recent second factor.
+
+</FollowUpProbe>
 
 ## Go deeper
 
