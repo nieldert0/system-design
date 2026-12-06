@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayOrder } from '#lib/shuffle.js';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
 	import { mastery } from '#lib/mastery-state.svelte.js';
@@ -530,7 +531,8 @@
 			{/if}
 			<p class="mt-4 text-base text-ink-12">{q.prompt}</p>
 			<div class="mt-4 flex flex-col gap-2">
-				{#each q.options as option, oi (oi)}
+				{#each displayOrder(q.options.length, q.prompt) as oi (oi)}
+{@const option = q.options[oi]}
 					<button
 						type="button"
 						onclick={() => answerDiagnostic(oi)}
@@ -589,7 +591,8 @@
 					<p class="mt-4 text-base text-ink-12">{item.probe.prompt}</p>
 					{#if item.probe.type === 'choice'}
 						<div class="mt-4 flex flex-col gap-2">
-							{#each item.probe.options as opt, oi (oi)}
+							{#each displayOrder(item.probe.options.length, item.probe.prompt) as oi (oi)}
+{@const opt = item.probe.options[oi]}
 								<button
 									type="button"
 									onclick={() => submitCapstoneChoice(oi)}
@@ -624,7 +627,8 @@
 					<p class="mt-4 text-base text-ink-12">{item.stage.prompt}</p>
 					{#if item.stage.type === 'choice'}
 						<div class="mt-4 flex flex-col gap-2">
-							{#each item.stage.options as opt, oi (oi)}
+							{#each displayOrder(item.stage.options.length, item.stage.prompt) as oi (oi)}
+{@const opt = item.stage.options[oi]}
 								<button
 									type="button"
 									onclick={() => submitCapstoneChoice(oi)}
@@ -709,7 +713,8 @@
 			{:else}
 				<p class="mt-4 text-sm font-medium text-ink-12">{ti.flawCheck.prompt}</p>
 				<div class="mt-3 flex flex-col gap-2">
-					{#each ti.flawCheck.options as opt, oi (oi)}
+					{#each displayOrder(ti.flawCheck.options.length, ti.flawCheck.prompt) as oi (oi)}
+{@const opt = ti.flawCheck.options[oi]}
 						{@const isRight = teachFlawPicked !== null && oi === ti.flawCheck.correct}
 						{@const isWrong = teachFlawPicked === oi && oi !== ti.flawCheck.correct}
 						<button
@@ -775,7 +780,8 @@
 
 			{#if activeProbe.type === 'choice'}
 				<div class="mt-4 flex flex-col gap-2">
-					{#each activeProbe.options as opt, oi (oi)}
+					{#each displayOrder(activeProbe.options.length, activeProbe.prompt) as oi (oi)}
+{@const opt = activeProbe.options[oi]}
 						{@const isRight = (stepOutcome !== null || pendingDevilsAdvocate) && oi === activeProbe.correct}
 						{@const isWrong = lastWrongOption === oi && oi !== activeProbe.correct}
 						<button
@@ -828,7 +834,8 @@
 					<p class="text-xs font-medium text-red-11 uppercase">Not quite — narrow it down</p>
 					<p class="mt-1.5 text-sm text-ink-12">{activeFollowUp.prompt}</p>
 					<div class="mt-3 flex flex-col gap-1.5">
-						{#each activeFollowUp.options as fopt, fi (fi)}
+						{#each displayOrder(activeFollowUp.options.length, activeFollowUp.prompt) as fi (fi)}
+{@const fopt = activeFollowUp.options[fi]}
 							{@const fRight = followUpPicked !== null && fi === activeFollowUp.correct}
 							{@const fWrong = followUpPicked === fi && fi !== activeFollowUp.correct}
 							<button
@@ -865,7 +872,8 @@
 					<p class="text-xs font-medium text-ink-12 uppercase">Right. Now defend it</p>
 					<p class="mt-1.5 text-sm text-ink-12">{da.prompt}</p>
 					<div class="mt-3 flex flex-col gap-1.5">
-						{#each da.options as dopt, di (di)}
+						{#each displayOrder(da.options.length, da.prompt) as di (di)}
+{@const dopt = da.options[di]}
 							{@const dRight = daPicked !== null && di === da.correct}
 							{@const dWrong = daPicked === di && di !== da.correct}
 							<button

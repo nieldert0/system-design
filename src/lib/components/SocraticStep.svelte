@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { displayOrder } from '#lib/shuffle.js';
 	import type { Snippet } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
@@ -68,7 +69,8 @@
 	<p class="mt-2 text-base text-ink-12">{prompt}</p>
 
 	<div class="mt-3 flex flex-col gap-2">
-		{#each options as opt, oi (oi)}
+		{#each displayOrder(options.length, prompt) as oi (oi)}
+{@const opt = options[oi]}
 			{@const isRight = (unlocked || showDa) && oi === correct}
 			{@const isWrong = picked === oi && oi !== correct}
 			<button
@@ -101,7 +103,8 @@
 			<p class="text-xs font-medium text-ink-12 uppercase">Right. Now defend it</p>
 			<p class="mt-1.5 text-sm text-ink-12">{devilsAdvocate.prompt}</p>
 			<div class="mt-2.5 flex flex-col gap-1.5">
-				{#each devilsAdvocate.options as dopt, di (di)}
+				{#each displayOrder(devilsAdvocate.options.length, devilsAdvocate.prompt) as di (di)}
+{@const dopt = devilsAdvocate.options[di]}
 					{@const dRight = daPicked !== null && di === devilsAdvocate.correct}
 					{@const dWrong = daPicked === di && di !== devilsAdvocate.correct}
 					<button
