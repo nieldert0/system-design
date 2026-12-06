@@ -77,7 +77,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'cap-theorem',
   'cdn',
   'chat-system',
-  'ci-cd-and-deployment',
   'consensus-and-leader-election',
   'consistency-patterns',
   'consistent-hashing',
