@@ -1,6 +1,6 @@
 // Socratic mastery engine: 0-5 subskill levels, strict promotion rules, spaced review with demotion,
 // preferred module mode, and portable `save state` / `resume from:` serialization.
-// Shares browser storage (`sdn-progress`) cleanly with legacy v1 quiz progress (`src/lib/progress.ts`).
+// Stored under its own key (`sdn-mastery`), beside the v1 quiz progress in `sdn-progress` (`src/lib/progress.ts`).
 import { TIERS, type Tier } from './progress.ts';
 import type { SubskillDef, TutorBank } from './tutor.ts';
 
@@ -19,11 +19,15 @@ export const LEVEL_LABELS: Record<Level, string> = {
 
 const INTERVALS_DAYS = [1, 3, 7, 14, 30] as const;
 const DAY_MS = 86_400_000;
+/** An unprompted answer counts as delayed recall only this long after the subskill was last checked. */
+export const RECALL_GAP_MS = 3_600_000;
 const KEY = 'sdn-mastery';
 
 export type SubskillProgress = {
   level: Level;
   independentChecks: string[];
+  /** Distinct probe angles among the independent checks. */
+  independentAngles: string[];
   unpromptedChecks: number;
   assistedChecks: number;
   devilsAdvocatePassed: boolean;
@@ -65,6 +69,7 @@ export type ProbeOutcome = {
   assisted: boolean;
   unprompted: boolean;
   isReview?: boolean;
+  angle: string;
   misconceptionTag?: string;
 };
 
@@ -79,6 +84,7 @@ export function emptySubskill(): SubskillProgress {
   return {
     level: 0,
     independentChecks: [],
+    independentAngles: [],
     unpromptedChecks: 0,
     assistedChecks: 0,
     devilsAdvocatePassed: false,
@@ -126,6 +132,11 @@ function parseStored(raw: string | null): MasteryState {
               level: clampLevel(sp.level),
               independentChecks: Array.isArray(sp.independentChecks)
                 ? sp.independentChecks.filter(
+                    (x: unknown) => typeof x === 'string'
+                  )
+                : [],
+              independentAngles: Array.isArray(sp.independentAngles)
+                ? sp.independentAngles.filter(
                     (x: unknown) => typeof x === 'string'
                   )
                 : [],
@@ -180,14 +191,30 @@ function parseStored(raw: string | null): MasteryState {
   }
 }
 
+/** A failed review or capstone: one level down, and the evidence for the old level is spent. */
+function demote(sp: SubskillProgress, now: number): boolean {
+  if (sp.level <= 1) return false;
+  sp.level = (sp.level - 1) as Level;
+  sp.independentChecks = [];
+  sp.independentAngles = [];
+  sp.unpromptedChecks = 0;
+  sp.intervalStep = 0;
+  sp.nextReviewAt = now + DAY_MS;
+  return true;
+}
+
 function recomputeLevel(sp: SubskillProgress): Level {
   // Strict evaluation rules from socratic-tutor:
   // - Level 5: Level 4 earned + Devil's Advocate defense + Teach-it check.
-  // - Level 4: >= 2 independent unassisted checks AND >= 1 unprompted/delayed recall.
+  // - Level 4: >= 2 independent unassisted checks on distinct angles AND >= 1 unprompted/delayed recall.
   // - Level 3: >= 1 unassisted check OR >= 2 assisted checks (or placed at 3 by hard diagnostic).
   // - Level 2: >= 1 check (assisted or unassisted).
   let next: Level = sp.level;
-  if (sp.independentChecks.length >= 2 && sp.unpromptedChecks >= 1) {
+  if (
+    sp.independentChecks.length >= 2 &&
+    sp.independentAngles.length >= 2 &&
+    sp.unpromptedChecks >= 1
+  ) {
     next = sp.devilsAdvocatePassed && sp.teachItPassed ? 5 : 4;
   } else if (sp.independentChecks.length >= 1 || sp.assistedChecks >= 2) {
     next = Math.max(next, 3) as Level;
@@ -373,6 +400,7 @@ export function createMastery(storage: KV | null) {
         subskillIds.length ? subskillIds : [subskillId]
       );
       const sp = ensureSubskill(slug, subskillId);
+      const previousCheckAt = sp.lastCheckedAt;
       sp.lastCheckedAt = now;
 
       if (!outcome.correct) {
@@ -382,17 +410,14 @@ export function createMastery(storage: KV | null) {
         ) {
           sp.misconceptions.push(outcome.misconceptionTag);
         }
-        if (outcome.isReview && sp.level > 1) {
-          // Failed spaced review demotes level by 1 and returns subskill to focus.
-          sp.level = (sp.level - 1) as Level;
-          sp.unpromptedChecks = Math.max(0, sp.unpromptedChecks - 1);
-          sp.intervalStep = 0;
-          sp.nextReviewAt = now + DAY_MS;
+        // Failed spaced review demotes level by 1 and returns subskill to focus.
+        const demoted = Boolean(outcome.isReview) && demote(sp, now);
+        if (demoted) {
           mod.capstonePassedAt = undefined;
           mod.currentFocus = subskillId;
         }
         save();
-        return { level: sp.level, demoted: Boolean(outcome.isReview) };
+        return { level: sp.level, demoted };
       }
 
       if (outcome.assisted) {
@@ -400,7 +425,12 @@ export function createMastery(storage: KV | null) {
       } else {
         if (!sp.independentChecks.includes(probeId))
           sp.independentChecks.push(probeId);
-        if (outcome.unprompted) sp.unpromptedChecks += 1;
+        if (!sp.independentAngles.includes(outcome.angle))
+          sp.independentAngles.push(outcome.angle);
+        const delayed =
+          outcome.isReview ||
+          (previousCheckAt > 0 && now - previousCheckAt >= RECALL_GAP_MS);
+        if (outcome.unprompted && delayed) sp.unpromptedChecks += 1;
       }
 
       const prev = sp.level;
@@ -486,12 +516,7 @@ export function createMastery(storage: KV | null) {
         mod.capstonePassedAt = undefined;
         for (const sid of missedSubskills) {
           const sp = mod.subskills[sid];
-          if (sp && sp.level > 1) {
-            sp.level = (sp.level - 1) as Level;
-            sp.unpromptedChecks = Math.max(0, sp.unpromptedChecks - 1);
-            sp.intervalStep = 0;
-            sp.nextReviewAt = now + DAY_MS;
-          }
+          if (sp) demote(sp, now);
         }
         mod.currentFocus =
           missedSubskills[0] ?? pickLowestFocus(mod, subskillIds);
@@ -601,6 +626,8 @@ export function createMastery(storage: KV | null) {
           if (sp.level >= 4) {
             if (sp.independentChecks.length < 2)
               sp.independentChecks = ['imported-1', 'imported-2'];
+            if (sp.independentAngles.length < 2)
+              sp.independentAngles = ['imported-1', 'imported-2'];
             sp.unpromptedChecks = Math.max(sp.unpromptedChecks, 1);
           }
           if (sp.level >= 5) {

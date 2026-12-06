@@ -207,7 +207,7 @@
 			slug,
 			probe.subskill,
 			probe.id,
-			{ correct: true, assisted: usedAssist, unprompted, isReview: activeIsReview },
+			{ correct: true, assisted: usedAssist, unprompted, isReview: activeIsReview, angle: probe.angle },
 			subskillIds
 		);
 		recentProbeIds = [...recentProbeIds.slice(-6), probe.id];
@@ -247,7 +247,9 @@
 				correct: false,
 				assisted: true,
 				unprompted: false,
-				isReview: activeIsReview,
+				// Only the first miss is the review; a second try on the same probe must not demote again.
+				isReview: activeIsReview && attempts === 1,
+				angle: activeProbe.angle,
 				misconceptionTag: opt.misconceptionTag
 			},
 			subskillIds
@@ -297,7 +299,9 @@
 				correct: false,
 				assisted: true,
 				unprompted: false,
-				isReview: activeIsReview,
+				// Only the first miss is the review; a second try on the same probe must not demote again.
+				isReview: activeIsReview && attempts === 1,
+				angle: activeProbe.angle,
 				misconceptionTag: matched?.tag
 			},
 			subskillIds
@@ -531,7 +535,7 @@
 			{/if}
 			<p class="mt-4 text-base text-ink-12">{q.prompt}</p>
 			<div class="mt-4 flex flex-col gap-2">
-				{#each displayOrder(q.options.length, q.prompt) as oi (oi)}
+				{#each displayOrder(q.options.length, q.id) as oi (oi)}
 {@const option = q.options[oi]}
 					<button
 						type="button"
@@ -591,7 +595,7 @@
 					<p class="mt-4 text-base text-ink-12">{item.probe.prompt}</p>
 					{#if item.probe.type === 'choice'}
 						<div class="mt-4 flex flex-col gap-2">
-							{#each displayOrder(item.probe.options.length, item.probe.prompt) as oi (oi)}
+							{#each displayOrder(item.probe.options.length, item.probe.id) as oi (oi)}
 {@const opt = item.probe.options[oi]}
 								<button
 									type="button"
@@ -780,7 +784,7 @@
 
 			{#if activeProbe.type === 'choice'}
 				<div class="mt-4 flex flex-col gap-2">
-					{#each displayOrder(activeProbe.options.length, activeProbe.prompt) as oi (oi)}
+					{#each displayOrder(activeProbe.options.length, activeProbe.id) as oi (oi)}
 {@const opt = activeProbe.options[oi]}
 						{@const isRight = (stepOutcome !== null || pendingDevilsAdvocate) && oi === activeProbe.correct}
 						{@const isWrong = lastWrongOption === oi && oi !== activeProbe.correct}

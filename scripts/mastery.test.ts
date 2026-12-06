@@ -30,38 +30,45 @@ test('diagnostic caps placement at level 3 and sets focus to lowest subskill', (
   assert.equal(mod.currentFocus, 'b');
 });
 
+const H = 3_600_000;
+const ok = (angle: string, unprompted = false, isReview = false) => ({
+  correct: true,
+  assisted: false,
+  unprompted,
+  isReview,
+  angle,
+});
+
 test('level 4 requires 2+ independent checks and at least 1 unprompted recall', () => {
   const m = createMastery(memory());
   const ids = ['a', 'b'];
   // First unassisted check (not unprompted) -> level 3, not 4
-  m.recordProbeAttempt(
-    'cap',
-    'a',
-    'p1',
-    { correct: true, assisted: false, unprompted: false },
-    ids,
-    1000
-  );
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('predict'), ids, 1000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 3);
   // Second distinct unassisted check, still not unprompted -> stays 3
-  m.recordProbeAttempt(
-    'cap',
-    'a',
-    'p2',
-    { correct: true, assisted: false, unprompted: false },
-    ids,
-    2000
-  );
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('explain'), ids, 2000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 3);
-  // Unprompted check on independent probe -> promotes to 4
-  m.recordProbeAttempt(
-    'cap',
-    'a',
-    'p2',
-    { correct: true, assisted: false, unprompted: true },
-    ids,
-    3000
-  );
+  // Unprompted recall in a later sitting -> promotes to 4
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('explain', true), ids, 2000 + 2 * H);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 4);
+});
+
+test('level 4 needs checks on two distinct angles', () => {
+  const m = createMastery(memory());
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('apply'), ['a'], 1000);
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('apply', true), ['a'], 1000 + 2 * H);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+  m.recordProbeAttempt('cap', 'a', 'p3', ok('flaw', true), ['a'], 1000 + 4 * H);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 4);
+});
+
+test('an unprompted answer in the same sitting is not delayed recall', () => {
+  const m = createMastery(memory());
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('predict', true), ['a'], 1000);
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('explain', true), ['a'], 60_000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+  // A spaced review counts however soon it comes.
+  m.recordProbeAttempt('cap', 'a', 'p3', ok('apply', true, true), ['a'], 120_000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 4);
 });
 
@@ -71,7 +78,7 @@ test('assisted checks alone never grant level 4', () => {
     'cap',
     'a',
     'p1',
-    { correct: true, assisted: true, unprompted: true },
+    { correct: true, assisted: true, unprompted: true, angle: 'predict' },
     ['a'],
     1000
   );
@@ -79,7 +86,7 @@ test('assisted checks alone never grant level 4', () => {
     'cap',
     'a',
     'p2',
-    { correct: true, assisted: true, unprompted: true },
+    { correct: true, assisted: true, unprompted: true, angle: 'predict' },
     ['a'],
     2000
   );
@@ -88,27 +95,49 @@ test('assisted checks alone never grant level 4', () => {
 
 test('level 5 requires level 4 + devils advocate + teach-it', () => {
   const m = createMastery(memory());
-  m.recordProbeAttempt(
-    'cap',
-    'a',
-    'p1',
-    { correct: true, assisted: false, unprompted: false },
-    ['a'],
-    1000
-  );
-  m.recordProbeAttempt(
-    'cap',
-    'a',
-    'p2',
-    { correct: true, assisted: false, unprompted: true },
-    ['a'],
-    2000
-  );
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('predict'), ['a'], 1000);
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('explain', true, true), ['a'], 2000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 4);
   m.recordDevilsAdvocate('cap', 'a', true, ['a'], 3000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 4);
   m.recordTeachIt('cap', 'a', true, ['a'], 4000);
   assert.equal(m.getModule('cap')!.subskills.a.level, 5);
+});
+
+const reachLevel4 = () => {
+  const m = createMastery(memory());
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('predict'), ['a'], 1000);
+  m.recordProbeAttempt('cap', 'a', 'p2', ok('explain', true, true), ['a'], 2000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 4);
+  return m;
+};
+const missedReview = { correct: false, assisted: true, unprompted: false, isReview: true, angle: 'apply' };
+
+test('after a demotion, one assisted answer does not restore the level', () => {
+  const m = reachLevel4();
+  m.recordProbeAttempt('cap', 'a', 'p3', missedReview, ['a'], 3000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+  m.recordProbeAttempt('cap', 'a', 'p1', { ...ok('predict'), assisted: true }, ['a'], 4000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+  m.recordProbeAttempt('cap', 'a', 'p1', ok('predict'), ['a'], 5000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+});
+
+test('after a demotion, one unprompted review does not restore the level', () => {
+  const m = reachLevel4();
+  m.recordProbeAttempt('cap', 'a', 'p3', missedReview, ['a'], 3000);
+  m.recordProbeAttempt('cap', 'a', 'p3', ok('apply', true, true), ['a'], 4000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 3);
+  m.recordProbeAttempt('cap', 'a', 'p4', ok('flaw', true, true), ['a'], 5000);
+  assert.equal(m.getModule('cap')!.subskills.a.level, 4);
+});
+
+test('demoted is reported only when the level actually dropped', () => {
+  const m = createMastery(memory());
+  const res = m.recordProbeAttempt('cap', 'a', 'p1', missedReview, ['a'], 1000);
+  assert.equal(res.demoted, false);
+  const m4 = reachLevel4();
+  assert.equal(m4.recordProbeAttempt('cap', 'a', 'p3', missedReview, ['a'], 3000).demoted, true);
 });
 
 test('failed spaced review demotes level by 1 and clears capstone mastery', () => {
@@ -118,7 +147,7 @@ test('failed spaced review demotes level by 1 and clears capstone mastery', () =
     'cap',
     'a',
     'p1',
-    { correct: true, assisted: false, unprompted: false },
+    ok('predict'),
     ids,
     1000
   );
@@ -126,7 +155,7 @@ test('failed spaced review demotes level by 1 and clears capstone mastery', () =
     'cap',
     'a',
     'p2',
-    { correct: true, assisted: false, unprompted: true },
+    ok('explain', true, true),
     ids,
     2000
   );
@@ -142,6 +171,7 @@ test('failed spaced review demotes level by 1 and clears capstone mastery', () =
       assisted: false,
       unprompted: true,
       isReview: true,
+      angle: 'predict',
       misconceptionTag: 'stale-ca',
     },
     ids,
@@ -152,6 +182,15 @@ test('failed spaced review demotes level by 1 and clears capstone mastery', () =
   assert.deepEqual(m.getModule('cap')!.subskills.a.misconceptions, [
     'stale-ca',
   ]);
+});
+
+test('a resumed level 4 can still earn level 5', () => {
+  const m1 = reachLevel4();
+  const m2 = createMastery(memory());
+  m2.importState(m1.serializeState('cap'), 9000);
+  m2.recordDevilsAdvocate('cap', 'a', true, ['a'], 9000);
+  m2.recordTeachIt('cap', 'a', true, ['a'], 9000);
+  assert.equal(m2.getModule('cap')!.subskills.a.level, 5);
 });
 
 test('save state and resume from round-trip cleanly', () => {
