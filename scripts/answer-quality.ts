@@ -90,7 +90,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'how-the-internet-works',
   'http-https-tls',
   'indexes-and-sql-tuning',
-  'kubernetes',
   'latency-vs-throughput',
   'load-balancers',
   'monolith-vs-microservices',
