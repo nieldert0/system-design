@@ -137,7 +137,7 @@ probes:
         followUp:
           prompt: 'Each gateway easily stores a map in memory — why does that break a *global* 100 req/min quota across 15 gateways?'
           options:
-            - 'Because each gateway only sees 1/15th of the client\'s requests unless they share counters in Redis'
+            - "Because each gateway only sees 1/15th of the client's requests unless they share counters in Redis"
             - 'Because hash maps are read-only'
           correct: 0
     correct: 0
@@ -378,7 +378,7 @@ capstone:
       options:
         - 'Execute the lazy refill, check, and decrement inside a single atomic Redis Lua script (`EVALSHA`) keyed by `api_key_id`, returning `429` + `Retry-After` when tokens < 1'
         - 'Run `redis.GET` and `redis.SET` as two separate calls from each gateway'
-        - 'Store each key\'s bucket only in the local memory of whichever gateway received the request'
+        - "Store each key's bucket only in the local memory of whichever gateway received the request"
       correct: 0
       explanation: 'Atomic Redis Lua (`EVALSHA`) eliminates the GET/SET race condition in a single round trip.'
     - type: choice

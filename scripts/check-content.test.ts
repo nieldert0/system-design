@@ -7,7 +7,12 @@ import {
   checkTutorBank,
   CASE_STUDY_SECTIONS,
   DEPTH_SECTIONS,
+  readModules,
+  readTutorBanks,
 } from './check-content.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { TutorBank } from '../src/lib/tutor.ts';
 
 const outline = [
@@ -434,4 +439,32 @@ test('an orphaned closing tag fails; self-closing and paired tags pass', () => {
   ok.body +=
     '<SocraticStep\nlabel="a -> b"\n>\n\nText\n\n</SocraticStep>\n<Src id="p" />\n';
   assert.doesNotMatch(errs(ok).join(), /opening and/);
+});
+
+test('invalid YAML is reported with file and line instead of crashing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-content-'));
+  try {
+    writeFileSync(
+      join(dir, 'bad.tutor.yaml'),
+      "module: bad\nprompt: 'it\\'s broken'\n"
+    );
+    writeFileSync(
+      join(dir, 'bad.md'),
+      '---\nslug: bad\nexplanation: a: b\n---\nBody\n'
+    );
+    writeFileSync(join(dir, 'good.md'), '---\nslug: good\n---\nBody\n');
+    const errors: string[] = [];
+    const banks = readTutorBanks(dir, errors);
+    const mods = readModules(dir, errors);
+    assert.deepEqual(Object.keys(banks), []);
+    assert.deepEqual(
+      mods.map((m) => m.slug),
+      ['good']
+    );
+    assert.equal(errors.length, 2);
+    assert.match(errors[0], /^bad\.tutor\.yaml: invalid YAML at line 2/);
+    assert.match(errors[1], /^bad\.md frontmatter: invalid YAML at line 2/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

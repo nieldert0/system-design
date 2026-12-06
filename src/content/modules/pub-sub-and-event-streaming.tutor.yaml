@@ -92,7 +92,7 @@ probes:
     angle: connect
     difficulty: standard
     type: choice
-    prompt: 'You have a `user-profiles` Kafka topic that streams every profile edit so downstream services can rebuild a local cache of every user\'s current profile on startup. Should you configure time-based retention (7 days) or **log compaction**?'
+    prompt: "You have a `user-profiles` Kafka topic that streams every profile edit so downstream services can rebuild a local cache of every user's current profile on startup. Should you configure time-based retention (7 days) or **log compaction**?"
     options:
       - text: 'Log compaction — it retains at least the latest value for every `user_id` key indefinitely while discarding superseded older edits'
       - text: '7-day time-based retention — it keeps every user forever'
@@ -106,7 +106,7 @@ probes:
       - text: 'Neither — use a work queue so each edit is deleted immediately'
         misconceptionTag: queue-for-changelog
         followUp:
-          prompt: 'If a new service boots tomorrow and needs every user\'s latest profile, can it replay from a queue that deletes messages after delivery?'
+          prompt: "If a new service boots tomorrow and needs every user's latest profile, can it replay from a queue that deletes messages after delivery?"
           options:
             - 'No — a compacted topic retains the latest snapshot per key for any new consumer'
             - 'Yes'
@@ -322,7 +322,7 @@ teachIt:
     flawCheck:
       prompt: 'Which statement is accurate?'
       options:
-        - 'Ordering holds within a single partition (via a high-cardinality key like `order_id`), and a consumer group\'s active parallelism cannot exceed the topic\'s partition count.'
+        - "Ordering holds within a single partition (via a high-cardinality key like `order_id`), and a consumer group's active parallelism cannot exceed the topic's partition count."
         - 'Adding 50 consumers to a 10-partition topic multiplies throughput by 5×.'
         - 'Kafka guarantees strict global ordering across all partitions.'
       correct: 0

@@ -41,7 +41,8 @@ diagnostic:
     correct: 1
   - id: diag-3
     difficulty: hard
-    subskills: [distributed-reliability-and-sagas, serverless-and-hybrid-compute]
+    subskills:
+      [distributed-reliability-and-sagas, serverless-and-hybrid-compute]
     prompt: 'Your core API serves a steady 2,000 RPS with a 35 ms p99 SLA, while an invoice job bursts to 500 concurrent PDF renders once a month and sits idle 99.9% of the time. What is the best compute split?'
     options:
       - 'Run both on serverless functions without connection pooling'

@@ -29,7 +29,7 @@ diagnostic:
       - 'Containers always run in browser JavaScript'
       - 'Containers disable filesystem permissions'
     correct: 1
-    
+
   - id: diag-2
     difficulty: standard
     subskills: [layers-caching-and-multistage]
@@ -132,7 +132,7 @@ probes:
     angle: flaw
     difficulty: standard
     type: choice
-    prompt: "Spot the flaw in this Dockerfile snippet: `COPY . .` followed by `RUN npm ci` followed by `RUN curl -O /tmp/big.tar && tar xf /tmp/big.tar` and on the NEXT line `RUN rm -rf /tmp/big.tar`."
+    prompt: 'Spot the flaw in this Dockerfile snippet: `COPY . .` followed by `RUN npm ci` followed by `RUN curl -O /tmp/big.tar && tar xf /tmp/big.tar` and on the NEXT line `RUN rm -rf /tmp/big.tar`.'
     options:
       - text: 'Two flaws: `COPY . .` before `RUN npm ci` busts the dependency cache on every code edit, AND `RUN rm -rf` in a separate later layer only writes a whiteout marker without shrinking the earlier immutable layer'
       - text: 'Docker does not allow `curl` inside `RUN` instructions'

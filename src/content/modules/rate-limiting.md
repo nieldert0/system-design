@@ -187,6 +187,8 @@ To enforce a **global limit**, gateways share state in a fast in-memory store su
 
 Redis executes a **Lua script** atomically on its single-threaded event loop: no other client command can interleave between reading `tokens` and `last_refill_ts`, computing the refill, and decrementing the count. Better still, `EVALSHA` does all of that in **one network round trip** (~0.5–1 ms inside a VPC), keeping added <Term id="latency">latency</Term> tiny.
 
+</SocraticStep>
+
 ### Where to enforce and what to key on
 
 Most mature architectures enforce rate limits in **layers** rather than one single place:

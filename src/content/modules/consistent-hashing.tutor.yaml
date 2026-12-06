@@ -8,7 +8,7 @@ subskills:
   - id: virtual-nodes
     title: Virtual nodes, load balance & smooth failover
     sectionAnchor: how-it-works
-    intro: 'Placing 100-200 virtual nodes (vnodes) per physical server smooths out uneven ring arcs, spreads a crashed node''s load across all surviving peers instead of slamming one neighbor, and supports heterogeneous hardware via proportional vnode counts.'
+    intro: "Placing 100-200 virtual nodes (vnodes) per physical server smooths out uneven ring arcs, spreads a crashed node's load across all surviving peers instead of slamming one neighbor, and supports heterogeneous hardware via proportional vnode counts."
   - id: replication-and-hot-keys
     title: Ring replication (preference lists) & hot-key mitigation
     sectionAnchor: how-it-works
@@ -16,7 +16,7 @@ subskills:
   - id: bounded-loads-and-alternatives
     title: Bounded loads, fixed hash slots & production trade-offs
     sectionAnchor: in-the-real-world
-    intro: 'Bounded-load consistent hashing caps server load at `(1 + epsilon) * avg` and spills overflow clockwise; fixed hash slots (like Redis Cluster''s 16,384 slots) simplify stateful database migration; Rendezvous hashing removes vnodes for small N.'
+    intro: "Bounded-load consistent hashing caps server load at `(1 + epsilon) * avg` and spills overflow clockwise; fixed hash slots (like Redis Cluster's 16,384 slots) simplify stateful database migration; Rendezvous hashing removes vnodes for small N."
 
 diagnostic:
   - id: diag-1
@@ -35,7 +35,7 @@ diagnostic:
     prompt: 'Why do production consistent-hashing clusters assign ~100-200 virtual nodes per physical server instead of 1 point per server?'
     options:
       - 'To split a single hot celebrity key across all servers'
-      - 'To reduce key-distribution skew and prevent 100% of a failed server''s traffic from landing on a single clockwise neighbor'
+      - "To reduce key-distribution skew and prevent 100% of a failed server's traffic from landing on a single clockwise neighbor"
       - 'To avoid binary search'
       - 'Because 32-bit hash spaces require at least 100 entries'
     correct: 1
@@ -124,19 +124,19 @@ probes:
     type: choice
     prompt: 'A 10-node cache cluster runs at 65% CPU per node with NO virtual nodes (1 point per server on the ring). Server 4 crashes. What happens to the remaining 9 servers?'
     options:
-      - text: '100% of Server 4''s traffic dumps onto its single clockwise neighbor (Server 5), pushing Server 5 past 100% CPU and risking a cascading domino outage'
-      - text: 'Server 4''s traffic spreads evenly (+7% CPU each) across all 9 surviving servers'
+      - text: "100% of Server 4's traffic dumps onto its single clockwise neighbor (Server 5), pushing Server 5 past 100% CPU and risking a cascading domino outage"
+      - text: "Server 4's traffic spreads evenly (+7% CPU each) across all 9 surviving servers"
         misconceptionTag: no-vnode-even-failover
         followUp:
           prompt: 'Without virtual nodes, Server 4 owns one single contiguous arc on the ring. When Server 4 vanishes, how many servers sit immediately clockwise of that arc?'
           options:
-            - 'Just ONE neighbor (Server 5) absorbs 100% of Server 4''s load — virtual nodes are what spread failover across all 9 survivors'
+            - "Just ONE neighbor (Server 5) absorbs 100% of Server 4's load — virtual nodes are what spread failover across all 9 survivors"
             - 'All 9 servers share it equally'
           correct: 0
       - text: 'All 10 servers lose 90% of their keys'
         misconceptionTag: ring-loses-all-keys
         followUp:
-          prompt: 'Consistent hashing limits remapping to only Server 4''s arc (~10% of keys). The danger without vnodes is WHERE that 10% lands — on all 9 peers or on 1 neighbor?'
+          prompt: "Consistent hashing limits remapping to only Server 4's arc (~10% of keys). The danger without vnodes is WHERE that 10% lands — on all 9 peers or on 1 neighbor?"
           options:
             - 'All on 1 clockwise neighbor, risking cascading overload'
             - 'Spread across 9 peers'
@@ -186,7 +186,7 @@ probes:
     angle: flaw
     difficulty: standard
     type: choice
-    prompt: "Spot the bug in this `R = 3` replica-selection code on a virtual-node ring: `replicas = [ring[(idx + 0) % M], ring[(idx + 1) % M], ring[(idx + 2) % M]]`."
+    prompt: 'Spot the bug in this `R = 3` replica-selection code on a virtual-node ring: `replicas = [ring[(idx + 0) % M], ring[(idx + 1) % M], ring[(idx + 2) % M]]`.'
     options:
       - text: 'Two or more adjacent virtual nodes on the ring can belong to the SAME physical server (or same AZ), silently reducing true fault-domain replication below 3; you must walk clockwise skipping already-selected physical hosts/AZs'
       - text: 'You must walk counter-clockwise for replicas'
@@ -221,10 +221,10 @@ probes:
     angle: predict
     difficulty: hard
     type: choice
-    prompt: 'Your 20-node consistent-hashed cache has 150 vnodes/node. A viral news article key `article:991` spikes to 60,000 reads/sec, saturating Node 7 while the other 19 nodes sit at 15% CPU. You auto-scale the cluster from 20 to 40 nodes. What happens to Node 7''s CPU from `article:991`?'
+    prompt: "Your 20-node consistent-hashed cache has 150 vnodes/node. A viral news article key `article:991` spikes to 60,000 reads/sec, saturating Node 7 while the other 19 nodes sit at 15% CPU. You auto-scale the cluster from 20 to 40 nodes. What happens to Node 7's CPU from `article:991`?"
     options:
       - text: 'Nothing improves for `article:991` — the key still hashes to one point on the ring, so 100% of its 60,000 reads/sec still hit whichever single node owns that point'
-      - text: 'Node 7''s load from `article:991` drops in half to 30,000 reads/sec'
+      - text: "Node 7's load from `article:991` drops in half to 30,000 reads/sec"
         misconceptionTag: scale-fixes-hot-key
         followUp:
           prompt: 'How many points on the hash ring does a single key `article:991` hash to?'
@@ -235,7 +235,7 @@ probes:
       - text: 'All 40 nodes share `article:991` automatically'
         misconceptionTag: auto-share-hot-key
         followUp:
-          prompt: 'Consistent hashing routes every request for `article:991` to the same primary owner. What actually spreads a single hot key''s read load?'
+          prompt: "Consistent hashing routes every request for `article:991` to the same primary owner. What actually spreads a single hot key's read load?"
           options:
             - 'In-process L1 cache on app servers, read replicas, or selective key salting (`article:991#0..#9`)'
             - 'Adding more virtual nodes'
@@ -252,7 +252,7 @@ probes:
     type: choice
     prompt: 'How does **Consistent Hashing with Bounded Loads** (Google / Vimeo) prevent a sudden skew burst from overloading one cache/proxy node while keeping high cache locality?'
     options:
-      - text: 'It caps each node at `(1 + epsilon) * average_load`; if a key''s primary owner is at its cap, the router deterministically walks clockwise to the next node with spare capacity'
+      - text: "It caps each node at `(1 + epsilon) * average_load`; if a key's primary owner is at its cap, the router deterministically walks clockwise to the next node with spare capacity"
       - text: 'It falls back to random routing for every request'
         misconceptionTag: bounded-random
         followUp:
@@ -266,7 +266,7 @@ probes:
         followUp:
           prompt: 'Rehashing every 5 seconds would wreck cache hit ratios. What does the router check before sending a request to the primary ring owner?'
           options:
-            - 'Whether the owner''s active load is below `(1 + epsilon) * average_load`; if full, walk clockwise to the next non-full node'
+            - "Whether the owner's active load is below `(1 + epsilon) * average_load`; if full, walk clockwise to the next non-full node"
             - 'Nothing'
           correct: 0
     correct: 0

@@ -95,7 +95,7 @@ quiz:
       - A serverless function that calls a relational database
       - A modular monolith with clean package boundaries
     correct: 1
-    explanation: A distributed monolith gives you the worst of both worlds: lockstep deployments plus network latency and partial failures.
+    explanation: "A distributed monolith gives you the worst of both worlds: lockstep deployments plus network latency and partial failures."
 ---
 
 <script>

@@ -458,8 +458,23 @@ export function checkTutorBank(
   return errors;
 }
 
+// A YAML syntax error names its file and line instead of crashing the whole check.
+function parseYaml(raw: string, file: string, errors: string[]): unknown {
+  try {
+    return parse(raw);
+  } catch (e) {
+    const line = (e as { linePos?: { line: number }[] }).linePos?.[0]?.line;
+    const msg = (e as Error).message.split('\n')[0];
+    errors.push(
+      `${file}: invalid YAML${line ? ` at line ${line}` : ''}: ${msg}`
+    );
+    return undefined;
+  }
+}
+
 export function readTutorBanks(
-  dir = 'src/content/modules'
+  dir = 'src/content/modules',
+  errors: string[] = []
 ): Record<string, TutorBank> {
   const banks: Record<string, TutorBank> = {};
   for (const file of readdirSync(dir).filter((f) =>
@@ -467,32 +482,44 @@ export function readTutorBanks(
   )) {
     const slug = file.slice(0, -'.tutor.yaml'.length);
     const raw = readFileSync(`${dir}/${file}`, 'utf8');
-    banks[slug] = parse(raw) as TutorBank;
+    const bank = parseYaml(raw, file, errors);
+    if (bank !== undefined) banks[slug] = bank as TutorBank;
   }
   return banks;
 }
 
-export function readModules(dir = 'src/content/modules'): Mod[] {
+export function readModules(
+  dir = 'src/content/modules',
+  errors: string[] = []
+): Mod[] {
   return readdirSync(dir)
     .filter((f) => f.endsWith('.md'))
-    .map((file) => {
+    .flatMap((file) => {
       const raw = readFileSync(`${dir}/${file}`, 'utf8');
       const fm = raw.match(/^---\n([\s\S]*?)\n---\n/);
-      return {
-        file,
-        slug: file.slice(0, -3),
-        metadata: fm ? (parse(fm[1]) ?? {}) : {},
-        body: fm ? raw.slice(fm[0].length) : raw,
-      };
+      const metadata = fm
+        ? parseYaml(fm[1], `${file} frontmatter`, errors)
+        : {};
+      if (fm && metadata === undefined) return [];
+      return [
+        {
+          file,
+          slug: file.slice(0, -3),
+          metadata: (metadata ?? {}) as Mod['metadata'],
+          body: fm ? raw.slice(fm[0].length) : raw,
+        },
+      ];
     });
 }
 
 if (import.meta.main) {
   const ids = new Set(siteGlossary.map((e) => e.id));
   const visualKinds = readVisualKinds();
-  const banks = readTutorBanks();
-  const mods = readModules();
+  const parseErrors: string[] = [];
+  const banks = readTutorBanks(undefined, parseErrors);
+  const mods = readModules(undefined, parseErrors);
   const errors = [
+    ...parseErrors,
     ...checkOutline(siteOutline),
     ...checkGlossary(siteGlossary, siteOutline),
     ...checkStudyPlan(siteStudyPlan, siteOutline),

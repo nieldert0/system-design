@@ -42,7 +42,7 @@ diagnostic:
   - id: diag-3
     difficulty: hard
     subskills: [oauth-pkce-and-oidc, authorization-models-and-bola]
-    prompt: 'A mobile app implements OAuth 2.0 login. What two protections are essential: (1) stopping malware from redeeming an intercepted redirect code, and (2) stopping an authenticated user from viewing another user''s invoice by changing `/invoices/10` to `/invoices/11`?'
+    prompt: "A mobile app implements OAuth 2.0 login. What two protections are essential: (1) stopping malware from redeeming an intercepted redirect code, and (2) stopping an authenticated user from viewing another user's invoice by changing `/invoices/10` to `/invoices/11`?"
     options:
       - 'PKCE (`code_challenge` / `code_verifier`) for the redirect code, and server-side object-level ownership checks (`WHERE id = $1 AND owner_id = $2`) for invoices'
       - 'Embedding a static `client_secret` in the mobile binary, and checking only `role == customer`'
@@ -187,10 +187,10 @@ probes:
             - 'Authorization code interception: malware that captures the redirect code cannot swap it for a token without the original `code_verifier`'
             - 'SQL injection'
           correct: 0
-      - text: 'PKCE encrypts the user''s password on the device'
+      - text: "PKCE encrypts the user's password on the device"
         misconceptionTag: pkce-encrypts-password
         followUp:
-          prompt: 'In OAuth 2.0, the app never sees the user''s password at all! What does PKCE protect during the code-for-token exchange?'
+          prompt: "In OAuth 2.0, the app never sees the user's password at all! What does PKCE protect during the code-for-token exchange?"
           options:
             - 'It proves the same client that started the redirect is the one exchanging the authorization code for tokens'
             - 'It hashes the user password'
@@ -217,7 +217,7 @@ probes:
       - text: 'Because browsers cannot handle redirects longer than 16 bytes'
         misconceptionTag: url-16-byte-limit
         followUp:
-          prompt: 'Where do URL parameters end up on a user''s machine and corporate network proxies?'
+          prompt: "Where do URL parameters end up on a user's machine and corporate network proxies?"
           options:
             - 'In browser history, server/proxy logs, and Referer headers — keeping the actual access token on the back-channel exchange protects it from leaking'
             - 'Nowhere, URLs are encrypted end-to-end'
@@ -242,7 +242,7 @@ probes:
     type: choice
     prompt: "Spot the flaw: 'Our API gateway verifies the JWT and checks `role == customer`, and our invoice IDs are random UUIDs, so `GET /api/invoices/:id` safely runs `SELECT * FROM invoices WHERE id = $1`.'"
     options:
-      - text: 'This is Broken Object Level Authorization (BOLA / IDOR): UUIDs do not replace ownership checks — if a UUID leaks in logs or shared links, any customer can read another customer''s invoice unless the query enforces `AND owner_id = $2`'
+      - text: "This is Broken Object Level Authorization (BOLA / IDOR): UUIDs do not replace ownership checks — if a UUID leaks in logs or shared links, any customer can read another customer's invoice unless the query enforces `AND owner_id = $2`"
       - text: 'The API gateway should not verify JWT signatures'
         misconceptionTag: gateway-no-jwt
         followUp:
@@ -254,9 +254,9 @@ probes:
       - text: 'Random UUIDs are mathematically impossible to leak'
         misconceptionTag: uuids-replace-authz
         followUp:
-          prompt: 'UUIDs appear in browser history, Referer headers, support tickets, and logs. What happens if Alice sees Bob''s invoice UUID and calls `GET /api/invoices/<bob-uuid>`?'
+          prompt: "UUIDs appear in browser history, Referer headers, support tickets, and logs. What happens if Alice sees Bob's invoice UUID and calls `GET /api/invoices/<bob-uuid>`?"
           options:
-            - 'Without an explicit server-side ownership check, the API returns Bob''s invoice (BOLA/IDOR)'
+            - "Without an explicit server-side ownership check, the API returns Bob's invoice (BOLA/IDOR)"
             - 'The database rejects it automatically'
           correct: 0
     correct: 0
@@ -352,7 +352,7 @@ teachIt:
       options:
         - 'Enforce object-level authorization (`owner_id`/`tenant_id` or ReBAC graph check) on every service endpoint; use RBAC for coarse roles, ABAC for attribute rules, and ReBAC for nested sharing.'
         - 'Checking `role == customer` at the API gateway plus using UUIDs completely prevents BOLA.'
-        - 'Store all 50,000 accessible document IDs inside the user''s JWT.'
+        - "Store all 50,000 accessible document IDs inside the user's JWT."
       correct: 0
       explanation: 'Server-side per-object authorization in each service is the only real defense against BOLA.'
 
