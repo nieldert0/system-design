@@ -97,7 +97,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'notification-system',
   'payment-system',
   'performance-vs-scalability',
-  'processes-threads-memory',
   'pub-sub-and-event-streaming',
   'queues-and-back-pressure',
   'rate-limiting',
