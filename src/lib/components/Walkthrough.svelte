@@ -9,6 +9,7 @@
 		desc,
 		viewBox,
 		steps,
+		heading,
 		dwell = () => 2600,
 		children
 	}: {
@@ -16,12 +17,15 @@
 		desc: string;
 		viewBox: string;
 		steps: string[];
+		heading?: string; // visible label above the diagram, e.g. "Case B · Cache miss"
 		dwell?: (step: number) => number; // ms each step stays up while playing; long enough to read the caption
-		children: Snippet<[number]>;
+		children: Snippet<[number, boolean]>; // (step, started): before the first press, draw the empty diagram
 	} = $props();
 
 	let step = $state(0);
 	let playing = $state(false);
+	// Nothing moves until the reader presses Play or Step; Reset returns to this still state.
+	let started = $state(false);
 	let reduced = $state(false);
 	const last = $derived(step === steps.length - 1);
 
@@ -46,9 +50,10 @@
 		'h-8 rounded-md px-3 text-sm tracking-ui transition-transform duration-150 ease-out active:scale-[.97] disabled:opacity-60 max-md:h-11';
 </script>
 
-<div class="walkthrough not-prose my-8" class:reduced>
-	<Diagram {title} desc="{desc} Step {step + 1} of {steps.length}: {steps[step]}" {viewBox} fit>
-		{@render children(step)}
+<div class="walkthrough not-prose my-8" class:reduced={reduced || !started}>
+	{#if heading}<p class="mb-2 text-sm font-medium tracking-ui text-ink-12">{heading}</p>{/if}
+	<Diagram {title} desc={started ? `${desc} Step ${step + 1} of ${steps.length}: ${steps[step]}` : desc} {viewBox} fit>
+		{@render children(step, started)}
 	</Diagram>
 	<div class="mt-3 flex flex-wrap items-center gap-2">
 		{#if !reduced}
@@ -56,6 +61,11 @@
 				type="button"
 				class="{btn} bg-primary text-primary-foreground"
 				onclick={() => {
+					if (!started) {
+						started = true;
+						playing = true;
+						return;
+					}
 					if (last) step = 0;
 					playing = !playing;
 				}}>{playing ? 'Pause' : 'Play'}</button
@@ -64,22 +74,24 @@
 		<button
 			type="button"
 			class="{btn} bg-raised text-ink-12 shadow-button"
-			disabled={last}
+			disabled={started && last}
 			onclick={() => {
 				playing = false;
-				step++;
+				if (started) step++;
+				started = true;
 			}}>Step</button
 		>
 		<button
 			type="button"
 			class="{btn} bg-raised text-ink-12 shadow-button"
-			disabled={step === 0 && !playing}
+			disabled={!started}
 			onclick={() => {
 				playing = false;
+				started = false;
 				step = 0;
 			}}>Reset</button
 		>
-		<span class="text-xs text-ink-11">Step {step + 1} of {steps.length}</span>
+		<span class="text-xs text-ink-11">{started ? `Step ${step + 1} of ${steps.length}` : `${steps.length} steps`}</span>
 	</div>
-	<p aria-live="polite" class="mt-2 min-h-[3lh] text-sm text-ink-12">{steps[step]}</p>
+	<p aria-live="polite" class="mt-2 min-h-[3lh] text-sm {started ? 'text-ink-12' : 'text-ink-11'}">{started ? steps[step] : 'Press Play to walk through it, or Step to go one step at a time.'}</p>
 </div>

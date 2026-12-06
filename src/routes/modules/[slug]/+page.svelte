@@ -10,6 +10,10 @@
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import BookOpen from '@lucide/svelte/icons/book-open';
 	import Quiz from '#lib/components/Quiz.svelte';
+	import SocraticSession from '#lib/components/SocraticSession.svelte';
+	import { mastery } from '#lib/mastery-state.svelte.js';
+	import type { LearningMode } from '#lib/mastery.js';
+	import { tick } from 'svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -28,15 +32,49 @@
 	const nav = $derived(neighbours(data.slug));
 	const SectionIcon = $derived(sectionIcon(data.meta.section));
 	// On-page contents: built from the rendered h2s, which get ids so the links can jump to them.
-	let prose: HTMLElement;
+	let prose = $state<HTMLElement | undefined>(undefined);
 	let toc = $state<{ id: string; text: string }[]>([]);
+	const hasTutor = $derived(Boolean(data.tutor));
+	const mode = $derived<LearningMode>(hasTutor ? (mastery.getMode() ?? 'reference') : 'reference');
+	const modProgress = $derived(mastery.getModule(data.slug));
+
+	function setMode(next: LearningMode) {
+		mastery.setMode(next);
+	}
+
+	async function openReferenceAt(anchor?: string) {
+		mastery.setMode('reference');
+		if (!anchor) return;
+		await tick();
+		document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth' });
+	}
+
 	$effect(() => {
 		void data.slug;
+		void mode;
+		if (!prose) {
+			toc = [];
+			return;
+		}
 		toc = [...prose.querySelectorAll('h2')].map((h) => {
 			h.id ||= h.textContent!.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 			h.classList.add('scroll-mt-24');
 			return { id: h.id, text: h.textContent! };
 		});
+	});
+
+	// Highlight the section being read: the last heading that has scrolled past the top third of the screen.
+	let current = $state<string | undefined>(undefined);
+	$effect(() => {
+		if (!prose || !toc.length) return;
+		const headings = toc.map((t) => document.getElementById(t.id)).filter((h): h is HTMLElement => !!h);
+		const update = () => {
+			const line = window.innerHeight / 3;
+			current = headings.filter((h) => h.getBoundingClientRect().top <= line).at(-1)?.id ?? headings[0]?.id;
+		};
+		update();
+		window.addEventListener('scroll', update, { passive: true });
+		return () => window.removeEventListener('scroll', update);
 	});
 	const readFirst = $derived((data.meta.readFirst ?? []).map((s: string) => findModule(s)!));
 </script>
@@ -51,7 +89,28 @@
 	{/if}
 {/snippet}
 
-<article class="max-w-[68ch]">
+<article class="relative max-w-[68ch]">
+	{#if toc.length >= 3 && mode === 'reference'}
+		<!-- On wide screens the contents sit in a quiet right column that follows the reader; phones skip it. -->
+		<nav aria-labelledby="toc-heading" class="absolute top-0 left-full ml-12 hidden h-full w-48 xl:block">
+			<div class="sticky top-20">
+				<h2 id="toc-heading" class="text-xs text-ink-11">On this page</h2>
+				<ol class="mt-3 border-l border-ink-6 text-sm">
+					{#each toc as item (item.id)}
+						<li>
+							<a
+								href="#{item.id}"
+								aria-current={current === item.id ? 'location' : undefined}
+								class="-ml-px block border-l py-1 pl-3 leading-5 transition-colors duration-150 {current === item.id
+									? 'border-ink-12 text-ink-12'
+									: 'border-transparent text-ink-11 hover:text-ink-12'}">{item.text}</a
+							>
+						</li>
+					{/each}
+				</ol>
+			</div>
+		</nav>
+	{/if}
 	<p class="flex items-center gap-1.5 text-sm text-ink-11"><SectionIcon class="size-4" aria-hidden="true" />{data.sectionTitle}</p>
 	<h1 class="mt-3 text-3xl tracking-tight text-ink-12">{data.meta.title}</h1>
 
@@ -62,22 +121,69 @@
 		</p>
 	{/if}
 
-	{#if toc.length >= 3}
-		<nav aria-labelledby="toc-heading" class="mt-6 rounded-lg bg-raised p-4 text-sm shadow-card">
-			<h2 id="toc-heading" class="text-xs font-medium tracking-wide text-ink-11 uppercase">On this page</h2>
-			<ol class="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
-				{#each toc as item (item.id)}
-					<li><a class="text-ink-12 underline-offset-2 hover:underline" href="#{item.id}">{item.text}</a></li>
-				{/each}
-			</ol>
-		</nav>
+	{#if hasTutor}
+		<div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+			<div class="inline-flex rounded-lg bg-ink-3 p-1" role="tablist" aria-label="Learning mode">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={mode === 'reference'}
+					onclick={() => setMode('reference')}
+					class={[
+						'h-8 rounded-md px-3.5 text-sm tracking-ui transition-colors duration-150 max-md:h-11',
+						mode === 'reference' ? 'bg-raised text-ink-12 shadow-button' : 'text-ink-11 hover:text-ink-12'
+					]}
+				>
+					Reference
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={mode === 'tutor'}
+					onclick={() => setMode('tutor')}
+					class={[
+						'h-8 rounded-md px-3.5 text-sm tracking-ui transition-colors duration-150 max-md:h-11',
+						mode === 'tutor' ? 'bg-raised text-ink-12 shadow-button' : 'text-ink-11 hover:text-ink-12'
+					]}
+				>
+					Tutor
+				</button>
+			</div>
+			{#if mode === 'reference' && !modProgress?.placed}
+				<p class="text-xs text-ink-11">
+					Want to actually master this?
+					<button type="button" onclick={() => setMode('tutor')} class="underline underline-offset-2 text-ink-12">Start diagnostic</button>
+				</p>
+			{/if}
+		</div>
 	{/if}
 
-	<div bind:this={prose} class="prose mt-8 max-w-none prose-h2:mt-10">
-		<data.component />
-	</div>
+	{#if mode === 'tutor' && data.tutor}
+		<SocraticSession slug={data.slug} title={data.meta.title} bank={data.tutor} onOpenReference={openReferenceAt} />
+	{:else}
 
-	<Quiz slug={data.slug} questions={data.meta.quiz} />
+		<div bind:this={prose} class="prose mt-8 max-w-none prose-h2:mt-10">
+			<data.component />
+		</div>
+
+		{#if data.tutor}
+			<div class="mt-12 rounded-lg bg-raised p-5 shadow-card">
+				<h2 class="text-xl text-ink-12">Ready to test yourself?</h2>
+				<p class="mt-1.5 text-sm text-ink-11">
+					Switch to Socratic Tutor mode for a diagnostic, subskill map (0–5), misconception probing, and a final mixed assessment.
+				</p>
+				<button
+					type="button"
+					onclick={() => setMode('tutor')}
+					class="mt-4 h-9 rounded-md bg-primary px-3.5 text-sm tracking-ui text-primary-foreground max-md:h-11"
+				>
+					{modProgress?.placed ? 'Continue tutor session' : 'Start diagnostic'}
+				</button>
+			</div>
+		{:else}
+			<Quiz slug={data.slug} questions={data.meta.quiz} />
+		{/if}
+	{/if}
 
 	<section class="mt-12">
 		<h2 class="text-xl text-ink-12">Sources</h2>
