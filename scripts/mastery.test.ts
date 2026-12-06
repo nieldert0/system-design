@@ -402,3 +402,16 @@ test("a devil's advocate defence does not erase delayed-recall credit", () => {
   m.recordProbeAttempt('y', 'a', 'p2', ok('B'), ['a'], t0 + 2 * H);
   assert.equal(m.getModule('y')!.subskills.a.unpromptedChecks, 1);
 });
+
+test('import takes a later unlabelled block over an earlier labelled one', () => {
+  const m = createMastery(memory());
+  const j = (lv: number) =>
+    '```json\n' +
+    JSON.stringify({
+      v: 2,
+      modules: { x: { placed: true, target: 4, levels: { a: lv } } },
+    }) +
+    '\n```';
+  m.importState(`resume from:\n${j(1)}\n\nUpdated state:\n${j(4)}`);
+  assert.equal(m.getModule('x')!.subskills.a.level, 4);
+});

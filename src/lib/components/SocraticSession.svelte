@@ -319,7 +319,13 @@
 	function justTellMe() {
 		if (!activeProbe) return;
 		const miss = tellMeOutcome({ probe: activeProbe, isReview: activeIsReview, attempts });
-		if (miss) mastery.recordProbeAttempt(slug, activeProbe.subskill, activeProbe.id, miss, subskillIds);
+		if (miss) {
+			const res = mastery.recordProbeAttempt(slug, activeProbe.subskill, activeProbe.id, miss, subskillIds);
+			if (res.demoted) {
+				levelNotice = `Review missed: ${subskillTitle(activeProbe.subskill)} lowered to ${res.level}/5`;
+				showMap = true;
+			}
+		}
 		usedAssist = true;
 		activeFollowUp = null;
 		pendingDevilsAdvocate = false;

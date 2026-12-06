@@ -221,8 +221,8 @@ function clearEvidenceAbove(sp: SubskillProgress, level: Level) {
 
 /**
  * The JSON state block in a pasted reply. A reply may repeat the old block
- * before the updated one, so the last "resume from:" block wins, then fenced
- * blocks from last to first, then the whole text.
+ * before the updated one, so the last fenced block that parses wins, then the
+ * text after the last "resume from:", then the whole text.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed, untyped input
 function findStateBlock(raw: string): any {
@@ -233,8 +233,7 @@ function findStateBlock(raw: string): any {
     .split(/resume from:/i)
     .slice(1)
     .at(-1);
-  const afterFence = after?.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
-  for (const text of [afterFence, after, ...fences.reverse(), raw]) {
+  for (const text of [...fences.reverse(), after, raw]) {
     if (!text) continue;
     try {
       const parsed = JSON.parse(text.trim());
