@@ -1,0 +1,383 @@
+module: indexes-and-sql-tuning
+
+subskills:
+  - id: btree-and-query-plans
+    title: B+ tree mechanics & EXPLAIN ANALYZE
+    sectionAnchor: how-it-works
+    intro: 'Always benchmark and profile (`EXPLAIN (ANALYZE, BUFFERS)`, slow query log) before tuning. B+ trees achieve O(log_B N) lookups — 3 to 4 page reads even on 50M rows — because each 8 KB page holds hundreds of sorted keys and leaf pages are linked for range scans.'
+  - id: composite-and-covering-indexes
+    title: Composite column order & covering indexes
+    sectionAnchor: how-it-works
+    intro: 'Composite indexes are navigated left to right: put equality columns before range or `ORDER BY` columns. Covering indexes (`INCLUDE`) store needed columns in leaf pages so the engine runs an Index-Only Scan with zero random heap fetches.'
+  - id: sargable-and-pagination
+    title: SARGable queries, partial indexes & keyset pagination
+    sectionAnchor: how-it-works
+    intro: 'Functions on indexed columns (`LOWER(email)`, `DATE(created_at)`) and leading wildcards (`LIKE "%foo"`) disable B-tree lookups. Use partial indexes for skewed flags, and replace deep `OFFSET` with keyset (cursor) pagination.'
+  - id: schema-and-write-tradeoffs
+    title: Schema hygiene, write amplification & safe migrations
+    sectionAnchor: in-the-real-world
+    intro: 'Every index slows writes and consumes RAM. Use compact exact types (`DECIMAL` for money, monotonic PKs, no large `BLOB`s in SQL) and build production indexes online (`CREATE INDEX CONCURRENTLY`) to avoid locking writes.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [btree-and-query-plans]
+    prompt: 'A production database CPU spikes to 95% and checkout pages time out. What is your FIRST step?'
+    options:
+      - 'Add an index to every column on the `orders` table'
+      - 'Profile with the slow query log / `pg_stat_statements` and inspect the top offenders with `EXPLAIN (ANALYZE, BUFFERS)`'
+      - 'Immediately rewrite the backend in NoSQL'
+      - 'Increase `OFFSET` on every paginated query'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [composite-and-covering-indexes]
+    prompt: 'Which composite index best serves `SELECT id, total_cents FROM orders WHERE user_id = 42 AND created_at >= NOW() - INTERVAL 30 DAY ORDER BY created_at DESC LIMIT 20`?'
+    options:
+      - '`(created_at DESC, user_id)`'
+      - '`(user_id, created_at DESC)` (optionally `INCLUDE (id, total_cents)` for an Index-Only Scan)'
+      - '`(total_cents, created_at)`'
+      - 'Three separate single-column indexes on `user_id`, `created_at`, and `total_cents`'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [sargable-and-pagination, schema-and-write-tradeoffs]
+    prompt: 'Even with an index on `(user_id, created_at DESC)`, `OFFSET 200000 LIMIT 20` takes 1.8 seconds and `WHERE DATE(created_at) = "2026-05-01"` triggers a full scan. Why?'
+    options:
+      - '`OFFSET` still walks and discards 200,000 index entries (fix with keyset pagination), and wrapping `created_at` in `DATE()` makes the predicate non-SARGable (fix with a half-open range `>=` and `<`)'
+      - 'PostgreSQL cannot index timestamp columns'
+      - 'B-tree indexes only work when `LIMIT` is omitted'
+      - 'Both queries need a `FLOAT` column instead of `TIMESTAMP`'
+    correct: 0
+
+probes:
+  # --- btree-and-query-plans ---
+  - id: bq-1
+    subskill: btree-and-query-plans
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'An unindexed `orders` table is 10,000 MB on disk and your NVMe drive reads sequentially at 500 MB/s. How many seconds does a single full table scan (`Seq Scan`) take?'
+    answer: 20
+    unit: 'seconds'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide the table size (10,000 MB) by the sequential read throughput (500 MB/s).'
+      options:
+        - '20 seconds (`10,000 / 500`)'
+        - '2 seconds'
+        - '500 seconds'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If sequential scans are that slow on 10 GB tables, why does the query planner STILL choose a `Seq Scan` when a query matches 40% of the table?'
+      options:
+        - 'Fetching 40% of rows through a secondary index causes millions of random heap page lookups, which is slower than streaming contiguous blocks sequentially with OS read-ahead'
+        - 'Because B-tree indexes stop working once a table exceeds 1 GB'
+      correct: 0
+      explanation: 'Indexes win on high-selectivity lookups (small fraction of rows); sequential scans win when reading a large share of the table.'
+    microExplanation: 'A full scan scales linearly O(N) with table size (10,000 MB / 500 MB/s = 20 s), whereas a B+ tree lookup scales logarithmically O(log_B N) — 3 to 4 page reads.'
+    referenceAnchor: worked-example
+
+  - id: bq-2
+    subskill: btree-and-query-plans
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'In `EXPLAIN (ANALYZE, BUFFERS)`, a join query shows `estimated rows=12` but `actual rows=480,000`, and the planner picked a Nested Loop join that took 9 seconds. What is the most likely root cause?'
+    options:
+      - text: 'Stale table statistics (missing `ANALYZE`) or correlated columns caused the planner to vastly underestimate row count and pick a Nested Loop instead of a Hash Join'
+      - text: 'The B+ tree ran out of levels'
+        misconceptionTag: btree-out-of-levels
+        followUp:
+          prompt: 'Look closely at the mismatch: `estimated rows=12` vs `actual rows=480,000`. What does the query planner rely on to estimate row counts?'
+          options:
+            - 'Table statistics collected by `ANALYZE` (histograms, MCVs, row counts)'
+            - 'Hardcoded guesses of 12 rows'
+          correct: 0
+      - text: 'Nested Loop joins are always faster than Hash Joins'
+        misconceptionTag: nested-loop-always-faster
+        followUp:
+          prompt: 'Nested Loops are fast for 12 outer rows, but catastrophic for 480,000 rows. Why did the planner choose Nested Loop here?'
+          options:
+            - 'Because stale statistics tricked it into thinking only 12 rows would match'
+            - 'Because SQL has no other join algorithm'
+          correct: 0
+    correct: 0
+    microExplanation: 'Huge gaps between `estimated rows` and `actual rows` in `EXPLAIN ANALYZE` point to stale statistics (`ANALYZE`) or unmodeled column correlations.'
+    referenceAnchor: how-it-works
+
+  # --- composite-and-covering-indexes ---
+  - id: cc-1
+    subskill: composite-and-covering-indexes
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We added `INDEX (created_at, user_id)` to speed up `WHERE user_id = 4812 AND created_at >= NOW() - INTERVAL 30 DAY ORDER BY created_at DESC LIMIT 20`, so now it only reads 20 rows.'"
+    options:
+      - text: 'Putting the range column `created_at` first forces the engine to scan every user’s orders from the last 30 days and filter out non-4812 rows; equality column `user_id` must come first: `(user_id, created_at DESC)`'
+      - text: 'Composite indexes cannot contain both an integer and a timestamp'
+        misconceptionTag: composite-mixed-types
+        followUp:
+          prompt: 'Composite indexes handle mixed types fine. In `(created_at, user_id)`, entries are sorted by timestamp first — where are user 4812’s rows located across the last 30 days?'
+          options:
+            - 'Scattered across all 30 days of every other user’s orders — putting `user_id` first groups user 4812’s rows contiguously'
+            - 'All grouped together at the start'
+          correct: 0
+      - text: '`LIMIT 20` disables all indexes'
+        misconceptionTag: limit-disables-index
+        followUp:
+          prompt: '`LIMIT 20` actually helps an index stop early — IF the index matches the filter and sort order. Which column order puts user 4812’s newest 20 orders right next to each other?'
+          options:
+            - '`(user_id, created_at DESC)` — equality first, range/sort second'
+            - '`(created_at DESC, user_id)`'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you have `INDEX (user_id, created_at DESC)`, can a query filtering ONLY on `WHERE created_at >= NOW() - INTERVAL 1 DAY` (without `user_id`) use it efficiently?'
+      options:
+        - 'No — B+ tree composite indexes follow the leftmost-prefix rule; without `user_id`, timestamps are scattered inside every user’s subtree'
+        - 'Yes — B+ trees jump directly to any column in any position'
+      correct: 0
+      explanation: 'Composite indexes accelerate queries on their leading prefix (`user_id` or `user_id + created_at`), not trailing columns alone.'
+    microExplanation: 'Follow the leftmost-prefix and equality-before-range rules: `(user_id, created_at DESC)` jumps straight to user 4812’s sorted slice.'
+    referenceAnchor: how-it-works
+
+  - id: cc-2
+    subskill: composite-and-covering-indexes
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'You upgrade `INDEX (user_id, created_at DESC)` to `INDEX (user_id, created_at DESC) INCLUDE (id, total_cents, status)`. How does `EXPLAIN (ANALYZE, BUFFERS)` change for `SELECT id, total_cents, status FROM orders WHERE user_id = 4812 ORDER BY created_at DESC LIMIT 20`?'
+    options:
+      - text: 'It switches from an `Index Scan` (3 index pages + up to 20 random heap page fetches) to an `Index Only Scan` touching only 3–4 index pages with 0 heap fetches'
+      - text: 'It switches to a `Seq Scan` because `INCLUDE` columns disable B+ tree search'
+        misconceptionTag: include-disables-btree
+        followUp:
+          prompt: 'Where are `INCLUDE` columns stored, and why does having `id, total_cents, status` in the index leaf save I/O?'
+          options:
+            - 'They live in the leaf pages so the database answers the query directly from the index without visiting the table heap'
+            - 'They delete the table heap'
+          correct: 0
+      - text: 'Write throughput on `INSERT` doubles'
+        misconceptionTag: covering-speeds-writes
+        followUp:
+          prompt: 'A wider covering index speeds up reads by avoiding heap fetches, but what does storing extra columns in the index do to writes and index size?'
+          options:
+            - 'It makes the index larger and slightly increases write/storage cost, while giving an Index-Only Scan on reads'
+            - 'It makes writes free'
+          correct: 0
+    correct: 0
+    microExplanation: 'Covering indexes (`INCLUDE`) enable Index-Only Scans, eliminating random heap page fetches for hot read queries.'
+    referenceAnchor: worked-example
+
+  # --- sargable-and-pagination ---
+  - id: sp-1
+    subskill: sargable-and-pagination
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We indexed `email` (`VARCHAR`), so `SELECT * FROM users WHERE LOWER(email) = 'ana@example.com'` will use our B-tree index.'"
+    options:
+      - text: 'Wrapping `email` in `LOWER()` makes the predicate non-SARGable against a raw `email` index — fix by storing normalized lowercase emails or creating an expression index on `LOWER(email)`'
+      - text: 'B-tree indexes do not support `=` on strings'
+        misconceptionTag: btree-no-strings
+        followUp:
+          prompt: 'B-trees support `=` on strings cleanly when the column is unwrapped. Why does `LOWER(email)` break a raw `email` index?'
+          options:
+            - 'Because the tree is sorted by raw mixed-case strings, not `LOWER(email)` — you need either stored lowercase values or a `LOWER(email)` expression index'
+            - 'Because `VARCHAR` cannot be indexed'
+          correct: 0
+      - text: 'Adding `LIMIT 1` will force the raw index to work with `LOWER(email)`'
+        misconceptionTag: limit-fixes-sargable
+        followUp:
+          prompt: 'Even with `LIMIT 1`, if the email does not exist, how many rows must `WHERE LOWER(email) = ...` inspect without an expression index?'
+          options:
+            - 'Every single row in the table (full scan) — rewrite SARGably or add an expression index on `LOWER(email)`'
+            - 'Only 1 row'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'You have a `jobs` table with 20 million `completed` rows and 5,000 `pending` rows. Why is a **partial index** (`WHERE status = "pending"`) dramatically better than a full index on `status`?'
+      options:
+        - 'The partial index only indexes the 5,000 pending rows (4,000x smaller, stays pinned in RAM, and adds zero index maintenance for completed rows)'
+        - 'Because full indexes cannot index string enums'
+      correct: 0
+      explanation: 'Partial indexes shrink size and write overhead dramatically when queries only target a rare slice of the table.'
+    microExplanation: 'Keep predicates SARGable (no functions on bare indexed columns, no leading `%` wildcards), and use partial indexes for skewed subsets.'
+    referenceAnchor: how-it-works
+
+  - id: sp-2
+    subskill: sargable-and-pagination
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A mobile feed uses `OFFSET` pagination and slows down linearly as users scroll deeper, plus occasionally shows duplicate posts when new posts arrive. How does **keyset (cursor) pagination** solve both issues?'
+    options:
+      - text: 'By filtering `WHERE (created_at, id) < ($last_ts, $last_id) ORDER BY created_at DESC, id DESC LIMIT 20`, jumping directly into the B+ tree in O(log N) regardless of depth and anchoring to a stable row boundary'
+      - text: 'By caching the entire table in browser localStorage'
+        misconceptionTag: cache-all-browser
+        followUp:
+          prompt: 'Why did `OFFSET 100000` slow down and duplicate rows when a new post arrived at the top of the feed?'
+          options:
+            - 'Because `OFFSET` counts from row 0 every time (O(N) work) and new inserts shift row offsets; keyset pagination seeks directly by `(created_at, id)` in O(log N)'
+            - 'Because `LIMIT 20` is too small'
+          correct: 0
+      - text: 'By disabling `ORDER BY` on pages after page 1'
+        misconceptionTag: drop-order-by
+        followUp:
+          prompt: 'Without `ORDER BY`, page order is undefined. What predicate lets the B+ tree jump directly to the next 20 rows after the last item you saw?'
+          options:
+            - 'A cursor comparison `(created_at, id) < ($last_ts, $last_id)` (keyset pagination)'
+            - '`OFFSET 20`'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keyset pagination replaces O(N) `OFFSET` skipping with O(log N) B+ tree seeks anchored on `(created_at, id)`.'
+    referenceAnchor: how-it-works
+
+  # --- schema-and-write-tradeoffs ---
+  - id: sw-1
+    subskill: schema-and-write-tradeoffs
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To speed up a 300-million-row Postgres `payments` table during lunch peak, we ran `CREATE INDEX idx_payments_ref ON payments (reference_id)` and stored invoice PDFs in a `BYTEA` column alongside `amount FLOAT`.'"
+    options:
+      - text: 'Three bugs: plain `CREATE INDEX` locks out all writes until done (use `CONCURRENTLY`), `FLOAT` introduces currency rounding errors (use `DECIMAL` or integer cents), and large PDFs bloat pages/buffer pool (store in object storage)'
+      - text: 'PostgreSQL does not allow indexes on `reference_id`'
+        misconceptionTag: pg-no-ref-index
+        followUp:
+          prompt: 'Look at the three choices: (1) plain `CREATE INDEX` during peak traffic, (2) `FLOAT` for money, (3) storing PDFs inside the SQL row. What is wrong with each?'
+          options:
+            - 'Plain `CREATE INDEX` blocks writes (use `CONCURRENTLY`), `FLOAT` loses decimal precision (use `DECIMAL`), and inline PDFs bloat the buffer pool (use S3/object storage)'
+            - 'Only the index name is too long'
+          correct: 0
+      - text: '`FLOAT` is more accurate than `DECIMAL` for currency'
+        misconceptionTag: float-for-money
+        followUp:
+          prompt: 'In binary floating-point (`FLOAT`), what is `0.1 + 0.2`? Which SQL type stores exact base-10 currency?'
+          options:
+            - '`0.30000000000000004` — always use `DECIMAL`/`NUMERIC` or integer cents for currency'
+            - 'Exact `0.3`'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'On a write-heavy MySQL InnoDB table, why does switching the primary key from random `UUIDv4` to monotonic `BIGINT` or `UUIDv7` cut write latency and index size?'
+      options:
+        - 'InnoDB clusters rows by the PK and embeds the PK in every secondary index — random UUIDv4 causes constant B+ tree page splits, random disk I/O, and bloats all secondary indexes'
+        - 'Because MySQL cannot store hexadecimal letters'
+      correct: 0
+      explanation: 'Monotonic, narrow PKs append cleanly to the rightmost leaf page and keep secondary indexes compact.'
+    microExplanation: 'Build production indexes with `CONCURRENTLY`, store money in `DECIMAL`/cents, keep large blobs in object storage, and prefer narrow monotonic primary keys.'
+    referenceAnchor: in-the-real-world
+
+  - id: sw-2
+    subskill: schema-and-write-tradeoffs
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An analytics team asks to add 12 new composite indexes directly to your primary OLTP `orders` table (which handles 8,000 writes/s) so their ad hoc BI dashboards run faster. What happens if you say yes?'
+    options:
+      - text: 'Every `INSERT`/`UPDATE` now maintains 12+ B+ trees, spiking write amplification, WAL volume, and buffer-pool pressure — route BI queries to a read replica or columnar analytics warehouse instead'
+      - text: 'OLTP write throughput increases because indexes compress writes'
+        misconceptionTag: indexes-speed-writes
+        followUp:
+          prompt: 'When a row is inserted into a table with 12 indexes, how many B+ trees must the database update and log to WAL?'
+          options:
+            - 'All 12+ indexes — hurting OLTP write throughput; offload BI queries to a replica or warehouse'
+            - 'Zero'
+          correct: 0
+      - text: 'Nothing changes; indexes only affect disk space, never CPU or write latency'
+        misconceptionTag: indexes-only-disk
+        followUp:
+          prompt: 'Maintaining 12 B+ trees on 8,000 writes/s requires CPU, page splits, WAL writes, and buffer-pool RAM. Where should heavy ad hoc BI queries run?'
+          options:
+            - 'On a dedicated read replica (with BI indexes) or an OLAP warehouse (BigQuery/Snowflake/ClickHouse)'
+            - 'Directly on the OLTP primary with 12 extra indexes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keep OLTP primary index counts lean; offload ad hoc analytics to read replicas or columnar OLAP stores.'
+    referenceAnchor: in-the-real-world
+
+teachIt:
+  btree-and-query-plans:
+    prompt: 'Explain how a B+ tree finds a row in 3–4 page reads on a 50-million-row table, and what you look for in `EXPLAIN (ANALYZE, BUFFERS)`.'
+    rubric:
+      - 'Explains high branching factor (300–500 keys per 8 KB page) yields O(log_B N) height (~3–4 levels) and linked leaf pages support range scans'
+      - 'Names profiling tools (`pg_stat_statements`, slow query log) and `EXPLAIN (ANALYZE, BUFFERS)` signals (scan type, estimated vs actual rows, buffer hits/reads)'
+      - 'Notes when a sequential scan beats an index (reading a large fraction of the table)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'High B+ tree fanout keeps tree height at 3–4 levels for tens of millions of rows; always profile first and check `EXPLAIN (ANALYZE, BUFFERS)` for scan type and row-estimate mismatches.'
+        - 'B+ trees are binary trees with 2 children per node, so 50M rows need 26 disk reads.'
+        - 'An Index Scan is always faster than a Seq Scan, even when reading 80% of the table.'
+      correct: 0
+      explanation: 'High fanout gives 3–4 levels, and high-percentage reads still favor sequential scans.'
+  composite-and-covering-indexes:
+    prompt: 'Explain the leftmost-prefix rule, the equality-before-range rule for composite indexes, and how a covering index eliminates heap fetches.'
+    rubric:
+      - 'States composite index `(a, b)` serves `a` or `(a, b)` but not `b` alone'
+      - 'Places equality columns before range/`ORDER BY` columns (e.g. `(user_id, created_at DESC)`)'
+      - 'Explains `INCLUDE` covering indexes enable Index-Only Scans by storing selected columns in leaf pages'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Put equality columns before range/sort columns in a composite index, and add `INCLUDE` columns on hot paths to achieve Index-Only Scans with zero heap fetches.'
+        - 'Put range columns first so the B-tree sorts equality columns inside them.'
+        - 'Two separate single-column indexes always beat one well-ordered composite index.'
+      correct: 0
+      explanation: 'Equality-before-range plus `INCLUDE` covering columns delivers the fewest page reads.'
+  sargable-and-pagination:
+    prompt: 'Explain what makes a SQL predicate SARGable, when to use a partial index, and why keyset pagination beats deep `OFFSET`.'
+    rubric:
+      - 'Identifies non-SARGable traps (functions like `LOWER(col)`/`DATE(col)`, leading `%` wildcards) and their fixes (range rewrites, expression indexes)'
+      - 'Explains partial indexes (`WHERE status = "pending"`) shrink index size and write cost for skewed subsets'
+      - 'Explains `OFFSET N` does O(N) discard work whereas keyset pagination seeks in O(log N) using `(created_at, id)`'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Avoid wrapping indexed columns in functions (unless using an expression index), use partial indexes for rare subsets, and use keyset pagination instead of deep `OFFSET`.'
+        - '`OFFSET 100000` runs in O(1) as long as the table has a primary key.'
+        - '`WHERE DATE(created_at) = "2026-05-01"` uses a standard B-tree index on `created_at` automatically.'
+      correct: 0
+      explanation: 'SARGable ranges, partial indexes, and keyset cursors prevent accidental linear scans.'
+  schema-and-write-tradeoffs:
+    prompt: 'Explain the write-amplification cost of indexes, key schema hygiene rules, and how to add indexes safely in production.'
+    rubric:
+      - 'Explains every index slows `INSERT`/`UPDATE`/`DELETE`, consumes RAM, and why OLAP indexes belong on replicas/warehouses'
+      - 'Cites exact types (`DECIMAL`/cents for money), narrow monotonic PKs (vs random UUIDv4), and storing large blobs in object storage'
+      - 'Specifies online index creation (`CREATE INDEX CONCURRENTLY` / online DDL) to avoid blocking production writes'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Indexes trade write speed and RAM for read speed; use `DECIMAL` for currency, object storage for blobs, monotonic PKs, and `CREATE INDEX CONCURRENTLY` in production.'
+        - 'Storing 5 MB images in `BLOB` columns and using `FLOAT` for prices improves buffer-pool efficiency.'
+        - 'Plain `CREATE INDEX` never blocks writes in PostgreSQL.'
+      correct: 0
+      explanation: 'Compact schemas, lean index counts, and concurrent index builds protect production OLTP throughput.'
+
+capstone:
+  title: 'Rescue a melting 80-million-row orders database'
+  scenario: 'Your Postgres `orders` table has 80M rows (16 GB on disk, 400 MB/s sequential disk speed). The checkout history API runs `SELECT id, total_cents, status FROM orders WHERE user_id = $1 AND created_at >= NOW() - INTERVAL 30 DAY ORDER BY created_at DESC LIMIT 20 OFFSET $off` and p99 latency just hit 40 seconds.'
+  subskills:
+    [
+      btree-and-query-plans,
+      composite-and-covering-indexes,
+      sargable-and-pagination,
+      schema-and-write-tradeoffs,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'Without an index on `user_id`, a full table scan reads all 16,000 MB at 400 MB/s. How many seconds does one unindexed query take?'
+      answer: 40
+      unit: 'seconds'
+      tolerance: 0.05
+      explanation: '`16,000 MB ÷ 400 MB/s = 40 seconds` per unindexed query.'
+    - type: choice
+      prompt: 'What is the complete, production-safe fix that eliminates the full scan, avoids random heap fetches, fixes deep pagination, and causes zero write downtime during rollout?'
+      options:
+        - 'Run `CREATE INDEX CONCURRENTLY ON orders (user_id, created_at DESC) INCLUDE (id, total_cents, status)` and replace `OFFSET` with keyset pagination on `(created_at, id)`'
+        - 'Run plain `CREATE INDEX ON orders (created_at, user_id)` during peak traffic and keep `OFFSET`'
+        - 'Add 10 separate single-column indexes on every column in `orders`'
+      correct: 0
+      explanation: 'Online concurrent build + equality-before-range covering index + keyset pagination solves all four bottlenecks safely.'

@@ -1,6 +1,7 @@
 ---
 slug: observability
 title: Observability
+socratic: true
 section: devops
 readFirst:
   - monolith-vs-microservices
@@ -127,6 +128,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TraceFlow from '#lib/diagrams/TraceFlow.svelte';
 </script>
 
@@ -174,9 +178,44 @@ Pick a few **<Term id="sli">service level indicators</Term>** (SLIs) that users 
 
 Alerts then fire on how fast the budget is being spent, the **<Term id="burn-rate">burn rate</Term>**, not on every error. A common starting set of things to watch is the **four golden signals**: latency, traffic, errors, and saturation (how full the most constrained resource is, such as CPU, memory, or connection pool). <Src id="sre-book" /> Cause metrics such as CPU stay on dashboards for debugging, but they do not page anyone on their own.
 
+<SocraticStep
+	label="Read the dashboard"
+	prompt="Your checkout dashboard shows average latency at a healthy 80 ms, yet support is flooded with complaints that checkout hangs. Which number should you look at, and why did the average hide the problem?"
+	options={[
+		'Average over a longer window, since spikes are noise',
+		'p99 latency; a slow 1–2% barely moves the average',
+		'CPU, since slow requests always show up there first'
+	]}
+	correct={1}
+	nudge="If 98% of requests take 50 ms and 2% take 3 seconds, what is the average? What do those 2% of users experience?"
+	devilsAdvocate={{
+		prompt: 'A user loads a page that makes 20 backend calls. How often do they hit at least one p99-slow call?',
+		options: [
+			'About 18% of page loads, not 1%',
+			'Exactly 1% of page loads, like each call'
+		],
+		correct: 0,
+		note: '1 − 0.99^20 ≈ 0.18. Fan-out turns a rare tail into a common user experience, which is why tail latency matters more as systems grow.'
+	}}
+>
+
+Averages are dominated by the fast majority. With 98% of requests at 50 ms and 2% at 3 s, the average is about 109 ms, which looks fine, while one checkout in fifty hangs for three seconds. Percentiles show the experience of the slowest users: p50 for typical, p99 for the <Term id="tail-latency">tail</Term>. Alert and set SLOs on percentiles or on the share of requests under a threshold, never on averages.
+ <Src id="sre-book" />
+
+</SocraticStep>
+
 ## Worked example
 
 A checkout service handles **1,000 requests/s**. Its SLO is **99.9% of requests succeed** over a 30-day window.
+
+<Checkpoint
+	prompt="At 1,000 requests a second over a 30-day window, how many million failed requests does a 99.9% SLO allow?"
+	answer={2.6}
+	unit="million requests"
+	tolerance={0.05}
+	nudge="Total requests in 30 days (2,592,000 s), then take 0.1%."
+	explanation="2.6 billion requests × 0.1% ≈ 2.6 million failures a month, about 43 minutes of total outage."
+/>
 
 **Step 1, size the error budget.** 30 days is 2,592,000 s, so the window has about **2.6 billion requests**. 0.1% of that is about **2.6 million** failed requests allowed per month, the same as about 43 minutes of total outage.
 
@@ -228,23 +267,43 @@ So in about 10 minutes: metrics said *something is wrong and how badly*, traces 
 
 ### How would you choose SLIs and SLOs for a new service?
 
+<FollowUpProbe>
+
 Start from what the user does: for an API, the share of requests that succeed and the share faster than a threshold, measured as close to the user as you can (at the load balancer, not inside the service). Set the SLO a little below what the service already achieves, not at 100%, because 100% leaves no budget for deploys or experiments. Review it after a month of data.
+
+</FollowUpProbe>
 
 ### Logs, metrics or traces: which would you build first?
 
+<FollowUpProbe>
+
 Metrics with a few SLO alerts, because they tell you that something is wrong at the lowest cost. Then structured logs with a request or trace ID, which are easy to add. Then tracing, which pays off once a request crosses several services. In a single service, logs and metrics are often enough.
+
+</FollowUpProbe>
 
 ### How do you trace through a message queue?
 
+<FollowUpProbe>
+
 Put the trace context in the message's headers or metadata when producing, and have the consumer start a span linked to it when it processes the message. Because the consumer may run much later and may batch messages, the consumer span is usually a new trace with a *link* to the producer's span rather than a child of it. Also export queue depth and <Term id="consumer-lag">consumer lag</Term> as metrics; see [queues and back pressure](/modules/queues-and-back-pressure).
+
+</FollowUpProbe>
 
 ### How do you keep observability costs under control?
 
+<FollowUpProbe>
+
 Sample traces (tail-based, keeping errors and slow requests), keep metric labels bounded, log at info level with debug off by default, drop or aggregate noisy logs in the collector, and set retention by value: metrics for months, logs for days to weeks, traces for days. Telemetry spend commonly runs to a meaningful share of infrastructure cost, so it needs a budget like anything else.
+
+</FollowUpProbe>
 
 ### What is the difference between monitoring and observability?
 
+<FollowUpProbe>
+
 Monitoring watches known failure modes with predefined dashboards and alerts: you decided in advance what to measure. Observability is having rich enough data, with high-cardinality detail in traces and structured logs, to investigate failures you did not predict, by slicing by any field after the fact.
+
+</FollowUpProbe>
 
 ## Go deeper
 

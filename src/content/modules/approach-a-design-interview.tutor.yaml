@@ -1,0 +1,388 @@
+module: approach-a-design-interview
+
+subskills:
+  - id: scoping-requirements
+    title: Scoping & requirements
+    sectionAnchor: how-it-works
+    intro: 'Step 1 pins down functional requirements (what the system does) and non-functional requirements (scale, latency, availability, consistency) before drawing anything. Explicitly stating assumptions and out-of-scope non-goals lets the numbers drive every box you draw.'
+  - id: end-to-end-hld
+    title: High-level design & APIs
+    sectionAnchor: how-it-works
+    intro: 'Step 2 builds the smallest end-to-end design that satisfies Step 1: client, load balancer, stateless servers, and a primary store. Trace one write and one read through concrete API endpoints before optimizing or adding extra tiers.'
+  - id: bottleneck-driven-scaling
+    title: Bottleneck-driven scaling
+    sectionAnchor: worked-example
+    intro: 'Every extra component (cache, read replicas, queue, sharding) must fix a specific bottleneck exposed by your Step 1 numbers — and you must name its trade-off. Adding Kafka or sharding to a 50 req/s service signals buzzword stacking, not judgment.'
+  - id: interview-pacing
+    title: Driving & time budgeting
+    sectionAnchor: trade-offs
+    intro: 'You lead the 45-minute conversation: ~5-10 min requirements, ~10 min high-level design, ~10-15 min core deep dive, ~10 min scaling and failure modes. Treat mid-interview requirement changes as steering hints and check the clock at each boundary.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [scoping-requirements]
+    prompt: "The interviewer says 'Design a URL shortener.' What is the strongest first move?"
+    options:
+      - 'Draw a load balancer, Redis cluster, Kafka, and sharded Postgres'
+      - "Ask clarifying questions on use cases, scale, read/write ratio, and latency, and state what you're scoping out"
+      - 'Write the SQL schema for the links table'
+      - 'Ask the interviewer to pick SQL or NoSQL for you'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [end-to-end-hld, bottleneck-driven-scaling]
+    prompt: 'Your Step 1 estimate shows 40 writes/s and 4,000 reads/s (20,000/s peak) with 3 TB of links over 5 years. Which scaling move is justified first?'
+    options:
+      - 'Shard the database across 16 write shards immediately'
+      - 'Put a cache in front of hot reads and add read replicas, since peak reads (20,000/s) overwhelm one primary while 40 writes/s do not'
+      - 'Add Kafka in front of `GET /{code}` redirects'
+      - 'Skip caching because 3 TB is small'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [interview-pacing]
+    prompt: 'You are 33 minutes into a 45-minute interview and still detailing column types in your database schema. What should you do?'
+    options:
+      - 'Finish every index and constraint so the schema is spotless'
+      - 'Summarize the remaining schema in one sentence and pivot to bottlenecks, scaling, and failure modes'
+      - 'Start the diagram over from scratch'
+      - 'Wait for the interviewer to interrupt you'
+    correct: 1
+
+probes:
+  # --- scoping-requirements ---
+  - id: scope-1
+    subskill: scoping-requirements
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Functional requirements: p99 redirect latency under 50 ms and 99.99% availability.'"
+    options:
+      - text: 'Latency and availability are non-functional requirements (how well it runs); functional requirements describe what the system does (shorten URL, redirect, expire)'
+      - text: '50 ms is too slow for a non-functional requirement'
+        misconceptionTag: latency-threshold
+        followUp:
+          prompt: "Does 'p99 under 50 ms' describe a user feature or a quality/performance constraint?"
+          options:
+            - 'A quality/performance constraint (non-functional)'
+            - 'A user feature (functional)'
+          correct: 0
+      - text: 'Availability is never discussed in Step 1'
+        misconceptionTag: skip-nfr
+        followUp:
+          prompt: 'Does knowing whether reads must be highly available change your architecture?'
+          options:
+            - 'Yes — non-functional requirements drive caching, replication, and failover choices'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "What if the interviewer refuses to give you any scale numbers and says 'Whatever you think is reasonable'?"
+      options:
+        - 'Propose concrete numbers out loud (e.g. 10M DAU, 10 actions/day -> ~1,000 req/s avg, 5,000 peak) and ask if they want to adjust them'
+        - 'Skip estimates entirely and design without numbers'
+        - 'Spend 15 minutes researching industry benchmarks'
+      correct: 0
+      explanation: 'Never design without scale — propose sensible round numbers and let the interviewer steer if they had something else in mind.'
+    microExplanation: 'Functional requirements state what the system does; non-functional requirements state how fast, reliable, consistent, and large it must be. Both belong on the board in Step 1.'
+    referenceAnchor: how-it-works
+
+  - id: scope-2
+    subskill: scoping-requirements
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'In Step 1, you expect 100 million new links/month (~2.5 × 10^6 s/month) and a 100:1 read-to-write ratio. Roughly how many redirects per second is the average read rate?'
+    answer: 4000
+    unit: 'reads/s'
+    tolerance: 0.2
+    misconceptions:
+      - min: 30
+        max: 60
+        tag: forgot-read-multiplier
+        followUp:
+          prompt: '40/s is the WRITE rate (100M / 2.5M). With 100 reads per write, what is the READ rate?'
+          options:
+            - '40 × 100 = 4,000 reads/s'
+            - '40 / 100 = 0.4 reads/s'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'First compute writes/s: 10^8 / (2.5 × 10^6) = 40 writes/s. Multiply by 100 reads per write.'
+      options:
+        - '4,000 reads/s'
+        - '400 reads/s'
+        - '40,000 reads/s'
+      correct: 0
+    microExplanation: '100M / 2.5M ≈ 40 writes/s, and at 100:1 reads-to-writes that is ~4,000 reads/s average (~20,000/s peak) — immediately telling you reads, not writes, are the bottleneck.'
+    referenceAnchor: worked-example
+
+  # --- end-to-end-hld ---
+  - id: hld-1
+    subskill: end-to-end-hld
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why should Step 2 start with a small, end-to-end working design (LB → stateless servers → one DB) before adding caches, queues, and shards?'
+    options:
+      - text: 'So you verify the core read/write paths and APIs work cleanly first, and only add complexity when Step 1 numbers expose a concrete bottleneck'
+      - text: 'Because interviewers forbid mentioning caches until minute 35'
+        misconceptionTag: rigid-rules
+        followUp:
+          prompt: 'Is the goal following a rigid script, or proving every component you add solves a real bottleneck?'
+          options:
+            - 'Proving every component solves a real bottleneck'
+            - 'Following a rigid script'
+          correct: 0
+      - text: 'Because one database can handle any workload'
+        misconceptionTag: one-db-always
+        followUp:
+          prompt: 'When one database CANNOT handle 20,000 reads/s at peak, what happens in Step 4?'
+          options:
+            - 'You identify it as the bottleneck and add caching/replicas specifically to fix it'
+            - 'You ignore the peak'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "What if the estimate genuinely says 50 req/s and 10 GB of data — won't drawing just one load balancer, two app servers, and one replicated DB look 'too simple'?"
+      options:
+        - 'No — matching architecture to scale shows real engineering judgment; you can still explain what breaks first at 100x growth'
+        - 'Yes — always add Kafka and sharding so the diagram looks impressive'
+      correct: 0
+      explanation: 'Buzzword stacking on a 50 req/s system hurts candidates; right-sizing first and naming the 100x scaling path wins.'
+    microExplanation: 'A clean end-to-end baseline proves correctness first. From there, every box you add has a clear reason tied to a requirement or bottleneck.'
+    referenceAnchor: how-it-works
+
+  - id: hld-2
+    subskill: end-to-end-hld
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'A candidate draws 6 boxes on the whiteboard without naming the API endpoints or tracing a single request. What signal is missing for the interviewer?'
+    options:
+      - text: 'Whether the components actually connect into a working write and read flow with clear inputs/outputs'
+      - text: 'Which cloud provider hosts the boxes'
+        misconceptionTag: cloud-brand
+        followUp:
+          prompt: 'Does naming AWS vs GCP tell the interviewer how a `POST /links` write flows through the boxes?'
+          options:
+            - 'No — tracing concrete APIs and data flow proves the design actually works'
+            - 'Yes'
+          correct: 0
+      - text: 'The exact programming language used'
+        misconceptionTag: language-choice
+        followUp:
+          prompt: 'Which matters more in Step 2: programming language syntax or end-to-end request flow?'
+          options:
+            - 'End-to-end request flow and API contracts'
+            - 'Programming language syntax'
+          correct: 0
+    correct: 0
+    microExplanation: "Naming the core API calls and tracing one write and one read end to end verifies that your boxes actually solve the user's use cases."
+    referenceAnchor: how-it-works
+
+  # --- bottleneck-driven-scaling ---
+  - id: scale-1
+    subskill: bottleneck-driven-scaling
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: "The interviewer asks 'Why add a cache here?' What makes the strongest answer?"
+    options:
+      - text: 'Name the exact bottleneck it fixes (20,000 peak reads/s exceeding one DB), what it costs (staleness, cold-cache risk, memory), and how you bound that cost'
+      - text: "Say 'Caches are best practice for every web app'"
+        misconceptionTag: dogma-over-tradeoff
+        followUp:
+          prompt: "What does an interviewer actually grade when they ask 'Why add X?'"
+          options:
+            - 'Whether you connect the component to a measured bottleneck and state its trade-offs'
+            - "Whether you know the word 'cache'"
+          correct: 0
+      - text: 'Remove the cache immediately because they questioned it'
+        misconceptionTag: folding-under-question
+        followUp:
+          prompt: "When an interviewer challenges a box, are they always saying it's wrong, or testing whether you can defend its trade-offs?"
+          options:
+            - 'Testing whether you can defend its benefit and cost'
+            - "Always saying it's wrong"
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "You added Redis to cut 20,000 reads/s down to 2,000 DB reads/s. The interviewer asks: 'What fails first now?' What do you say?"
+      options:
+        - 'If the cache cluster goes down, all 20,000 reads/s slam the DB at once — so replicate the cache across AZs and protect the DB with rate limiting / circuit breaking'
+        - 'Nothing can fail once you add a cache'
+      correct: 0
+      explanation: 'Scaling one tier always creates a new failure mode; naming it unprompted shows senior-level foresight.'
+    microExplanation: 'Every component is a trade-off. Pair the bottleneck it removes with the failure mode or complexity it introduces.'
+    referenceAnchor: worked-example
+
+  - id: scale-2
+    subskill: bottleneck-driven-scaling
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: "Halfway through Step 4, the interviewer changes a requirement: 'Links must redirect in under 100 ms globally across US, EU, and Asia.' How do you respond?"
+    options:
+      - text: 'Restate the new constraint, identify what breaks (single-region DB RTT > 150 ms), and change only that layer (regional read caches/replicas + brief propagation lag)'
+      - text: 'Erase the whole whiteboard and start over'
+        misconceptionTag: restart-on-change
+        followUp:
+          prompt: 'Does adding global read replicas invalidate your key generator or data model?'
+          options:
+            - 'No — isolate and adapt only the part broken by the new constraint'
+            - 'Yes — everything must be redone'
+          correct: 0
+      - text: "Say 'We scoped that out in Step 1' and refuse to address it"
+        misconceptionTag: ignore-steering
+        followUp:
+          prompt: 'Why do interviewers introduce a new requirement mid-interview?'
+          options:
+            - "It's a targeted trade-off/scaling probe — treat it as steering"
+            - 'They forgot Step 1'
+          correct: 0
+    correct: 0
+    microExplanation: 'Mid-interview requirement changes are intentional scaling probes. Pinpoint the exact assumption broken and evolve only the affected tier.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- interview-pacing ---
+  - id: pace-1
+    subskill: interview-pacing
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You just finished explaining ID generation and its main trade-off at minute 26 of a 45-minute interview. How do you manage depth vs. the clock?'
+    options:
+      - text: "Pause and offer a choice: 'I can go deeper on ID allocator failover, or move on to scaling and bottlenecks — which is more useful?'"
+      - text: 'Keep lecturing on ZooKeeper internals until minute 44'
+        misconceptionTag: rabbit-hole
+        followUp:
+          prompt: 'If you spend until minute 44 on one component, what signal do you miss completely?'
+          options:
+            - 'Scaling, bottlenecks, and failure handling — where most of the interview signal lives'
+            - 'Nothing'
+          correct: 0
+      - text: 'Stop talking and wait silently for instructions'
+        misconceptionTag: passive-candidate
+        followUp:
+          prompt: 'Who is expected to drive the pace of a system design interview?'
+          options:
+            - 'The candidate, while checking in with the interviewer'
+            - 'Only the interviewer'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "What if the interviewer asks about a storage engine or tool you don't know well?"
+      options:
+        - 'Say so briefly, state the properties you need from first principles (e.g. fast key lookup, replicated, partitioned), and move forward honestly'
+        - "Bluff confidently and hope they don't follow up"
+      correct: 0
+      explanation: 'Honest first-principles reasoning beats bluffing every time — interviewers immediately spot guessed buzzwords.'
+    microExplanation: 'Checking in at step boundaries keeps the interviewer in control of depth while keeping you in control of the 45-minute clock.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: pace-2
+    subskill: interview-pacing
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'In a 45-minute interview, I should spend 25 minutes computing exact numbers to three decimal places so my Step 1 estimate is airtight.'"
+    options:
+      - text: 'Rounding to powers of ten takes 2 minutes and gives the same architectural decisions; long division wastes half the interview'
+      - text: 'Estimates should never be done in Step 1'
+        misconceptionTag: skip-estimates
+        followUp:
+          prompt: 'Should you skip estimates completely, or do fast order-of-magnitude rounding?'
+          options:
+            - 'Fast order-of-magnitude rounding in 2-3 minutes'
+            - 'Skip estimates completely'
+          correct: 0
+      - text: "Three decimal places aren't accurate enough"
+        misconceptionTag: over-precision
+        followUp:
+          prompt: 'Does the difference between 86,400 and 100,000 seconds/day change whether you need a cache?'
+          options:
+            - 'No — factor-of-2 differences rarely change architecture'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Order-of-magnitude rounding in 2 minutes drives architecture; spending 20 minutes on precision steals time from scaling and trade-offs.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  scoping-requirements:
+    prompt: 'Explain how to run Step 1 of a system design interview in 5-10 minutes without stalling or skipping critical constraints.'
+    rubric:
+      - 'Separates functional requirements (what it does) from non-functional requirements (scale, latency, availability, consistency)'
+      - 'Proposes and confirms rough numbers (QPS, read/write ratio, storage) and explicitly states non-goals'
+      - 'Ties Step 1 numbers directly to later architectural decisions'
+    flawCheck:
+      prompt: 'Which advice is accurate?'
+      options:
+        - 'Spend 5-10 minutes pinning down core use cases, non-goals, and rough scale/latency numbers — proposing sensible defaults if the interviewer gives none.'
+        - 'Skip requirements so you have more time to draw microservices.'
+        - 'List latency and availability under functional requirements.'
+      correct: 0
+      explanation: 'Clear requirements + non-goals + rough scale in 5-10 minutes anchor the entire interview.'
+  end-to-end-hld:
+    prompt: 'Explain what a good Step 2 high-level design includes and why starting simple beats starting big.'
+    rubric:
+      - 'Includes the core boxes (LB, stateless app servers, primary DB) and concrete APIs'
+      - 'Traces both a write and a read end to end'
+      - 'Starts with the simplest working baseline so added complexity is justified by bottlenecks'
+    flawCheck:
+      prompt: 'Which approach is stronger?'
+      options:
+        - 'Draw the simplest end-to-end architecture with concrete APIs, trace one write and one read, then evolve only where bottlenecks appear.'
+        - 'Immediately draw Kafka, Redis, Elasticsearch, and 16 shards before tracing any request.'
+        - 'Skip APIs and request traces until minute 40.'
+      correct: 0
+      explanation: 'A verified end-to-end baseline makes every later scaling decision legible.'
+  bottleneck-driven-scaling:
+    prompt: 'Explain how to approach Step 4 (scaling the design) so every component reads as reasoned engineering rather than memorization.'
+    rubric:
+      - 'Walks the request path against Step 1 peak numbers to find what breaks first'
+      - 'States both the bottleneck each component fixes and the trade-off/failure mode it introduces'
+      - 'Handles mid-interview requirement changes by isolating and adapting only the affected layer'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Add caching, replicas, queues, or sharding only when Step 1 numbers expose a bottleneck, and name both the gain and the new failure mode.'
+        - 'Always add sharding and Kafka to prove you know distributed systems.'
+        - 'Once you add a cache, no new failure modes are introduced.'
+      correct: 0
+      explanation: 'Every added component fixes one bottleneck and introduces a new trade-off or failure mode.'
+  interview-pacing:
+    prompt: 'Explain how to pace a 45-minute system design interview and collaborate with the interviewer.'
+    rubric:
+      - 'Gives a rough time split across all 4 steps (~5-10 / 10 / 10-15 / 10 min)'
+      - 'Checks in at step boundaries to let the interviewer steer depth'
+      - 'Reasons honestly from first principles when encountering unfamiliar tools'
+    flawCheck:
+      prompt: 'Which pacing move is best?'
+      options:
+        - 'Drive the 4 steps visibly, check the clock at boundaries, and offer the interviewer a choice between going deeper or moving to scaling.'
+        - 'Wait silently for the interviewer to ask every next question.'
+        - 'Spend 30 minutes perfecting SQL column types before mentioning scale.'
+      correct: 0
+      explanation: 'You drive the structure while inviting the interviewer to steer where they want depth.'
+
+capstone:
+  title: 'Steering a 45-minute design interview'
+  scenario: "You're interviewing to design a link-preview service: 50M previews created/month (~20 writes/s), 200:1 read/write ratio, p99 read under 50 ms. It is minute 28 and you've finished the basic LB -> stateless servers -> DB design and core preview fetcher."
+  subskills: [scoping-requirements, bottleneck-driven-scaling, interview-pacing]
+  stages:
+    - type: numeric
+      prompt: 'With 20 writes/s and a 200:1 read-to-write ratio, what is the average read rate in requests per second?'
+      answer: 4000
+      unit: 'reads/s'
+      tolerance: 0.15
+      explanation: '20 writes/s × 200 = 4,000 reads/s average (potentially 20,000/s at 5x peak).'
+    - type: choice
+      prompt: "At minute 28 with 17 minutes left, the interviewer asks 'What breaks first at 5x peak (20,000 reads/s)?' What is the strongest response?"
+      options:
+        - 'Point to the primary DB read path as the bottleneck, add a replicated cache + read replicas to cut DB reads by ~90%, name cold-cache/staleness trade-offs, and keep 5 minutes for failure modes'
+        - 'Spend the remaining 17 minutes redesigning the SQL schema from scratch'
+        - 'Add Kafka and 32 write shards for the 20 writes/s path'
+      correct: 0
+      explanation: 'Reads (20,000/s peak) are the bottleneck, not writes (100/s peak). Fixing the exposed bottleneck with clear trade-offs and leaving time for failures hits every rubric point.'

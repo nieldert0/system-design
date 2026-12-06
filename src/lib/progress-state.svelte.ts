@@ -7,32 +7,32 @@ let real: typeof noop | undefined;
 let version = $state(0);
 
 const get = () => {
-	void version; // read so callers re-run when progress changes
-	return real ?? noop;
+  void version; // read so callers re-run when progress changes
+  return real ?? noop;
 };
 
 export function hydrateProgress() {
-	let storage: Storage | null = null;
-	try {
-		storage = window.localStorage;
-	} catch {
-		// Storage blocked: progress lasts for this visit only.
-	}
-	real = createProgress(storage);
-	version++;
+  let storage: Storage | null = null;
+  try {
+    storage = window.localStorage;
+  } catch {
+    // Storage blocked: progress lasts for this visit only.
+  }
+  real = createProgress(storage);
+  version++;
 }
 
 export const progress = {
-	isPassed: (slug: string) => get().isPassed(slug),
-	bestScore: (slug: string) => get().bestScore(slug),
-	getTier: () => get().getTier(),
-	nextUnfinished: (slugs: string[]) => get().nextUnfinished(slugs),
-	recordScore(slug: string, correct: number, total: number) {
-		(real ?? noop).recordScore(slug, correct, total);
-		version++;
-	},
-	setTier(tier: Tier) {
-		(real ?? noop).setTier(tier);
-		version++;
-	}
+  isPassed: (slug: string) => get().isPassed(slug),
+  bestScore: (slug: string) => get().bestScore(slug),
+  getTier: () => get().getTier(),
+  nextUnfinished: (slugs: string[]) => get().nextUnfinished(slugs),
+  recordScore(slug: string, correct: number, total: number) {
+    (real ?? noop).recordScore(slug, correct, total);
+    version++;
+  },
+  setTier(tier: Tier) {
+    (real ?? noop).setTier(tier);
+    version++;
+  },
 };

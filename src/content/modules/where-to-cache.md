@@ -1,6 +1,7 @@
 ---
 slug: where-to-cache
 title: Where to cache
+socratic: true
 section: caching
 readFirst:
   - cdn
@@ -88,6 +89,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CacheLayersFlow from '#lib/diagrams/CacheLayersFlow.svelte';
 </script>
 
@@ -144,6 +147,15 @@ An online shop serves **20,000 product-page requests a second** at peak. A full 
 
 **Step 2, add a CDN.** Product pages are the same for every anonymous visitor, so the CDN caches the HTML for 60 seconds, the staleness budget for prices. Suppose the CDN answers 90% of all requests, so only **2,000 requests/s** reach the origin: logged-in users plus CDN misses. Load fell by 90% with no code change beyond a header.
 
+<Checkpoint
+	prompt="The 2,000 requests a second that reach the origin read product objects from Redis with a 90% hit ratio. How many reads a second still reach the database?"
+	answer={200}
+	unit="reads/s"
+	tolerance={0.05}
+	nudge="The database only sees the Redis misses."
+	explanation="2,000 × 0.1 = 200 reads a second, about 13% of the database’s 1,500 capacity: two layers each cut load tenfold."
+/>
+
 **Step 3, add Redis for objects.** The 2,000 origin requests read `product:{id}` objects from Redis. With a 90% hit ratio, **200 reads/s** go to the database, about 13% of its capacity. When a price changes, the writer updates the database, deletes `product:{id}` in Redis, and purges that page's URL from the CDN.
 
 **Step 4, the latency budget.** A CDN hit returns in about 20 ms from a nearby city. An origin request with a Redis hit costs about 1 ms of cache plus 20 ms rendering. A full miss costs 1 + 40 + 20 ms plus the trip to the origin. Most users see the first number.
@@ -194,23 +206,43 @@ The lesson: every layer you add multiplies the load savings and also multiplies 
 
 ### How do you invalidate across several layers?
 
+<FollowUpProbe>
+
 Work from the source outward. Write the database, delete the application cache key, then purge the CDN or proxy URL (many CDNs support purge by tag, so one call clears every page showing that product). Browser copies cannot be purged, so keep browser lifetimes short for anything that changes, or change the URL. Give every layer a TTL as a safety net for a missed invalidation.
+
+</FollowUpProbe>
 
 ### When would you add an in-process cache on top of Redis?
 
+<FollowUpProbe>
+
 When a few keys are so hot that one Redis node becomes the bottleneck, or when the network round trip itself matters, as for config or feature flags read on every request. Keep the TTL short (seconds) and limit it to data that tolerates that much staleness, because each server holds its own copy.
+
+</FollowUpProbe>
 
 ### Can you cache responses for logged-in users?
 
+<FollowUpProbe>
+
 Yes, but not as whole pages at a shared edge. Either cache the shared parts (product data, page fragments) and assemble the personal parts per request, or cache personal data in the application cache keyed by user id. Edge Side Includes and similar techniques let a CDN cache the page shell while fetching the personal fragment from the origin.
+
+</FollowUpProbe>
 
 ### What happens when the cache layer goes down?
 
+<FollowUpProbe>
+
 The next layer down takes the full load, which may be several times what it can handle. Size the database to survive at least a partial cache loss, run the cache as a replicated cluster, put a <Term id="circuit-breaker">circuit breaker</Term> or <Term id="rate-limiting">rate limit</Term> in front of the database, and consider serving stale content from the CDN while the origin recovers (`stale-if-error`).
+
+</FollowUpProbe>
 
 ### Is the database's own cache enough?
 
+<FollowUpProbe>
+
 Sometimes. If the working set fits in the buffer pool and the queries are cheap, a separate cache adds complexity for little gain. Add an application cache when the expensive part is the query or assembly work rather than the disk read, or when read volume exceeds what the database can serve even from memory.
+
+</FollowUpProbe>
 
 ## Go deeper
 

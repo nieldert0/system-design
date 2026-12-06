@@ -1,6 +1,7 @@
 ---
 slug: api-design
 title: 'API design: REST, gRPC and GraphQL'
+socratic: true
 section: communication
 readFirst:
   - http-https-tls
@@ -108,6 +109,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RestVsGraphqlFlow from '#lib/diagrams/RestVsGraphqlFlow.svelte';
 </script>
 
@@ -167,6 +171,31 @@ Never return an unbounded list; a list that is small at launch grows. There are 
 - **Offset pagination** (`?offset=200&limit=50`) is easy to build and lets a user jump to page 9. But the database still reads and throws away every skipped row, so deep pages get slower and slower, and if rows are inserted while someone is paging, items shift between pages and get skipped or shown twice.
 - **<Term id="cursor-pagination">Cursor pagination</Term>** (`?after=eyJpZCI6OTk5fQ&limit=50`) returns an opaque token that encodes where the last page ended, usually the sort key of its last row. The next query is `WHERE id < 999 ORDER BY id DESC LIMIT 50`, which is a direct seek in the [index](/modules/indexes-and-sql-tuning), equally fast on page 1 and page 50,000, and stable while new rows arrive.
 
+<SocraticStep
+label="Spot the pagination bug"
+prompt="A feed pages with `OFFSET 100000 LIMIT 20`. Users say deep scrolling is slow, and they keep seeing the same posts on consecutive pages. Why do both happen?"
+options={[
+'The database walks and discards 100,000 rows per page, and new posts at the top shift rows onto the next page',
+'The sort on `created_at` is not unique, so ties come back in a different order on each request, and sorting takes long',
+'Deep pages fall out of the query cache, so each is planned from scratch, and stale cached pages repeat old posts'
+]}
+correct={0}
+nudge="Picture page 1 with 20 posts. Before the user taps next, 3 new posts arrive at the top. Where do posts 18 to 20 go?"
+devilsAdvocate={{
+		prompt: 'Cursor pagination fixes both. What does it give up?',
+		options: [
+			'Jumping straight to an arbitrary page such as page 47; it only moves next and previous',
+			'Sorting by time, since a cursor must be the primary key alone to stay unique'
+		],
+		correct: 0,
+		note: 'An infinite feed rarely needs page 47; keyset cursors keep every page fast and stable under inserts.'
+	}}
+>
+
+Cursor (keyset) pagination replaces `OFFSET` with `WHERE (created_at, id) < (:ts, :id) ORDER BY created_at DESC, id DESC LIMIT 20`. The database seeks straight to the cursor in the index, so page 5,000 costs the same as page 1, and inserts at the top cannot shift rows into the next page. <Src id="stripe-pagination" />
+
+</SocraticStep>
+
 ### Idempotency and retries
 
 Networks time out, and when they do the client cannot tell whether the request failed or only the response was lost. So clients retry, and the API must make retries safe. GET, PUT, and DELETE are idempotent by definition (doing them twice leaves the same state as doing them once); POST is not. For any POST with a side effect, the client generates a unique <Term id="idempotency-key">idempotency key</Term> and sends it in an `Idempotency-Key` header. The server records the key with the response it produced, and any repeat of that key gets the stored response instead of running again. [Timeouts, retries and idempotency](/modules/handling-failure) covers the timeout, backoff, and retry-budget side of this.
@@ -178,6 +207,15 @@ Additive changes (a new optional field, a new endpoint) are safe, because well-w
 ## Worked example
 
 You are designing the API for a shop's mobile home screen. It shows the user's name and avatar plus their **20 most recent orders**, each with status and total. Mobile round trips cost about **150 ms**; the backend answers each call in about 20 ms.
+
+<Checkpoint
+	prompt="The app calls the user, then the order list, then each of the 20 orders, one after another. At 150 ms a round trip, roughly how many seconds before the screen renders?"
+	answer={3.3}
+	unit="s"
+	tolerance={0.05}
+	nudge="Count the sequential round trips; the 20 ms of backend time is small next to them."
+	explanation="22 round trips × 150 ms ≈ 3.3 s. Latency, not bandwidth, is the problem, which is why the fixes cut round trips."
+/>
 
 **Step 1, naive REST.** The app calls `GET /users/42` (one round trip), then `GET /users/42/orders?limit=20`, which returns only order IDs, then `GET /orders/:id` for each of the 20. If the app does them one after another, that is 22 round trips × 150 ms ≈ **3.3 seconds** before the screen renders. Even firing the 20 order calls in parallel leaves 3 sequential round trips (≈ 450 ms) plus 20 requests' worth of radio and battery. Meanwhile each order response returns 60 fields, and the screen uses 3. This is under-fetching (too many calls) and over-fetching (too much data per call) at once.
 
@@ -233,23 +271,43 @@ You are designing the API for a shop's mobile home screen. It shows the user's n
 
 ### How do you implement idempotency keys on the server?
 
+<FollowUpProbe>
+
 Store a row keyed by client and idempotency key, with a status and the final response. On a request, insert the row first under a unique constraint. If the insert fails because the key exists and is finished, return the stored response; if it exists and is still in progress, return 409 so the client waits and retries. Record the response in the same database transaction as the side effect where possible, so a crash cannot leave a charge with no record, and expire keys after a day or so. Also store a fingerprint of the request body and reject a repeat of the same key with a different body (422), so a client bug that reuses a key cannot silently receive another request's response.
+
+</FollowUpProbe>
 
 ### PUT or PATCH?
 
+<FollowUpProbe>
+
 PUT replaces the whole resource with the body you send, which makes it naturally idempotent but means the client must send every field. PATCH sends only the changes, which is smaller but only idempotent if the patch itself is: setting `status` to `shipped` is, "add 1 to quantity" is not. Many APIs use PATCH with "set these fields" semantics for that reason.
+
+</FollowUpProbe>
 
 ### How do you handle long-running operations?
 
+<FollowUpProbe>
+
 Do not hold the HTTP request open for minutes. Return `202 Accepted` with a URL for a job resource (`/jobs/88`), then let the client poll it or receive a webhook (an HTTP call from your server to a URL the client registered) when it finishes. The work itself usually goes onto a queue; see [Queues and back pressure](/modules/queues-and-back-pressure).
+
+</FollowUpProbe>
 
 ### How do you protect an API from abuse?
 
+<FollowUpProbe>
+
 Authenticate every call with API keys or OAuth tokens (see [Authentication and authorization](/modules/authentication-and-authorization)), apply per-key [rate limits](/modules/rate-limiting) that return 429, cap page sizes and request bodies, and for GraphQL compute a cost per query and reject anything over budget.
+
+</FollowUpProbe>
 
 ### Why not use gRPC everywhere?
 
+<FollowUpProbe>
+
 Browsers cannot call it directly, binary payloads are hard to debug with curl, and HTTP caches and CDNs do not understand it. For a public API those costs outweigh the speed, so teams expose REST at the edge and translate to gRPC inside.
+
+</FollowUpProbe>
 
 ## Go deeper
 

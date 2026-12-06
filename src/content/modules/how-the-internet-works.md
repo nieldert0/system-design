@@ -1,6 +1,7 @@
 ---
 slug: how-the-internet-works
 title: How the internet works
+socratic: true
 section: networking
 readFirst:
   - latency-vs-throughput
@@ -24,6 +25,11 @@ sources:
     title: Wikipedia, Border Gateway Protocol
     url: https://en.wikipedia.org/wiki/Border_Gateway_Protocol
     license: CC BY-SA 4.0
+    use: reworded
+  - id: hpbn
+    title: Ilya Grigorik, High Performance Browser Networking
+    url: https://hpbn.co/
+    license: CC BY-NC-ND 4.0
     use: reworded
 quiz:
   - prompt: What does an IP address identify?
@@ -87,6 +93,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import PageLoadFlow from '#lib/diagrams/PageLoadFlow.svelte';
 </script>
 
@@ -123,6 +132,31 @@ When you send a request, each layer wraps the data from the layer above in its o
 
 A typical Ethernet link carries at most 1,500 bytes per packet, called the **MTU** (maximum transmission unit). After about 40 bytes of IP and TCP headers, that leaves roughly 1,460 bytes of your data per packet, so a 100 KB response is about 70 packets.
 
+<SocraticStep
+label="Reason about L4 vs. L7 visibility"
+prompt="You operate a fleet behind a single public endpoint. You want requests for `/api/payments` to route to your Payments cluster and requests for `/static/logo.png` to route to an object-storage proxy. Can an L4 (TCP) load balancer perform this routing?"
+options={[
+'No: the path is inside the HTTP request, which TLS encrypts; an L4 balancer sees only IPs and ports, so you need L7 that terminates TLS',
+'Yes: the TLS handshake sends the full URL path in plaintext, so an L4 balancer can read it before encryption begins',
+'Yes, if it uses deep packet inspection, which reads the path from encrypted traffic without needing the certificate key'
+]}
+correct={0}
+nudge="Walk down the encapsulated packet from outside to inside. Which layer contains the HTTP path `/api/payments`, and is it even readable before TLS is decrypted?"
+devilsAdvocate={{
+		prompt: 'If L7 load balancers can inspect URLs, headers, and cookies, why do companies still put L4 load balancers in front of them?',
+		options: [
+			'L4 balancers skip TLS and HTTP parsing, so they move far more packets per CPU, and they also carry non-HTTP traffic such as databases',
+			'L7 balancers cannot keep a client on the same backend, so an L4 tier in front is needed to provide sticky sessions'
+		],
+		correct: 0,
+		note: 'Many production stacks layer both: an L4 balancer (like AWS NLB or Maglev) absorbs massive traffic and spreads TCP flows across an L7 reverse-proxy tier (like Envoy or NGINX).'
+	}}
+>
+
+Because encapsulation hides upper-layer payloads inside lower-layer packets (and TLS encrypts L7 completely), a network device can only make decisions based on headers at or below its own layer. An **L4 <Term id="load-balancer">load balancer</Term>** routes solely on the 4-tuple `(src IP, src port, dst IP, dst port)` without decrypting TLS; an **L7 load balancer** terminates TLS, parses HTTP, and routes on hostnames, paths, headers, or cookies.
+
+</SocraticStep>
+
 ### Routing between networks
 
 Inside one organisation, routers learn routes from each other automatically. Between organisations, the internet is split into **autonomous systems**, networks run by one operator such as an ISP, a cloud provider or a large company, each with a number. They announce which address ranges they can reach to their neighbours using <Term id="bgp">BGP</Term> (Border Gateway Protocol), and every router builds its forwarding table from those announcements. A packet's path is decided hop by hop and can change mid-conversation if a link fails. <Src id="wiki-bgp" />
@@ -144,6 +178,31 @@ IPv4 addresses are 32 bits (written like `203.0.113.7`), which gives about 4.3 b
 
 Light in fiber covers about 200 km per millisecond, two thirds of its speed in a vacuum. Singapore to Virginia is about 15,500 km in a straight line and more along real cables, so a single <Term id="rtt">round trip</Term> is at least 150 ms and in practice about 230 ms. No amount of <Term id="bandwidth">bandwidth</Term> changes that, because bandwidth is how much fits in the pipe, not how fast one bit gets through it. See [Latency vs throughput](/modules/latency-vs-throughput).
 
+<SocraticStep
+label="Diagnose a bandwidth vs. latency trap"
+prompt="A mobile app in Sydney makes 8 sequential small JSON API calls (each 2 KB) to a backend in Virginia (160 ms RTT) to render its home screen, taking ~1.3 seconds. A teammate proposes upgrading the backend datacenter's internet uplink from 10 Gbps to 100 Gbps. How much faster will the home screen load?"
+options={[
+'Almost no change: 2 KB takes microseconds to send at 10 Gbps, so nearly all of the 1.3 s is eight sequential 160 ms round trips',
+'About ten times faster, near 130 ms, because each of the eight calls now crosses the uplink ten times as fast',
+'About twice as fast, because a faster uplink lets TCP finish slow start in half the number of round trips'
+]}
+correct={0}
+nudge="Compare two times: how long does it take to push 2 KB onto a 10 Gbps wire vs. how long does light take to cross the Pacific Ocean 8 times?"
+devilsAdvocate={{
+		prompt: 'When DOES upgrading bandwidth from 10 Gbps to 100 Gbps dramatically improve user-visible completion time?',
+		options: [
+			'For bulk transfers such as multi-gigabyte backups, or a saturated link, where sending time outweighs the round trips',
+			'For many small concurrent API calls, since each call then gets a bigger share of the uplink and a shorter round trip'
+		],
+		correct: 0,
+		note: 'Small chatty RPCs are RTT-bound (fix by batching, parallelizing, or moving servers closer); bulk transfers and congested links are bandwidth-bound.'
+	}}
+>
+
+Once your link is not congested, adding bandwidth barely moves <Term id="latency">latency</Term> for small requests. To cut latency on geographically distant traffic, you must either **eliminate round trips** (connection reuse, HTTP/2 multiplexing, batching, TLS session resumption) or **shrink physical distance** by placing servers, read replicas, and <Term id="cdn">CDNs</Term> closer to users. <Src id="hpbn" />
+
+</SocraticStep>
+
 ## Worked example
 
 A user in **Singapore** opens `https://shop.example.com`, served from a single region in **Virginia**. The round trip time (RTT) between them is **230 ms**. The HTML is 30 KB.
@@ -155,6 +214,15 @@ A user in **Singapore** opens `https://shop.example.com`, served from a single r
 **Step 3, TLS 1.3 handshake.** One more round trip to agree keys and check the certificate: **230 ms**.
 
 **Step 4, HTTP request.** The GET goes out and the first bytes of HTML come back: **230 ms**, plus say 20 ms of server time.
+
+<Checkpoint
+	prompt="Add up steps 1 to 4: DNS 40 ms, three round trips of 230 ms each, and 20 ms of server time. What is the time to first byte?"
+	answer={750}
+	unit="ms"
+	tolerance={0.05}
+	nudge="Count the round trips to Virginia (TCP, TLS, the GET) and add the DNS lookup and the server time."
+	explanation="40 + 230 + 230 + 230 + 20 = 750 ms. Bandwidth never appears: the page is latency-bound."
+/>
 
 Time to first byte is about 40 + 230 + 230 + 250 = **750 ms**. The 30 KB itself is about 21 packets, and TCP starts by sending only about 10 packets before waiting for an acknowledgement (the initial congestion window, covered in [TCP and UDP](/modules/tcp-and-udp)), so the rest of the HTML needs another round trip: about **980 ms** before the browser has the whole document. Then it discovers CSS, JavaScript and images, and on a fresh connection to a new host, the whole sequence starts again.
 
@@ -197,19 +265,35 @@ This is the mental model to bring to any interview latency question: count round
 
 ### What happens when you type a URL and press Enter?
 
+<FollowUpProbe>
+
 The browser parses the URL, checks its caches, and resolves the hostname with DNS (browser cache, OS cache, then a recursive resolver walking root, top-level domain and authoritative servers). It opens a TCP connection to the IP on port 443, does a TLS handshake that checks the server's certificate, and sends an HTTP GET. Load balancers and servers produce a response — see [load balancers](/modules/load-balancers) — the browser parses the HTML, finds sub-resources and fetches them, reusing connections where it can, then renders. Name the round trip at each step to show you know where time goes.
+
+</FollowUpProbe>
 
 ### What is the difference between L4 and L7 load balancing?
 
+<FollowUpProbe>
+
 An L4 balancer sees only IP addresses and ports, so it forwards whole TCP connections and is very fast but cannot route by URL. An L7 balancer terminates the connection, reads the HTTP request, and can route `/api` and `/images` to different pools, add headers or retry. L7 costs more CPU and must hold TLS certificates.
+
+</FollowUpProbe>
 
 ### How does a packet find its way across the internet?
 
+<FollowUpProbe>
+
 Each router has a forwarding table that maps address ranges to a next hop, and it picks the most specific match for each packet's destination. Between networks, those tables come from BGP announcements, where each autonomous system tells its neighbours which ranges it can reach. No router knows the full path.
+
+</FollowUpProbe>
 
 ### Why do companies run multiple regions if one is enough for capacity?
 
+<FollowUpProbe>
+
 Two reasons: latency for distant users, because the RTT to one region is fixed by distance, and availability, because a whole region can fail. The price is cross-region replication and harder consistency — see [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
+
+</FollowUpProbe>
 
 ## Go deeper
 

@@ -1,0 +1,490 @@
+module: service-discovery
+
+subskills:
+  - id: registry-lifecycle
+    title: Register, health check, look up
+    sectionAnchor: how-it-works
+    intro: 'Instances register on start (themselves, or via the platform), stay listed while heartbeats or health checks pass, and callers look up healthy instances by name. Crashed processes cannot deregister themselves, so expiry does that.'
+  - id: lookup-styles
+    title: Client-side vs server-side lookup
+    sectionAnchor: how-it-works
+    intro: 'Client-side: the caller queries the registry and picks an instance, saving a hop but needing a library per language. Server-side: a load balancer or router does the lookup, keeping clients simple at the cost of an extra hop.'
+  - id: dns-and-platforms
+    title: DNS, Kubernetes and meshes
+    sectionAnchor: how-it-works
+    intro: 'DNS discovery works with any client but caches answers for the TTL or longer. Kubernetes Services give a stable name over ready pods. Meshes push endpoint updates to sidecar proxies, which also retry and eject bad instances.'
+  - id: detection-time
+    title: Detection time and failed requests
+    sectionAnchor: worked-example
+    intro: 'Traffic keeps hitting a dead instance for detection time plus caller refresh time. Shrink it with faster heartbeats, pushed updates and retries on another instance, and drain gracefully on deploys.'
+  - id: registry-availability
+    title: Registry availability and CP vs AP
+    sectionAnchor: trade-offs
+    intro: 'If the registry is down, cached lists keep traffic flowing but stop changing. CP stores (etcd, ZooKeeper) refuse writes on the minority side of a partition; AP registries (Eureka) serve possibly stale lists, which usually suits discovery better.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [registry-lifecycle]
+    prompt: 'An instance crashes with no chance to run shutdown code. How does it leave the registry?'
+    options:
+      - 'It sends a deregister call as it dies'
+      - 'Its heartbeats stop and its entry expires'
+      - 'The DNS record for it is deleted at once'
+      - 'It stays listed until someone removes it'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [lookup-styles]
+    prompt: 'Your services are written in Go, Java, Python and Node. Which discovery style keeps the logic out of all four codebases?'
+    options:
+      - 'Client-side, with one library per language'
+      - 'Hard-coded instance lists in each config'
+      - 'Server-side, through a router or a mesh'
+      - 'Client-side, by sharing one Java library'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [dns-and-platforms, detection-time]
+    prompt: 'The registry drops a dead instance within 5 seconds, but callers using DNS with a 60 s TTL keep failing for nearly a minute. Why?'
+    options:
+      - 'They cached the old DNS answer'
+      - 'The registry replicates slowly'
+      - 'The dead instance still answers'
+      - 'DNS refuses to return new data'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [registry-availability]
+    prompt: 'A network partition cuts 2 of your 5 etcd nodes off from the rest. What do services on the 2-node side see?'
+    options:
+      - 'Both sides keep accepting writes and merge them later'
+      - 'The 2-node side keeps serving writes as normal'
+      - 'All 5 nodes stop serving until the network heals'
+      - 'The minority side cannot write; callers use caches'
+    correct: 3
+
+probes:
+  # --- registry-lifecycle ---
+  - id: life-1
+    subskill: registry-lifecycle
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why is third-party registration (the platform registers instances) usually safer than self-registration?'
+    options:
+      - text: 'It is faster, since the platform has a shorter network path'
+        misconceptionTag: speed-claim
+        followUp:
+          prompt: 'Is the gain speed, or that something outside the process can act when it crashes?'
+          options:
+            - 'Something outside can act'
+            - 'Speed of the network path'
+          correct: 0
+      - text: 'The platform can still deregister an instance that crashed'
+      - text: 'Self-registration needs a separate registry for each service'
+        misconceptionTag: registry-per-service
+        followUp:
+          prompt: 'Do self-registering instances share one registry, or need one each?'
+          options:
+            - 'They share one registry'
+            - 'They need one each'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If the platform handles registration, why do instances still need a health endpoint?'
+      options:
+        - 'A running process can still be broken'
+        - 'Only to report their version number'
+      correct: 0
+      explanation: 'The platform knows a process is running, not that it can serve. Readiness or health checks catch hung, overloaded or misconfigured instances.'
+    microExplanation: "A crashed process cannot run its own deregistration. When the platform or registry tracks instances from outside, crashes are cleaned up without the instance's help."
+    referenceAnchor: how-it-works
+
+  - id: life-2
+    subskill: registry-lifecycle
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our `/health` endpoint calls the database, Redis, Kafka and three downstream services, and returns 500 if any of them fails."'
+    options:
+      - text: 'Health checks should return 200 no matter what'
+        misconceptionTag: always-200
+        followUp:
+          prompt: 'If a check always returns 200, can it ever remove a broken instance?'
+          options:
+            - 'No, it can never remove one'
+            - 'Yes, by timing out sometimes'
+          correct: 0
+      - text: 'Health checks should only ever ping the database'
+        misconceptionTag: db-only
+        followUp:
+          prompt: 'If the database blips, should every instance be pulled at once?'
+          options:
+            - 'No, that empties the service'
+            - 'Yes, they are all broken'
+          correct: 0
+      - text: 'One shared dependency blip marks every instance unhealthy'
+    correct: 2
+    microExplanation: 'When every instance checks the same dependency, one blip removes all of them at once and turns a partial outage into a total one. Check what the instance itself owns; handle dependency failures with timeouts and circuit breakers.'
+    referenceAnchor: trade-offs
+
+  # --- lookup-styles ---
+  - id: lookup-1
+    subskill: lookup-styles
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'How does a service mesh relate to client-side and server-side discovery?'
+    options:
+      - text: 'Per-request balancing like client-side, but no app library'
+      - text: 'It is a central load balancer that every request goes through'
+        misconceptionTag: mesh-central-lb
+        followUp:
+          prompt: 'Where does the mesh proxy run: in a central tier, or next to each service?'
+          options:
+            - 'Next to each service'
+            - 'In a central tier'
+          correct: 0
+      - text: 'It replaces the registry, so no instance list is needed'
+        misconceptionTag: mesh-no-registry
+        followUp:
+          prompt: 'Where do sidecars get the current instance list from?'
+          options:
+            - 'A control plane pushes it'
+            - 'They do not need one'
+          correct: 0
+    correct: 0
+    microExplanation: "A sidecar sits beside each caller and balances per request (like client-side discovery), but the logic lives in the proxy, not in each language's library. A control plane feeds it the endpoint list."
+    referenceAnchor: how-it-works
+
+  - id: lookup-2
+    subskill: lookup-styles
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'A team of five runs three Go services and wants the fewest network hops. Which discovery style fits?'
+    options:
+      - text: 'Server-side, through a central load balancer'
+        misconceptionTag: server-side-hops
+        followUp:
+          prompt: 'Does routing through a central balancer add a hop or remove one?'
+          options:
+            - 'It adds a hop'
+            - 'It removes a hop'
+          correct: 0
+      - text: 'Hard-coded IP addresses in a config file'
+        misconceptionTag: hard-code
+        followUp:
+          prompt: 'What happens to hard-coded IPs when autoscaling replaces an instance?'
+          options:
+            - 'They go stale'
+            - 'They update themselves'
+          correct: 0
+      - text: 'Client-side, with one shared Go library'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Two years later the company adds Python and Rust services. What is the cost of the client-side choice now?'
+      options:
+        - 'None, since every language reads the same registry API'
+        - 'Each language needs its own library, kept in step'
+      correct: 1
+      explanation: 'Every new language needs discovery, balancing and retry logic that behaves the same as the original. This is where teams move to a mesh or server-side routing.'
+    microExplanation: 'With one language and few services, a client library is cheap and saves a hop. The cost grows with every additional language.'
+    referenceAnchor: how-it-works
+
+  # --- dns-and-platforms ---
+  - id: dns-1
+    subskill: dns-and-platforms
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A Kubernetes pod starts failing its readiness probe but its process is still running. What happens?'
+    options:
+      - text: 'It is removed from the Service endpoints, not restarted'
+      - text: 'Kubernetes immediately restarts the pod'
+        misconceptionTag: readiness-restarts
+        followUp:
+          prompt: 'Which probe triggers restarts: readiness or liveness?'
+          options:
+            - 'Liveness'
+            - 'Readiness'
+          correct: 0
+      - text: 'Nothing changes until the pod process exits'
+        misconceptionTag: readiness-ignored
+        followUp:
+          prompt: 'What is the readiness probe for, if not traffic routing?'
+          options:
+            - 'Deciding whether it gets traffic'
+            - 'Nothing; it is just logged'
+          correct: 0
+    correct: 0
+    microExplanation: 'Readiness controls whether a pod receives traffic through its Service; liveness controls restarts. A slow or overloaded pod can drop out of rotation and come back without restarting.'
+    referenceAnchor: how-it-works
+
+  - id: dns-2
+    subskill: dns-and-platforms
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do service meshes push endpoint updates to sidecars rather than relying on DNS?'
+    options:
+      - text: 'DNS cannot carry port numbers for services'
+        misconceptionTag: dns-no-ports
+        followUp:
+          prompt: 'SRV records carry ports. So what does DNS lack?'
+          options:
+            - 'A way to push changes'
+            - 'A way to store names'
+          correct: 0
+      - text: 'Pushes reach proxies in seconds; DNS waits on TTLs'
+      - text: 'DNS lookups are too slow for internal traffic'
+        misconceptionTag: dns-slow
+        followUp:
+          prompt: 'Cached DNS lookups are fast. Is the problem speed, or stale answers?'
+          options:
+            - 'Stale answers'
+            - 'Lookup speed'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If pushes are better, why does Consul still offer a DNS interface?'
+      options:
+        - 'Any program can use DNS without changes'
+        - 'DNS answers are always more up to date'
+      correct: 0
+      explanation: 'DNS is universal: legacy apps, scripts and third-party tools can find services without any library or sidecar. Teams accept staleness for that reach.'
+    microExplanation: 'DNS has no push mechanism, so caches hold old answers until the TTL expires. A control plane streams changes to proxies as they happen.'
+    referenceAnchor: how-it-works
+
+  # --- detection-time ---
+  - id: detect-1
+    subskill: detection-time
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Heartbeats every 5 s, expiry after 3 misses, and callers refresh their list every 10 s. Worst case, for how many seconds do callers keep sending to a crashed instance?'
+    answer: 25
+    unit: 's'
+    tolerance: 0
+    misconceptions:
+      - min: 14
+        max: 16
+        tag: forgot-refresh
+        followUp:
+          prompt: 'After the registry drops it, can a caller still use its old cached list?'
+          options:
+            - 'Yes, until its next refresh'
+            - 'No, it updates at once'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Add detection time (3 × 5 s) to the caller refresh interval. What is the total?'
+      options:
+        - '25 seconds'
+        - '15 seconds'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why not heartbeat every 100 ms and expire after one miss?'
+      options:
+        - 'One GC pause or dropped packet evicts a healthy one'
+        - 'It is always better; faster detection has no cost'
+      correct: 0
+      explanation: 'Aggressive timeouts cause false evictions during GC pauses, packet loss or brief overload, and the churn itself can cause outages.'
+    microExplanation: 'Detection is 3 × 5 = 15 s, plus up to 10 s before a caller refreshes: 25 s worst case.'
+    referenceAnchor: worked-example
+
+  - id: detect-2
+    subskill: detection-time
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "To hide crashes, every failed call to `payments` is retried once on another instance, including `POST /charge`."'
+    options:
+      - text: 'Retries should always go back to the same instance'
+        misconceptionTag: same-instance
+        followUp:
+          prompt: 'If that instance crashed, will retrying it help?'
+          options:
+            - 'No, it is still down'
+            - 'Yes, eventually'
+          correct: 0
+      - text: 'A retried charge may run twice without a key'
+      - text: 'Retries are never allowed between microservices'
+        misconceptionTag: never-retry
+        followUp:
+          prompt: 'Are retries safe for idempotent reads like `GET /balance`?'
+          options:
+            - 'Yes, they are safe'
+            - 'No, never'
+          correct: 0
+    correct: 1
+    microExplanation: 'If the first instance charged the card and then died before replying, a blind retry charges again. Retry only idempotent calls, or send an idempotency key so the second attempt is recognised.'
+    referenceAnchor: worked-example
+
+  # --- registry-availability ---
+  - id: avail-1
+    subskill: registry-availability
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'The whole registry cluster goes down for 10 minutes. Callers cache their instance lists. What happens?'
+    options:
+      - text: 'All service-to-service calls fail at once'
+        misconceptionTag: total-outage
+        followUp:
+          prompt: 'Do callers need the registry for every call if they have a cached list?'
+          options:
+            - 'No, they use the cache'
+            - 'Yes, every call'
+          correct: 0
+      - text: 'Traffic flows, but lists stop changing'
+      - text: 'Callers switch over to the DNS fallback'
+        misconceptionTag: auto-dns
+        followUp:
+          prompt: 'Is a DNS fallback automatic, or something you must build?'
+          options:
+            - 'Something you must build'
+            - 'Automatic'
+          correct: 0
+    correct: 1
+    microExplanation: 'Cached lists keep existing traffic working. New instances cannot register and dead ones are not removed, so errors grow slowly the longer the outage lasts.'
+    referenceAnchor: trade-offs
+
+  - id: avail-2
+    subskill: registry-availability
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Why did Netflix build Eureka as an AP registry instead of using a CP store?'
+    options:
+      - text: 'A stale list beats no list for routing calls'
+      - text: 'CP stores cannot be replicated across zones'
+        misconceptionTag: cp-no-replication
+        followUp:
+          prompt: 'etcd and ZooKeeper replicate across nodes. What do they give up in a partition?'
+          options:
+            - 'Writes on the minority side'
+            - 'Replication itself'
+          correct: 0
+      - text: 'AP stores never return stale data to clients'
+        misconceptionTag: ap-fresh
+        followUp:
+          prompt: 'What does an AP system accept in exchange for staying available?'
+          options:
+            - 'Possibly stale answers'
+            - 'Lower throughput'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Eureka stops expiring instances when heartbeats drop sharply. When does that backfire?'
+      options:
+        - 'Never; it only ever protects healthy instances'
+        - 'When many instances really did die at once'
+      correct: 1
+      explanation: 'Self-preservation assumes the network failed. If a whole zone of instances truly died, callers keep getting dead addresses until it ends, so clients still need retries.'
+    microExplanation: 'For routing, a mostly correct list beats an error. AP registries keep answering during partitions; clients cope with staleness by retrying on another instance.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  registry-lifecycle:
+    prompt: 'Explain in 2–3 sentences how an instance gets into and out of a service registry.'
+    rubric:
+      - 'Registers on start, by itself or via the platform'
+      - 'Stays listed via heartbeats or health checks'
+      - 'Crashed instances are removed by expiry, not by themselves'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Instances deregister themselves on crash, so the registry never needs expiry."'
+        - '"Entries expire when heartbeats stop, so crashed instances drop out on their own."'
+      correct: 0
+      explanation: 'A crashed process runs no shutdown code, so expiry or an outside watcher must remove it.'
+  lookup-styles:
+    prompt: 'Explain the difference between client-side and server-side discovery and when you would pick each.'
+    rubric:
+      - 'Client-side: caller queries registry and picks an instance'
+      - 'Server-side: a router or load balancer does the lookup'
+      - 'Trade-off: extra hop vs a library per language'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Client-side saves a hop but needs a library in every language you use."'
+        - '"Server-side needs a library in every language, so client-side is simpler."'
+      correct: 1
+      explanation: 'Server-side keeps clients simple; the per-language library cost belongs to client-side discovery.'
+  dns-and-platforms:
+    prompt: 'Explain the main weakness of DNS-based discovery and how Kubernetes or a mesh improves on it.'
+    rubric:
+      - 'DNS answers are cached for the TTL or longer'
+      - 'Kubernetes routes only to ready pods behind a stable name'
+      - 'Meshes push updates to sidecars instead of waiting on TTLs'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"DNS updates reach every client instantly when the registry changes."'
+        - '"DNS answers stay cached until the TTL ends, so updates arrive late."'
+      correct: 0
+      explanation: 'DNS has no push; caches keep old answers until the TTL expires.'
+  detection-time:
+    prompt: 'Explain how long a dead instance keeps receiving traffic and three ways to shorten the damage.'
+    rubric:
+      - 'Detection time plus caller refresh time'
+      - 'Faster heartbeats and pushed updates'
+      - 'Retries on another instance for idempotent calls'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Retry every failed call on another instance, including payments, to hide crashes."'
+        - '"Retry idempotent calls on another instance, and use keys for the rest."'
+      correct: 0
+      explanation: 'Blind retries of non-idempotent calls can double-charge or double-write.'
+  registry-availability:
+    prompt: 'Explain what happens when the registry is unavailable, and whether discovery should favour CP or AP.'
+    rubric:
+      - 'Cached lists keep traffic flowing but stop changing'
+      - 'CP refuses writes on the minority side; AP serves stale data'
+      - 'Discovery usually prefers AP behaviour, with client retries'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"If the registry is down, every call fails, because callers look up each request."'
+        - '"If the registry is down, cached lists keep calls flowing while changes stall."'
+      correct: 0
+      explanation: 'Callers cache instance lists precisely so a registry outage does not stop traffic.'
+
+capstone:
+  title: 'Add discovery to a growing microservices fleet'
+  scenario: 'You run 40 services on autoscaled VMs, written in Java and Go, currently configured with hard-coded IP lists that break on every deploy. You are moving to a registry.'
+  subskills:
+    [registry-lifecycle, lookup-styles, detection-time, registry-availability]
+  stages:
+    - type: choice
+      prompt: 'Instances often crash without warning. How should they leave the registry?'
+      options:
+        - 'By calling deregister from a shutdown hook'
+        - 'By expiry after missed heartbeats or checks'
+        - 'By an engineer removing them from a dashboard'
+      correct: 1
+      explanation: 'Shutdown hooks only run on clean exits; expiry covers crashes.'
+    - type: numeric
+      prompt: 'Heartbeats every 4 s, expiry after 3 misses, callers refresh every 8 s. Worst case, how many seconds of traffic go to a crashed instance?'
+      answer: 20
+      unit: 's'
+      tolerance: 0
+      explanation: '3 × 4 = 12 s to detect, plus up to 8 s before callers refresh: 20 s.'
+    - type: choice
+      prompt: 'Next year Python and Rust services arrive. Which lookup style avoids four discovery libraries?'
+      options:
+        - 'Client-side libraries, one per language'
+        - 'A service mesh with sidecar proxies'
+        - 'Hard-coded lists, regenerated on deploy'
+      correct: 1
+      explanation: 'Sidecars keep discovery, balancing and retries out of application code in every language.'
+    - type: choice
+      prompt: 'During a partition, should callers on the cut-off side keep using their cached lists?'
+      options:
+        - 'Yes; stale but mostly right beats nothing'
+        - 'No; refuse calls until the registry is back'
+        - 'No; fall back to the old hard-coded lists'
+      correct: 0
+      explanation: 'For routing, availability usually wins; retries on another instance cover the stale entries.'

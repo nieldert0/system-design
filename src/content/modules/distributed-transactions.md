@@ -1,6 +1,7 @@
 ---
 slug: distributed-transactions
 title: Distributed transactions
+socratic: true
 section: availability
 readFirst:
   - relational-and-acid
@@ -94,6 +95,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import SagaOutboxFlow from '#lib/diagrams/SagaOutboxFlow.svelte';
 </script>
 
@@ -138,6 +142,31 @@ There are two ways to coordinate a saga: <Src id="ms-saga" />
 
 Sagas give up the **I** in ACID: isolation. While a saga is running, other readers can see its partial results. The usual defence is a **semantic lock**: mark records with a state such as PENDING so that readers and other sagas know the outcome is not final.
 
+<SocraticStep
+label="Spot the missing ACID property"
+prompt="A checkout saga has committed order 42 as CREATED and taken stock from 1 to 0, and is waiting on the card charge. Meanwhile another request reads order 42 and treats it as final. Then the card is declined and the saga compensates. Which ACID property does a saga give up?"
+options={[
+'Isolation: other requests see each step’s committed state mid-saga; mark rows PENDING as a semantic lock until it finishes',
+'Atomicity: a failed saga leaves some steps applied for good, because compensations cannot reverse a committed local transaction',
+'Durability: compensations rewrite rows that were already committed, so a committed step does not stay committed once the saga fails'
+]}
+correct={0}
+nudge="Steps 1 and 2 committed locally, so others can read them before step 3 ends. Which ACID letter normally hides that in-between state?"
+devilsAdvocate={{
+		prompt: 'The card charge succeeded, but sending the confirmation email fails. Should the saga refund the customer?',
+		options: [
+			'No: put the charge last among the undoable steps, and make the steps after it retryable until they succeed',
+			'Yes: every step must succeed or the whole saga compensates, so a failed email has to trigger the refund'
+		],
+		correct: 0,
+		note: 'Order a saga as undoable steps, then the point of no return, then steps that are retried rather than undone.'
+	}}
+>
+
+Sagas give up isolation, the I in ACID, in exchange for holding no locks across services. The usual countermeasures are semantic locks (a PENDING status until the saga ends), putting the irreversible step last among the undoable ones, and making every step and compensation idempotent, since retries will happen. <Src id="ms-saga" />
+
+</SocraticStep>
+
 ### The dual-write problem and the outbox
 
 Every saga step does two things: update its own database and publish an event. Doing them as two separate calls is a **dual write**, and it breaks in both orders. Commit then publish: a crash in between loses the event, and the saga stalls. Publish then commit: a crash in between sends an event about a change that never happened.
@@ -151,6 +180,15 @@ The relay can crash after publishing and before marking the row, so it may publi
 ## Worked example
 
 A shop sells a **$40** item. Placing an order touches three services, each with its own database: orders, payments and inventory. The shop takes **200 orders/s** at peak. Each service is in the same region, about **1 ms** apart, and a forced disk write takes about **2 ms**.
+
+<Checkpoint
+	prompt="With 2PC, each order holds the popular item’s inventory row locked for about 6 ms (two rounds of 1 ms network + 2 ms disk). At most how many orders a second can that row take?"
+	answer={167}
+	unit="orders/s"
+	tolerance={0.05}
+	nudge="Only one order can hold the row at a time, so they queue one after another. How many 6 ms slots fit in a second?"
+	explanation="1,000 ms ÷ 6 ms ≈ 167 orders a second, below the 200 peak, before counting coordinator crashes. 2PC is out."
+/>
 
 **Step 1, why not 2PC?** With 2PC across the three databases, each order needs a prepare round (1 ms network + 2 ms disk) and a commit round (1 ms + 2 ms), about **6 ms** of lock time on every row it touches, more with a slow participant. The inventory row for a popular item is touched by every order for that item, and a row lock lets only one order update it at a time, so it takes a new order at most once every 6 ms: about 1,000 ms / 6 ms ≈ **167 orders/s** for that item, below the 200 peak. Worse, if the coordinator crashes, that inventory row stays locked until it recovers. And the payment service calls an external card provider over HTTP, which does not take part in 2PC at all. 2PC is out.
 
@@ -209,19 +247,35 @@ Then the order is marked **CONFIRMED** and the confirmation email is sent, the s
 
 ### What if a compensation fails?
 
+<FollowUpProbe>
+
 Retry it, with backoff, until it succeeds, which is why compensations must be idempotent and should be designed to always be possible (a refund of a captured charge always succeeds eventually). If it still fails after many attempts, park the saga in a failed state and alert a human; a <Term id="dead-letter-queue">dead-letter queue</Term> of stuck sagas is normal in payment systems, the same tool [queues and back pressure](/modules/queues-and-back-pressure) give every consumer.
+
+</FollowUpProbe>
 
 ### Does three-phase commit fix 2PC's blocking?
 
+<FollowUpProbe>
+
 In theory it avoids blocking by adding a pre-commit phase, but only under assumptions about timing that real networks break: a partition can still make participants decide differently. Practical systems instead make the coordinator highly available with consensus, as Spanner does.
+
+</FollowUpProbe>
 
 ### How do you keep the outbox table from growing forever?
 
+<FollowUpProbe>
+
 Delete or archive rows once they are published, for example with a scheduled job that removes sent rows older than a day. With change data capture, the relay reads the log, so rows can be deleted right after insert, in the same transaction, and still be published.
+
+</FollowUpProbe>
 
 ### How do you read data consistently across services during a saga?
 
+<FollowUpProbe>
+
 You cannot get a consistent snapshot across separate databases. Either query the service that owns the final state (the order status), or build a read model that listens to all the saga's events. That is the idea behind CQRS (command query responsibility segregation): writes go to the owning services, and reads come from a separate view built from their events.
+
+</FollowUpProbe>
 
 ## Go deeper
 

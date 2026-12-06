@@ -1,6 +1,7 @@
 ---
 slug: event-driven-architecture
 title: Event-driven architecture
+socratic: true
 section: architecture
 readFirst:
   - pub-sub-and-event-streaming
@@ -80,6 +81,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import EventChoreographyFlow from '#lib/diagrams/EventChoreographyFlow.svelte';
 </script>
 
@@ -121,6 +125,31 @@ A common rule of thumb: choreography for two or three steps, orchestration once 
 
 The diagram shows those stages: the order service appends OrderPlaced without calling anyone, payments and inventory each react on the broker, a rejection drives a compensating refund, and a projection folds the same events into a read model. That last step is CQRS, which the next section explains; the choreography part is the middle of the diagram.
 
+<SocraticStep
+label="Catch the hidden coupling in choreography"
+prompt="An 8-step fulfilment pipeline is pure choreography: each service reacts to the last one’s event. Product now asks: if the shipping label is not created within 5 minutes of payment, refund the user and show the stuck step in the admin UI. Why is that hard?"
+options={[
+'No service owns the whole workflow, so there is nowhere to hold the timer, the refund, or the current step',
+'Events cannot carry deadlines, so every service would have to poll the payment service for the time remaining',
+'Brokers deliver events out of order across topics, so the refund could arrive before the label request'
+]}
+correct={0}
+nudge="Where would you put a 5-minute timer spanning PaymentCaptured to LabelCreated, when no single service owns the flow?"
+devilsAdvocate={{
+		prompt: 'Then why not orchestrate every reaction, including analytics, audit logs and marketing emails?',
+		options: [
+			'Checkout would have to change and redeploy every time another team adds a listener; fan those out as events',
+			'An orchestrator can call only a handful of services, so the side effects would overload it'
+		],
+		correct: 0,
+		note: 'Orchestrate the core stateful workflow; publish domain events for independent side effects.'
+	}}
+>
+
+Choreography suits loose fan-out: emails, search indexing, analytics. Orchestration suits a multi-step process that needs timeouts, branches, compensations and a clear answer to where order 42 is stuck right now. <Src id="ms-saga" />
+
+</SocraticStep>
+
 ### Event sourcing
 
 In a normal database, an account row says "balance: 120". In an event-sourced system, the account is stored as its events: Opened, Deposited 100, Deposited 50, Withdrew 30. The balance, 120, is computed by replaying them in order. Events are appended and never updated. <Src id="fowler-es" />
@@ -141,6 +170,31 @@ CQRS does not require event sourcing, and event sourcing does not strictly requi
 
 A service that writes to its database and then publishes to Kafka can crash between the two, leaving the order saved but the event lost. The fix is the <Term id="transactional-outbox">transactional outbox</Term>: write the event into an outbox table in the same database transaction, and let a relay, or a *change data capture* (CDC) tool that reads the database's own change log, publish each row afterwards. Consumers then get each event at least once, so every handler must be idempotent, for example by recording processed event IDs in the same transaction as its own update. [Distributed transactions](/modules/distributed-transactions) compares the outbox with sagas and two-phase commit as ways to keep services consistent.
 
+<SocraticStep
+label="Predict the outbox during a broker outage"
+prompt="Orders use an outbox table relayed to Kafka by change data capture. Kafka is down for 2 minutes while Postgres is healthy. What happens to checkouts, and what happens when Kafka returns?"
+options={[
+'Checkouts commit to Postgres as usual; the relay then resumes from its log position and publishes the backlog',
+'Checkouts fail for 2 minutes, because the outbox insert waits for Kafka to acknowledge before committing',
+'Checkouts succeed but those events are lost, because the relay skips rows it could not publish in time'
+]}
+correct={0}
+nudge="Trace where the checkout request actually writes. Does it talk to Kafka at all, or only to Postgres?"
+devilsAdvocate={{
+		prompt: 'When Kafka returns, the relay publishes 2 minutes of events in a burst. What must consumers handle?',
+		options: [
+			'A spike of events and some duplicates, so they need back pressure and idempotent handling',
+			'Nothing new, because the relay paces the backlog at the original rate the events were written'
+		],
+		correct: 0,
+		note: 'The outbox makes the database the buffer; consumers still need to absorb the catch-up burst and dedupe.'
+	}}
+>
+
+Because checkout only writes to Postgres, a broker outage does not stop orders. The outbox is a durable buffer: once Kafka recovers, the relay catches up from its saved position, and consumers absorb the burst with <Term id="back-pressure">back pressure</Term>. <Src id="fowler-eda" />
+
+</SocraticStep>
+
 ## Worked example
 
 A shop runs checkout as a choreographed saga across three services: orders, payments, and inventory. Peak load is **1,000 orders per second**.
@@ -150,6 +204,15 @@ A shop runs checkout as a choreographed saga across three services: orders, paym
 **Step 2, a failure.** For 2% of orders, inventory finds the item out of stock, so 20 orders per second. It publishes StockRejected. Payments has already captured the money, so it must compensate: it listens for StockRejected and issues a refund, then publishes PaymentRefunded. The order service marks the order CANCELLED. There is a window of about a second when money was taken for an order that will be cancelled; the business has to accept that or reserve stock before charging (reorder the saga).
 
 **Step 3, a duplicate.** Inventory crashes after reserving stock but before committing its Kafka offset. On restart it reads PaymentCaptured for order 7731 again. Because it stored "processed event e-889" in the same transaction as the reservation, it sees the duplicate and skips it. Without that, it would reserve two units.
+
+<Checkpoint
+	prompt="A wallet has 20,000 events and replaying each takes about 1 µs. How many milliseconds does loading it by full replay take?"
+	answer={20}
+	unit="ms"
+	tolerance={0.05}
+	nudge="1,000 µs make a millisecond."
+	explanation="20,000 × 1 µs = 20 ms on every request. A snapshot every 500 events cuts it to under 1 ms."
+/>
 
 **Step 4, event sourcing the wallet.** Customers also have a store-credit wallet, event sourced. A heavy user's wallet has **20,000 events**. Replaying them at, say, 1 µs each takes 20 ms, too slow on every request. With a snapshot every 500 events, loading means reading one snapshot and at most 499 events, under 1 ms.
 
@@ -189,23 +252,43 @@ A shop runs checkout as a choreographed saga across three services: orders, paym
 
 ### How do you keep events in order?
 
+<FollowUpProbe>
+
 Only where it matters, which is usually per entity. Key the topic by order ID or account ID so all events for one entity go to one partition in order. Global order across entities is rarely needed and very expensive.
+
+</FollowUpProbe>
 
 ### How do you change an event's schema?
 
+<FollowUpProbe>
+
 Treat events as a public API. Add optional fields only, never change the meaning of an existing field, and use a schema registry to reject incompatible changes. For a breaking change, publish a new event version alongside the old one until all consumers move. Event-sourced systems also use **upcasters** that convert old stored events to the new shape when they are read.
+
+</FollowUpProbe>
 
 ### How do you delete personal data from an event-sourced system?
 
+<FollowUpProbe>
+
 You do not rewrite events. Store personal fields encrypted with a key per user, and delete the key on a deletion request ("crypto-shredding"). The events stay, but the personal data in them is unreadable.
+
+</FollowUpProbe>
 
 ### Choreography or orchestration for a 7-step onboarding flow?
 
+<FollowUpProbe>
+
 Orchestration. With seven steps, branches, and timeouts, choreography spreads the logic across seven services and makes it hard to answer "where is this user stuck?". An orchestrator holds each instance's state, retries each step, and runs compensations in order.
+
+</FollowUpProbe>
 
 ### Is event-driven the same as asynchronous messaging?
 
+<FollowUpProbe>
+
 No. You can send commands asynchronously through a queue, which is messaging but not event-driven. Event-driven means the publisher announces facts and does not decide who reacts.
+
+</FollowUpProbe>
 
 ## Go deeper
 

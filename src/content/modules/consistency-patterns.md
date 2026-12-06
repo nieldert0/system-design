@@ -1,6 +1,7 @@
 ---
 slug: consistency-patterns
 title: Consistency patterns
+socratic: true
 section: availability
 readFirst:
   - cap-theorem
@@ -82,6 +83,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import ConsistencyFlow from '#lib/diagrams/ConsistencyFlow.svelte';
 </script>
 
@@ -119,6 +123,31 @@ The system behaves as if there were only one copy. In its strictest form, <Term 
 
 <ConsistencyFlow />
 
+<SocraticStep
+label="Spot the catch in quorum math"
+prompt="A team runs Cassandra with N = 3, W = 2 and R = 2, so 2 + 2 > 3. They say this makes the cluster linearizable, just like a single-leader database with synchronous replication. Are they right?"
+options={[
+'No: quorum overlap gives strong reads in the normal case, but partial writes, sloppy quorums and timestamp races can still break linearizability',
+'Yes: once W + R exceeds N, every read overlaps every write, which is the definition of linearizability in any failure mode',
+'No: W + R > N only guarantees overlap if every replica is in the same data centre, so multi-region clusters lose it'
+]}
+correct={0}
+nudge="Think about a write that reaches 1 of its 2 replicas before timing out, or two clients writing the same key at once with clocks that disagree."
+devilsAdvocate={{
+		prompt: 'Two clients write the same key concurrently on different replicas. Why is last-write-wins by server wall-clock time dangerous for a shopping cart?',
+		options: [
+			'Clock skew lets an older write carry a later timestamp, so it silently overwrites the newer one and items vanish from the cart',
+			'Wall-clock timestamps only have second precision, so writes in the same second are both rejected and the cart stays empty'
+		],
+		correct: 0,
+		note: 'LWW is fine for overwrite-only state such as a latest location; for state that should merge, use version vectors or CRDTs.'
+	}}
+>
+
+Quorum overlap (`W + R > N`) narrows the staleness window a great deal, which is why Cassandra reads and writes at `QUORUM` are described as strong. Strict linearizability needs more: no sloppy quorums, read repair before answering, and something like Paxos to order concurrent writes. <Src id="wiki-models" />
+
+</SocraticStep>
+
 ### Session guarantees: the useful middle
 
 These are promises about what one user (one session) sees, not the whole world. <Src id="wiki-models" />
@@ -130,6 +159,31 @@ These are promises about what one user (one session) sees, not the whole world. 
 
 All of these are cheap compared with linearizability, because they only constrain where one session's reads go, not how every replica agrees.
 
+<SocraticStep
+label="Fix the vanishing profile edit cheaply"
+prompt="One Postgres primary, five async replicas, about 150 ms of lag. A user saves a new bio, gets 200 OK, reloads, lands on a lagging replica and sees the old bio. How do you give that user read-your-writes without moving all 50,000 reads a second to the primary?"
+options={[
+'For a short window after each write, route only that user’s reads to the primary, or to a replica already past the write’s log position',
+'Switch the replicas to synchronous replication, so every replica has applied each write before the primary acknowledges it to the user',
+'Put a cache in front of the replicas and update it on every write, so the reload hits fresh data in the cache instead of a replica'
+]}
+correct={0}
+nudge="Only the person who just wrote expects to see the change instantly. How could you single out just their next few reads?"
+devilsAdvocate={{
+		prompt: 'The user saves on their phone and opens their laptop two seconds later. Why does a timestamp kept in a browser cookie fail here?',
+		options: [
+			'The cookie lives only on the phone, so the laptop has no record of the write; keep the last-write marker server-side, keyed by user',
+			'Cookies are cleared on every page reload, so even the phone loses the marker before its second read reaches the server'
+		],
+		correct: 0,
+		note: 'Client-side markers cover one device cheaply; read-your-writes across devices needs the marker stored on the server, per user.'
+	}}
+>
+
+Pinning a writer’s reads to the primary for a short window, or carrying the write’s log position (the LSN in PostgreSQL) in the session, gives read-your-writes at almost no cost. Hashing each session to one replica adds monotonic reads on top. <Src id="wiki-ec" />
+
+</SocraticStep>
+
 ## Worked example
 
 A social app stores profiles in PostgreSQL with **one primary and four asynchronous replicas**. It serves **50,000 reads/s** and **200 writes/s**. Reads are spread over the replicas; writes go to the primary. Measured replication lag is **200 ms on average**, with a 99th <Term id="percentile">percentile</Term> of **2 s** during traffic spikes.
@@ -137,6 +191,15 @@ A social app stores profiles in PostgreSQL with **one primary and four asynchron
 **Step 1, the bug.** Alice changes her name from "Al" to "Alice". The write commits on the primary at t = 0. Her browser reloads the profile at t = 80 ms, and the read goes to a random replica. With an average lag of 200 ms, most replicas will not have applied the change at 80 ms, so most of these reloads show "Al". To Alice, the save looks broken. This is what eventual consistency looks like from the user's side.
 
 **Step 2, fix it with strong consistency everywhere.** Send all 50,000 reads/s to the primary. The bug disappears, but the primary was sized to serve its 200 writes/s plus a share of reads, say a quarter of the traffic at 12,500 reads/s. Moving every read onto it quadruples its read load while the four replicas sit idle. This is the expensive, wrong fix.
+
+<Checkpoint
+	prompt="Instead, route only recent writers to the primary for 5 seconds. With 200 writes a second, and each writer making about 10 reads in that window, roughly how many reads a second reach the primary?"
+	answer={2000}
+	unit="reads/s"
+	tolerance={0.1}
+	nudge="Only the users who just wrote are pinned. Count them, then count their reads."
+	explanation="200 × 10 ≈ 2,000 reads a second, about 4% of the 50,000. The other 48,000 stay on replicas."
+/>
 
 **Step 3, fix it with read-your-writes.** After any write, the app stores a "last wrote at" timestamp in the user's session and routes that user's reads to the primary for the next **5 seconds** (comfortably above the 2 s p99 lag). Load on the primary: 200 writers a second, each making about 10 reads in their 5-second window, is **about 2,000 reads/s**, or 4% of total reads. The other 48,000 reads/s stay on replicas. Alice sees her new name immediately. Bob, viewing her profile from another session, may see "Al" for a few hundred milliseconds, which nobody will notice.
 
@@ -184,23 +247,43 @@ A sharper version avoids the timer: the primary returns the write's position in 
 
 ### How do you implement read-your-writes without sending everything to the primary?
 
+<FollowUpProbe>
+
 Track the user's last write in their session, either as a timestamp or, better, as the write's log position. Route that user's reads to the primary, or to any replica that has replayed past that position, until the replicas have caught up. Everyone else keeps reading from replicas.
+
+</FollowUpProbe>
 
 ### What is the difference between strong consistency and linearizability?
 
+<FollowUpProbe>
+
 People use "strong consistency" loosely for any model where reads see acknowledged writes. Linearizability is the precise version: operations appear to happen at a single instant between their start and finish, in an order consistent with real time across all clients. Serializability, from database [transactions](/modules/relational-and-acid), is a different guarantee about groups of operations; a database can offer one without the other.
+
+</FollowUpProbe>
 
 ### How do eventually consistent systems handle two conflicting writes?
 
+<FollowUpProbe>
+
 They detect and resolve them. Last-write-wins keeps the version with the later timestamp, which is simple but silently drops the other write and depends on clocks. Version vectors (a counter per replica attached to each value) detect that two versions are concurrent so the application can merge them, as Dynamo did with shopping carts. CRDTs are data types, such as counters and sets, whose merges are mathematically guaranteed to converge.
+
+</FollowUpProbe>
 
 ### How stale can an eventually consistent read actually be?
 
+<FollowUpProbe>
+
 Measure it. Replicas expose their lag (in PostgreSQL, compare log positions; in MySQL, `Seconds_Behind_Source`), and you can alert on the p99. Healthy single-region replicas usually lag milliseconds; cross-region replicas lag at least the one-way network delay, around 30 to 100 ms, one reason [multi-region designs](/modules/multi-region-and-disaster-recovery) keep writes close to home; a replica under heavy load or recovering from an outage can be minutes behind.
+
+</FollowUpProbe>
 
 ### Does a cache in front of the database change the consistency model?
 
+<FollowUpProbe>
+
 Yes, it makes it weaker unless you manage it. A cached value is a replica with its own lag, bounded only by its <Term id="ttl">TTL</Term> and by how reliably writes invalidate it. See [cache strategies](/modules/cache-strategies-and-eviction) for delete-on-write and the races it avoids.
+
+</FollowUpProbe>
 
 ## Go deeper
 

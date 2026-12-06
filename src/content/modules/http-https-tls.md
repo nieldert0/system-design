@@ -1,6 +1,7 @@
 ---
 slug: http-https-tls
 title: HTTP, HTTPS and TLS
+socratic: true
 section: networking
 readFirst:
   - tcp-and-udp
@@ -98,6 +99,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import TlsHandshakeFlow from '#lib/diagrams/TlsHandshakeFlow.svelte';
 </script>
 
@@ -159,6 +162,15 @@ A shopper in Paris opens a product page from a server in a US East region, **80 
 
 **Step 1, first visit, HTTP/1.1 and TLS 1.2.** DNS is cached. TCP handshake: 1 RTT. TLS 1.2: 2 RTTs. The HTML request: 1 RTT plus 10 ms. Time to first byte: 4 × 80 + 10 = **330 ms**. The browser then opens 5 more connections for the resources, each paying 3 RTTs (240 ms) of handshakes in parallel, and then pushes 30 requests through 6 connections, 5 rounds of 90 ms. Roughly 330 + 240 + 450 ≈ **1 second**.
 
+<Checkpoint
+	prompt="Switch to TLS 1.3, which needs 1 round trip instead of 2. With an 80 ms RTT and 10 ms of server time, what is the new time to first byte?"
+	answer={250}
+	unit="ms"
+	tolerance={0.05}
+	nudge="Count the round trips before the first byte: TCP, TLS 1.3, then the HTML request itself."
+	explanation="3 × 80 + 10 = 250 ms, down from 330 ms with TLS 1.2."
+/>
+
 **Step 2, TLS 1.3 and HTTP/2.** TLS drops to 1 RTT, so first byte is 3 × 80 + 10 = **250 ms**. HTTP/2 sends all 30 resource requests at once on the existing connection: one more round of about 90 ms, plus transfer time. Roughly 250 + 90 ≈ **350 ms**, a third of before, with no change to the server.
 
 **Step 3, a returning visit.** The connection was closed, but the browser has a TLS session ticket, a resumable secret saved from the previous visit so the next handshake can skip the expensive key exchange. With TLS 1.3 resumption and HTTP/3, the QUIC and TLS handshakes share one RTT: first byte is 2 × 80 + 10 = **170 ms**. If the browser still has an open, kept-alive connection, it is just 1 RTT plus server time: **90 ms**.
@@ -198,19 +210,35 @@ A shopper in Paris opens a product page from a server in a US East region, **80 
 
 ### How do you make a POST safe to retry?
 
+<FollowUpProbe>
+
 The client generates a unique idempotency key per logical operation, for example a UUID, and sends it in a header. The server stores the key with the result of the first request. A repeat with the same key returns the stored result instead of doing the work again. Keep keys for at least as long as clients may retry, typically 24 hours.
+
+</FollowUpProbe>
 
 ### What does a certificate actually prove?
 
+<FollowUpProbe>
+
 That a CA the client trusts has verified that whoever holds the matching private key controls that domain name. It proves the server is `shop.example.com`, not that the company is honest. The client checks the signature chain up to a trusted root, that the hostname matches, and that it has not expired.
+
+</FollowUpProbe>
 
 ### HTTP/2 or WebSockets for server push?
 
+<FollowUpProbe>
+
 HTTP/2 multiplexes requests but does not give the server a general way to push messages to a page; its "server push" feature for resources was removed by major browsers. For live updates, use server-sent events or WebSockets, covered in [Real-time](/modules/real-time).
+
+</FollowUpProbe>
 
 ### Should internal service-to-service traffic use TLS?
 
+<FollowUpProbe>
+
 Yes, increasingly by default. A zero-trust stance assumes the internal network can be compromised, and mTLS gives both encryption and service identity. A service mesh makes it cheap to operate. The cost is certificate management and a little latency per new connection, which pooling hides.
+
+</FollowUpProbe>
 
 ## Go deeper
 

@@ -1,6 +1,7 @@
 ---
 slug: availability-patterns
 title: Availability patterns
+socratic: true
 section: availability
 readFirst:
   - consistency-patterns
@@ -113,6 +114,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import FailoverFlow from '#lib/diagrams/FailoverFlow.svelte';
 	import AvailabilitySeriesParallel from '#lib/diagrams/AvailabilitySeriesParallel.svelte';
 </script>
@@ -163,6 +167,31 @@ Every server handles traffic, and the load is spread across them. If one fails, 
 
 This is the normal pattern for <Term id="stateless">stateless</Term> app servers: run several behind a [load balancer](/modules/load-balancers), and its health checks remove a dead one within seconds. It is much harder for databases, because two nodes that both accept writes to the same data can conflict; see [consistency patterns](/modules/consistency-patterns) and the [CAP theorem](/modules/cap-theorem). One important rule: each node must run below its limit, so the survivors can absorb a failed node's load. With 2 active nodes, each must stay under 50%.
 
+<SocraticStep
+label="Spot the active-active capacity trap"
+prompt="An API runs active-active in two data centres, 50/50. To save money each one runs at 80% CPU at the evening peak. One night East loses power and all traffic moves to West. What happens?"
+options={[
+'West now needs 160% of its capacity: queues build, latency climbs, health checks fail, and West goes down too',
+'West slows down for a few minutes, then autoscaling adds servers and it settles near 80% CPU with no failed requests',
+'DNS caches keep half the clients pointed at East for their TTL, so West only ever sees about 120% of its capacity'
+]}
+correct={0}
+nudge="West is at 80% carrying half the traffic. What does it need to carry all of it?"
+devilsAdvocate={{
+		prompt: 'Why is counting on the autoscaler during a zone outage riskier than running spare capacity all the time?',
+		options: [
+			'During a zone outage the cloud control plane is often degraded and swamped by everyone launching replacements at once',
+			'Autoscalers only react to CPU, and a failover raises network load first, so the scaler does not notice until too late'
+		],
+		correct: 0,
+		note: 'Size two zones at ≤50% of peak, or three at ≤66%, so losing a zone needs no new launches. AWS calls this static stability.'
+	}}
+>
+
+Active-active only survives a zone loss if each side has the headroom to carry the other’s traffic: at most 50% of peak across two zones, or about 66% across three. At 80% across two you have bought cost efficiency, not fault tolerance. <Src id="wiki-ha" />
+
+</SocraticStep>
+
 ### Split-brain and fencing
 
 Missed heartbeats cannot tell "the other server died" from "the link between us died". In the second case, a naive standby promotes itself while the old primary is still running and accepting writes, and you have two primaries writing different data. This is <Term id="split-brain">split-brain</Term>, and it can corrupt data far worse than a short outage. <Src id="wiki-split" />
@@ -180,9 +209,43 @@ A request usually passes through several components. How their availability comb
 
 The parallel formula assumes the copies fail independently. Two servers in the same rack, on the same power feed, running the same buggy release, are not independent, which is why real systems spread replicas across <Term id="availability-zone">availability zones</Term> (separate data centres in one region) and roll deployments out gradually.
 
+<SocraticStep
+label="Why six nines on paper becomes three in production"
+prompt="Two 99.9% web servers in parallel should give 1 − (0.001 × 0.001) = 99.9999%, about 31 seconds down a year. In production the service is still down about 8 hours a year. What best explains the gap?"
+options={[
+'The formula assumes independent failures, but the servers share a deploy, a zone and a single database in series',
+'The load balancer in front adds its own failover delay, so each server failure still costs a few minutes of errors',
+'Health checks take seconds to notice a dead server, and those detection windows add up to hours over a year'
+]}
+correct={0}
+nudge="Look at the hidden assumption in multiplying the two failure probabilities. What do the two servers have in common?"
+devilsAdvocate={{
+		prompt: 'The database has an async hot standby about 100 ms behind and fails over automatically in 5 s. Roughly what are its RTO and RPO?',
+		options: [
+			'RTO about 5 s of downtime; RPO about 100 ms, since writes in the last 100 ms before the crash are lost',
+			'RTO about 100 ms, since the standby is already warm; RPO about 5 s, the writes made while failover runs'
+		],
+		correct: 0,
+		note: 'A hot standby shrinks RTO to seconds; only synchronous replication shrinks RPO to zero.'
+	}}
+>
+
+The parallel formula only holds when failures are independent. Real outages are dominated by correlated ones: the same bad config pushed everywhere, both copies in one zone, or a single database in series behind them. High availability means separating failure domains end to end. <Src id="wiki-ha" />
+
+</SocraticStep>
+
 ## Worked example
 
 A checkout service needs **99.95% availability**, a budget of about **4 hours 23 minutes a year** (0.05% of 8,760 hours). Every request goes through a load balancer, an app server, and a database, in sequence. Assume each single component is **99.9%** available (about 8h 46m down a year).
+
+<Checkpoint
+	prompt="Three components in sequence (load balancer, app server, database), each 99.9% available. What is the availability of the whole chain, as a percentage?"
+	answer={99.7}
+	unit="%"
+	tolerance={0.0005}
+	nudge="In series, every component must be up at once, so multiply the availabilities."
+	explanation="0.999³ ≈ 99.7%, about 26 hours down a year: six times over the 99.95% budget."
+/>
 
 **Step 1, one of everything.** Three components in sequence: 0.999 × 0.999 × 0.999 ≈ **99.7%**, about 26 hours of downtime a year. Six times over budget.
 
@@ -234,23 +297,43 @@ A checkout service needs **99.95% availability**, a budget of about **4 hours 23
 
 ### How do you go from 99.9% to 99.99%?
 
+<FollowUpProbe>
+
 Find what the current downtime is spent on and remove it. Usually that means automatic failover instead of manual, redundancy across availability zones rather than within one, safer deploys (canaries, automatic rollback), and removing hidden sequence dependencies such as a single config service every request calls. Each step is roughly ten times the effort of the last nine.
+
+</FollowUpProbe>
 
 ### How do clients find the new primary after a failover?
 
+<FollowUpProbe>
+
 One of three ways: a floating IP address that moves to the new primary, a DNS name that is updated (with a short TTL, as RDS does), or a proxy or service discovery layer that always points at the current leader (for example HAProxy checking Patroni's REST endpoint). Clients must also time out and retry after the connection drops, because the failover only helps clients that reconnect; see [handling failure](/modules/handling-failure) for timeout and retry design.
+
+</FollowUpProbe>
 
 ### What is the difference between availability and durability?
 
+<FollowUpProbe>
+
 Availability is whether the service answers right now; durability is whether data you were told was saved is still there later. A system can be available but lose recent writes (async failover), or durable but unavailable (a synchronous replica that is down stalls writes). Object stores advertise eleven nines of durability while promising far fewer nines of availability.
+
+</FollowUpProbe>
 
 ### When would you go multi-region?
 
+<FollowUpProbe>
+
 When a full region outage would cost more than running in two regions, or when a regulation demands it. It is a big step: cross-region round trips are tens of milliseconds, so writes either accept that latency (strong consistency) or accept conflicts (active-active with async replication). Many teams start with active-passive across regions: a warm standby region that takes over in minutes. The mechanics of that step are covered in [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery).
+
+</FollowUpProbe>
 
 ### How do you know your failover works?
 
+<FollowUpProbe>
+
 Test it on purpose. Teams run regular game days where they kill a primary or a zone in a controlled way, and some, like Netflix with Chaos Monkey, randomly terminate production instances all the time so that every service is forced to tolerate it. An untested failover is a hope, not a design.
+
+</FollowUpProbe>
 
 ## Go deeper
 

@@ -1,6 +1,7 @@
 ---
 slug: dns
 title: DNS
+socratic: true
 section: networking
 readFirst:
   - how-the-internet-works
@@ -87,6 +88,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import DnsLookupFlow from '#lib/diagrams/DnsLookupFlow.svelte';
 </script>
 
@@ -146,6 +149,15 @@ You are moving `api.example.com` from an old data centre (`198.51.100.10`) to a 
 
 **Step 2, the right order.** On Monday, lower the TTL from 86,400 to **60 seconds**. Wait at least one *old* TTL, 24 hours, so every cached copy with the long TTL has expired. On Tuesday, change the A record. Now the worst-case stale window is 60 seconds plus some stragglers that ignore TTLs, so keep the old data centre serving (or proxying to the new one) for a day or two more. After the move is stable, raise the TTL again.
 
+<Checkpoint
+	prompt="Clients reach you through about 2,000 distinct resolvers, and the TTL is now 60 seconds. Roughly how many queries a second reach your authoritative name servers?"
+	answer={33}
+	unit="queries/s"
+	tolerance={0.15}
+	nudge="Each resolver refetches at most once per TTL, whatever its own users do. How many refetches per second is that across 2,000 resolvers?"
+	explanation="2,000 resolvers ÷ 60 s ≈ 33 queries a second, independent of the 50,000 API requests a minute, because resolvers cache for all their users."
+/>
+
 **Step 3, what the short TTL costs.** Does a 60-second TTL flood your name servers? No, because resolvers cache on behalf of all their users. Suppose clients come through about **2,000 distinct resolvers**. Each refetches at most once per TTL, so authoritative load is about 2,000 ÷ 60 ≈ **33 queries a second**, independent of the 50,000 requests a minute. With the 24-hour TTL it was 2,000 ÷ 86,400, about one query every 43 seconds. Short TTLs cost a little more DNS traffic (managed DNS often charges per million queries) and a few milliseconds more for users whose resolver missed, not real load.
 
 **Step 4, cold lookup cost.** A user whose resolver has nothing cached pays root, `.com` and authoritative round trips. Root and TLD answers are cached for days (their NS records have long TTLs), so in practice only the last hop is missed: about **20 to 50 ms** to a nearby anycast name server, or 150 ms or more to a distant single-location one. That is a reason to use a DNS provider with servers worldwide.
@@ -180,19 +192,35 @@ You are moving `api.example.com` from an old data centre (`198.51.100.10`) to a 
 
 ### How does DNS-based failover work, and how fast is it?
 
+<FollowUpProbe>
+
 The DNS provider health-checks each endpoint every few seconds and stops returning an unhealthy one. Failover takes the health-check detection time plus the record's TTL, plus whatever extra caching clients do. With a 60-second TTL that is roughly one to two minutes for most users. For faster failover, use anycast or a global load balancer whose IP stays the same; [multi-region and disaster recovery](/modules/multi-region-and-disaster-recovery) puts this in the wider context of failing over between regions.
+
+</FollowUpProbe>
 
 ### What is the difference between a recursive resolver and an authoritative server?
 
+<FollowUpProbe>
+
 An authoritative server holds the real records for a domain and only answers for that domain. A recursive resolver holds nothing of its own; it walks the tree on a client's behalf and caches what it finds. Your laptop talks to a recursive resolver, and only the resolver talks to authoritative servers.
+
+</FollowUpProbe>
 
 ### Why can a CDN return a different IP to users in different countries?
 
+<FollowUpProbe>
+
 The CDN runs the authoritative servers for its hostnames and looks at where the query came from, usually the resolver's IP or a client subnet hint (EDNS Client Subnet, which carries a truncated copy of the user's IP address in the query), then answers with the nearest edge. Others use anycast and return the same IP everywhere, letting BGP routing deliver each user to the closest location.
+
+</FollowUpProbe>
 
 ### What happens if all of a domain's name servers go down?
 
+<FollowUpProbe>
+
 New lookups fail once cached answers expire, so the site becomes unreachable even though servers are healthy. Use a provider with anycast and many locations, consider a second provider, and avoid very short TTLs on records that do not need them so caches ride out short outages.
+
+</FollowUpProbe>
 
 ## Go deeper
 

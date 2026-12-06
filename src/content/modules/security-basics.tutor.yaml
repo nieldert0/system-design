@@ -1,0 +1,495 @@
+module: security-basics
+
+subskills:
+  - id: untrusted-input
+    title: Injection and XSS
+    sectionAnchor: how-it-works
+    intro: 'Outside data must never be interpreted as code. Parameterised queries stop SQL injection; context-aware output escaping plus a Content Security Policy stop XSS. Allow-list validation is a second layer, not the fix.'
+  - id: access-control
+    title: Authorization on every record
+    sectionAnchor: how-it-works
+    intro: 'Authentication proves who the caller is; authorization decides what they may touch. The gateway can check coarse rules, but the service that owns a record must check the caller may see that specific record.'
+  - id: password-storage
+    title: Password storage
+    sectionAnchor: worked-example
+    intro: 'Store passwords with a slow, salted, memory-hard hash (Argon2id or bcrypt), never encrypted or fast-hashed. Per-user salts stop precomputed tables; slowness makes guessing expensive. Size and rate limit the login service for the CPU it costs.'
+  - id: encryption-and-secrets
+    title: Encryption and secrets
+    sectionAnchor: how-it-works
+    intro: 'TLS in transit, encryption at rest with keys in a KMS, and secrets fetched from a secrets manager at run time with per-service credentials and rotation. Encryption at rest protects stolen disks, not application-level attacks.'
+  - id: least-privilege-and-layers
+    title: Least privilege and defence in depth
+    sectionAnchor: trade-offs
+    intro: 'Give every user, service and credential only the access it needs, and layer controls (network, edge, gateway, service, audit logs) so one mistake is not a breach.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [untrusted-input]
+    prompt: 'Which change actually prevents SQL injection in a search endpoint?'
+    options:
+      - 'Escaping single quotes in the input by hand'
+      - 'Binding the input as a query parameter'
+      - 'Returning a generic error message on failure'
+      - 'Limiting the search box to 50 characters'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [access-control]
+    prompt: "A logged-in user edits the order ID in a URL and sees another user's order. What is missing?"
+    options:
+      - 'A valid session token check at the gateway'
+      - 'TLS on the connection to the order service'
+      - 'A rate limit on the order endpoint'
+      - 'A check that the order belongs to the caller'
+    correct: 3
+  - id: diag-3
+    difficulty: standard
+    subskills: [password-storage]
+    prompt: 'Which password storage scheme is safe if the database is stolen?'
+    options:
+      - 'Argon2id with a per-user salt'
+      - 'AES-256 with a key in the KMS'
+      - 'SHA-256 with one global salt'
+      - 'MD5 run 10 times in a row'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [encryption-and-secrets, least-privilege-and-layers]
+    prompt: 'An attacker gets code running inside one web server. Which control most limits what they can read?'
+    options:
+      - 'Disk encryption on the database servers'
+      - 'TLS between the load balancer and servers'
+      - "Narrow credentials for that server's role"
+      - 'A longer password policy for end users'
+    correct: 2
+
+probes:
+  # --- untrusted-input ---
+  - id: input-1
+    subskill: untrusted-input
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why do parameterised queries stop SQL injection when escaping by hand often does not?'
+    options:
+      - text: 'They encrypt the input before it reaches the database'
+        misconceptionTag: params-encrypt
+        followUp:
+          prompt: 'Does the database receive the input encrypted, or as a separate value?'
+          options:
+            - 'As a separate value'
+            - 'Encrypted'
+          correct: 0
+      - text: 'The input is sent apart from the SQL and never parsed'
+      - text: 'They reject any input that contains a quote mark'
+        misconceptionTag: params-reject
+        followUp:
+          prompt: "Can a parameterised query store the name O'Brien?"
+          options:
+            - 'Yes, as plain data'
+            - 'No, it is rejected'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Your code builds the `ORDER BY` column name from a query string. Can you parameterise that?'
+      options:
+        - 'No; map the input to an allow list of columns'
+        - 'Yes; any part of SQL can be a bound parameter'
+      correct: 0
+      explanation: 'Parameters bind values, not identifiers like column names. Map user choices to a fixed allow list instead.'
+    microExplanation: "With a bound parameter, the SQL is parsed first and the input is passed afterwards as data, so no input can change the query's structure. Hand escaping misses edge cases and encodings."
+    referenceAnchor: how-it-works
+
+  - id: input-2
+    subskill: untrusted-input
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We stop XSS by stripping `<script>` tags from comments before saving them."'
+    options:
+      - text: 'Scripts also run from attributes and URLs, not just tags'
+      - text: 'Comments should be stored encrypted in the database'
+        misconceptionTag: encrypt-xss
+        followUp:
+          prompt: 'If the comment is decrypted and shown as HTML, does encryption stop the script?'
+          options:
+            - 'No, it still runs'
+            - 'Yes, it is blocked'
+          correct: 0
+      - text: 'Stripping must happen in the browser, not the server'
+        misconceptionTag: client-side-strip
+        followUp:
+          prompt: 'Can an attacker skip your browser code and post directly?'
+          options:
+            - 'Yes, easily'
+            - 'No, never'
+          correct: 0
+    correct: 0
+    microExplanation: 'Blocklists miss `onerror=`, `javascript:` URLs and many encodings. Escape output for the context it lands in, and add a Content Security Policy.'
+    referenceAnchor: how-it-works
+
+  # --- access-control ---
+  - id: access-1
+    subskill: access-control
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Where should the check "may this user see invoice 1002?" live?'
+    options:
+      - text: 'At the API gateway, before routing the call'
+        misconceptionTag: gateway-ownership
+        followUp:
+          prompt: 'Does the gateway know who owns invoice 1002?'
+          options:
+            - 'No, the invoice service does'
+            - 'Yes, it sees every request'
+          correct: 0
+      - text: 'In the browser, by hiding links to others'
+        misconceptionTag: hide-links
+        followUp:
+          prompt: 'Can a user type a URL that has no visible link?'
+          options:
+            - 'Yes, they can'
+            - 'No, they cannot'
+          correct: 0
+      - text: 'In the invoice service, when loading it'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'If each service checks ownership, does the gateway still need to authenticate?'
+      options:
+        - 'Yes; it rejects unknown callers early, once'
+        - "No; it just duplicates the services' checks"
+      correct: 0
+      explanation: 'The gateway turns away unauthenticated traffic and coarse role violations before they reach services; services handle per-record rules. Layers, not duplicates.'
+    microExplanation: "Only the service that owns the data can compare the caller with the record's owner. Put the check in the query itself, for example `WHERE id = ? AND customer_id = ?`."
+    referenceAnchor: how-it-works
+
+  - id: access-2
+    subskill: access-control
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'You switch invoice IDs from sequential numbers to random UUIDs but add no ownership check. What happens?'
+    options:
+      - text: 'The hole is closed, since UUIDs cannot be guessed'
+        misconceptionTag: uuid-fix
+        followUp:
+          prompt: 'Can a UUID leak through a shared link, a log or a support ticket?'
+          options:
+            - 'Yes, it can leak'
+            - 'No, it stays secret'
+          correct: 0
+      - text: 'Enumeration gets harder; leaked IDs still work'
+      - text: 'Every request fails, since UUIDs need encryption'
+        misconceptionTag: uuid-encrypt
+        followUp:
+          prompt: 'Does a UUID need any key to be used in a URL?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 1
+    microExplanation: 'Unguessable IDs are a useful extra layer, but they are not access control. Anyone holding a leaked ID still gets the record without an ownership check.'
+    referenceAnchor: how-it-works
+
+  # --- password-storage ---
+  - id: pw-1
+    subskill: password-storage
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Each password hash takes 250 ms of one core. Peak is 120 logins per second. How many cores does hashing need?'
+    answer: 30
+    unit: 'cores'
+    tolerance: 0.1
+    misconceptions:
+      - min: 450
+        max: 500
+        tag: multiplied-wrong
+        followUp:
+          prompt: 'How many hashes can one core do per second at 250 ms each?'
+          options:
+            - '4 per second'
+            - '250 per second'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'One core does 1 ÷ 0.25 = 4 hashes/s. What is 120 ÷ 4?'
+      options:
+        - '30'
+        - '480'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'To save CPU, why not drop the hash cost to 1 ms?'
+      options:
+        - 'Attackers would then guess 250× faster too'
+        - 'Nothing changes; salts already stop attackers'
+      correct: 0
+      explanation: 'Salts stop precomputed tables, but slowness is what limits guessing. Cutting the cost helps the attacker exactly as much as it helps you.'
+    microExplanation: '250 ms per hash means 4 hashes per core per second; 120 ÷ 4 = 30 cores.'
+    referenceAnchor: worked-example
+
+  - id: pw-2
+    subskill: password-storage
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why is a per-user salt needed even with a slow hash?'
+    options:
+      - text: 'It stops one guess being checked on all accounts'
+      - text: 'It makes each hash much slower to compute'
+        misconceptionTag: salt-slow
+        followUp:
+          prompt: "Which part sets the speed: the salt or the algorithm's cost?"
+          options:
+            - 'The cost setting'
+            - 'The salt'
+          correct: 0
+      - text: 'It lets the server decrypt passwords later'
+        misconceptionTag: salt-decrypt
+        followUp:
+          prompt: 'Can a hash be reversed, with or without a salt?'
+          options:
+            - 'No, it is one-way'
+            - 'Yes, with the salt'
+          correct: 0
+    correct: 0
+    microExplanation: 'Without per-user salts, identical passwords hash identically, so one guess is tested against every account and precomputed tables work. Salts force the attacker to pay per account.'
+    referenceAnchor: how-it-works
+
+  # --- encryption-and-secrets ---
+  - id: enc-1
+    subskill: encryption-and-secrets
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'The database disk is encrypted at rest. An attacker finds SQL injection in the app. What can they read?'
+    options:
+      - text: 'Nothing, because all of the data on disk is encrypted'
+        misconceptionTag: rest-stops-app
+        followUp:
+          prompt: "Does the database hand decrypted rows to the app's queries?"
+          options:
+            - 'Yes, decrypted'
+            - 'No, encrypted'
+          correct: 0
+      - text: 'Only metadata, such as table names and row counts'
+        misconceptionTag: metadata-only
+        followUp:
+          prompt: 'Can injected SQL run `SELECT * FROM users`?'
+          options:
+            - 'Yes, it can'
+            - 'No, it cannot'
+          correct: 0
+      - text: "Whatever the app's database user can read"
+    correct: 2
+    devilsAdvocate:
+      prompt: 'So is encryption at rest pointless?'
+      options:
+        - 'Yes; attackers always come in through the app'
+        - 'No; it protects stolen disks and backups'
+      correct: 1
+      explanation: 'It covers a different threat: lost or stolen media and snapshots. It is cheap and expected, just not a defence against application bugs.'
+    microExplanation: "The database decrypts transparently for any query it accepts. Injection runs as the app, so it reads what the app's credentials allow; that is why least privilege matters."
+    referenceAnchor: how-it-works
+
+  - id: enc-2
+    subskill: encryption-and-secrets
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our database password is in `.env.production`, which is committed to our private repository."'
+    options:
+      - text: 'The file should be named `.env` instead'
+        misconceptionTag: rename-file
+        followUp:
+          prompt: 'Does renaming the file change who can read it?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'It is in git history and every clone forever'
+      - text: 'Private repositories are encrypted, so it is fine'
+        misconceptionTag: private-safe
+        followUp:
+          prompt: 'Who can read it: only production, or every developer and CI job?'
+          options:
+            - 'Every developer and CI job'
+            - 'Only production'
+          correct: 0
+    correct: 1
+    microExplanation: 'Committed secrets live in history, clones, forks and CI logs, and rotating them needs a code change. Fetch them from a secrets manager at run time instead.'
+    referenceAnchor: how-it-works
+
+  # --- least-privilege-and-layers ---
+  - id: lp-1
+    subskill: least-privilege-and-layers
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: "In the Capital One breach, a misconfigured firewall let an attacker take a server's cloud credentials. What turned that into a large data breach?"
+    options:
+      - text: 'The credentials could read far more than needed'
+      - text: 'The storage buckets were not encrypted at rest'
+        misconceptionTag: rest-encryption
+        followUp:
+          prompt: 'With valid credentials, does at-rest encryption block a read?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'The server had no TLS to the load balancer'
+        misconceptionTag: tls-cause
+        followUp:
+          prompt: 'Did the attacker need to sniff network traffic, or just use the credentials?'
+          options:
+            - 'Just use the credentials'
+            - 'Sniff the traffic'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Narrow roles slow teams down. Is a shared admin role fine for internal tools?'
+      options:
+        - 'Yes, internal tools are never targeted'
+        - 'No; one leak then exposes everything'
+      correct: 1
+      explanation: 'Internal tools are a favourite foothold. Narrow roles cost setup time once but cap the damage of every future mistake.'
+    microExplanation: 'The firewall flaw gave a foothold; the over-broad role gave the data. Least privilege limits the blast radius of the bugs you have not found yet.'
+    referenceAnchor: trade-offs
+
+  - id: lp-2
+    subskill: least-privilege-and-layers
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'A reporting service only reads from three tables. Which database credentials should it get?'
+    options:
+      - text: "The app's main user, since it already exists"
+        misconceptionTag: reuse-main
+        followUp:
+          prompt: 'If the reporting service is compromised, can the main user delete data?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+      - text: 'An admin user, so reports never fail on access'
+        misconceptionTag: admin-convenience
+        followUp:
+          prompt: 'What could an attacker do with admin credentials?'
+          options:
+            - 'Anything at all'
+            - 'Only read reports'
+          correct: 0
+      - text: 'A read-only user limited to those three tables'
+    correct: 2
+    microExplanation: 'Give each service its own credentials with exactly the access it uses. A compromised reporting service then cannot write, delete, or read unrelated tables.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  untrusted-input:
+    prompt: 'Explain in 2–3 sentences how to stop SQL injection and XSS.'
+    rubric:
+      - 'Parameterised queries keep input as data'
+      - 'Escape output for its context, plus a CSP'
+      - 'Validation is a second layer, not the main fix'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Strip dangerous characters from input and you are safe from both."'
+        - '"Bind inputs as parameters, and escape output for where it lands."'
+      correct: 0
+      explanation: 'Blocklist stripping misses encodings and contexts; parameters and output escaping address the root cause.'
+  access-control:
+    prompt: 'Explain the difference between authentication and authorization and where each is checked.'
+    rubric:
+      - 'Authentication proves identity; authorization decides access'
+      - 'Gateway authenticates and checks coarse rules'
+      - 'Owning service checks per-record access'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Once the gateway verifies the token, services can trust any ID requested."'
+        - '"The gateway verifies the token; services check the caller owns the record."'
+      correct: 0
+      explanation: 'A valid token says who the caller is, not which records they may see.'
+  password-storage:
+    prompt: 'Explain how to store passwords and why it is done that way.'
+    rubric:
+      - 'Slow, salted, memory-hard hash such as Argon2id or bcrypt'
+      - 'Salts stop precomputed tables and cross-account guessing'
+      - 'Slowness makes each guess costly; rate limit login'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Encrypt passwords with a KMS key so support can recover them for users."'
+        - '"Hash with Argon2id and a per-user salt so a stolen table is costly to crack."'
+      correct: 0
+      explanation: 'Reversible storage means a single leaked key or bug exposes every password.'
+  encryption-and-secrets:
+    prompt: 'Explain what encryption in transit, encryption at rest, and a secrets manager each protect against.'
+    rubric:
+      - 'Transit: reading or changing data on the network'
+      - 'At rest: stolen disks, backups and snapshots'
+      - 'Secrets manager: credentials leaking through code and builds'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Encryption at rest protects data even from bugs in our own application."'
+        - '"Encryption at rest protects data on stolen disks, backups and snapshots."'
+      correct: 0
+      explanation: 'The application reads decrypted data, so its bugs expose data regardless of disk encryption.'
+  least-privilege-and-layers:
+    prompt: 'Explain least privilege and defence in depth with one example each.'
+    rubric:
+      - 'Each user, service and credential gets only what it needs'
+      - 'Several independent layers of control'
+      - 'A concrete example, such as a read-only reporting user'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Use one strong admin credential everywhere so there is only one to protect."'
+        - '"Give each service its own narrow credentials so one leak exposes little."'
+      correct: 0
+      explanation: 'One shared credential turns any single leak into full access.'
+
+capstone:
+  title: 'Secure a new customer billing service'
+  scenario: 'You are adding a billing service behind your API gateway. It stores invoices and card tokens in Postgres, and customers log in with a password.'
+  subskills:
+    [
+      access-control,
+      password-storage,
+      encryption-and-secrets,
+      least-privilege-and-layers,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Where is the check that a customer may download invoice `/invoices/8812`?'
+      options:
+        - 'In the gateway, after the token check'
+        - 'In the billing service, in the query'
+        - 'In the web app, by hiding the link'
+      correct: 1
+      explanation: "Only the billing service knows who owns invoice 8812; filter by the caller's customer ID in the query."
+    - type: numeric
+      prompt: 'Login hashing costs 200 ms per attempt. Peak is 150 logins/s. How many cores does hashing need?'
+      answer: 30
+      unit: 'cores'
+      tolerance: 0.1
+      explanation: 'One core does 5 hashes/s; 150 ÷ 5 = 30 cores.'
+    - type: choice
+      prompt: 'How does the billing service get its database password?'
+      options:
+        - 'From the container image, baked in at build'
+        - 'From a committed environment file in git'
+        - 'From a secrets manager, fetched at run time'
+      correct: 2
+      explanation: 'A secrets manager keeps credentials out of code and images and lets you rotate them without a rebuild.'
+    - type: choice
+      prompt: "What database access should the billing service's credentials have?"
+      options:
+        - 'Only the billing tables it reads and writes'
+        - 'Admin, so migrations and reports always work'
+        - 'The same shared user as every other service'
+      correct: 0
+      explanation: 'Narrow, per-service credentials cap what a compromise of the billing service can reach.'

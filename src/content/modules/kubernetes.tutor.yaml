@@ -1,0 +1,489 @@
+module: kubernetes
+
+subskills:
+  - id: control-loop
+    title: Desired state and control loops
+    sectionAnchor: how-it-works
+    intro: 'You declare what should exist; controllers watch actual state through the API server and act to close the gap. Self-healing, rollouts and scaling are all this one loop.'
+  - id: pods-and-services
+    title: Pods, controllers and Services
+    sectionAnchor: how-it-works
+    intro: 'Pods are disposable and get new IPs. Deployments keep N replicas, StatefulSets give stable identity and storage, DaemonSets run one pod per node. Services give a stable name over the ready pods.'
+  - id: probes
+    title: Liveness, readiness and startup probes
+    sectionAnchor: how-it-works
+    intro: 'Liveness restarts a stuck container; readiness removes a pod from traffic without a restart; startup holds the others off while a slow app boots. Never make liveness depend on shared dependencies.'
+  - id: resources
+    title: Requests, limits and scheduling
+    sectionAnchor: how-it-works
+    intro: 'Requests decide placement; limits cap usage. Over the CPU limit a container is throttled; over memory it is OOMKilled. Pods stay Pending when no node has enough unrequested capacity.'
+  - id: autoscaling
+    title: Pod and node autoscaling
+    sectionAnchor: worked-example
+    intro: 'The HPA sets replicas to ceil(current × metric ÷ target) within tens of seconds; the cluster autoscaler adds nodes for Pending pods, which takes minutes. Keep headroom for the gap.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [control-loop]
+    prompt: 'A Deployment wants 3 replicas and one pod is deleted by hand. What happens?'
+    options:
+      - 'The Deployment shrinks to 2 replicas'
+      - 'A controller creates a replacement pod'
+      - 'Nothing until someone runs a command'
+      - 'The whole Deployment is restarted'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [probes]
+    prompt: 'Which probe should take an overloaded pod out of rotation without restarting it?'
+    options:
+      - 'Startup probe'
+      - 'Liveness probe'
+      - 'Readiness probe'
+      - 'No probe; it must be deleted'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [resources]
+    prompt: 'A container keeps exceeding its memory limit. What happens to it?'
+    options:
+      - 'It is killed and restarted'
+      - 'It is slowed down gradually'
+      - 'Its limit rises to fit usage'
+      - 'It moves to a bigger node'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [autoscaling, resources]
+    prompt: 'The HPA asks for 4 more pods, but they stay Pending for several minutes. Most likely cause?'
+    options:
+      - 'The HPA has not finished its calculation'
+      - 'The image is too large for the registry'
+      - 'The Service has not picked up the pods'
+      - 'No node has room for their requests yet'
+    correct: 3
+
+probes:
+  # --- control-loop ---
+  - id: loop-1
+    subskill: control-loop
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does a declarative model heal failures that a script of start commands would not?'
+    options:
+      - text: 'Scripts cannot start containers on remote machines'
+        misconceptionTag: scripts-local
+        followUp:
+          prompt: 'Is the problem reaching machines, or noticing later drift?'
+          options:
+            - 'Noticing later drift'
+            - 'Reaching machines'
+          correct: 0
+      - text: 'Controllers keep comparing and fixing, not just once'
+      - text: 'Declarative files are checked by a compiler first'
+        misconceptionTag: compiler
+        followUp:
+          prompt: 'Does checking a file help when a node dies an hour later?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone edits a running pod by hand to fix a bug. What happens on the next rollout?'
+      options:
+        - 'The fix is lost; pods follow the declared spec'
+        - 'The fix is kept and copied to the new pods'
+      correct: 0
+      explanation: 'Controllers recreate pods from the declared template. Change the spec, not the running pod.'
+    microExplanation: 'A script acts once. A controller loops forever, so any drift, such as a dead pod or node, is noticed and corrected.'
+    referenceAnchor: how-it-works
+
+  - id: loop-2
+    subskill: control-loop
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'You change a Deployment from 3 to 5 replicas in its YAML and apply it. What happens next?'
+    options:
+      - text: 'The controller creates 2 pods; the scheduler places them'
+      - text: 'You must also start 2 pods by hand on two nodes'
+        misconceptionTag: manual-start
+        followUp:
+          prompt: 'Who acts on the difference between desired and actual state?'
+          options:
+            - 'A controller'
+            - 'You, by hand'
+          correct: 0
+      - text: 'All 3 pods restart and then 5 new ones start'
+        misconceptionTag: restart-all
+        followUp:
+          prompt: 'Does adding replicas require replacing the existing ones?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Applying the change updates desired state; the controller notices 2 missing replicas and creates them.'
+    referenceAnchor: how-it-works
+
+  # --- pods-and-services ---
+  - id: pod-1
+    subskill: pods-and-services
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You need to run a log-collection agent on every node, including new ones. Which controller fits?'
+    options:
+      - text: 'A Deployment with as many replicas as nodes'
+        misconceptionTag: deployment-per-node
+        followUp:
+          prompt: 'Does a Deployment guarantee exactly one pod on each node?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'A StatefulSet, so each copy has its own name'
+        misconceptionTag: sts-per-node
+        followUp:
+          prompt: 'Do log agents need stable names and storage, or one per node?'
+          options:
+            - 'One per node'
+            - 'Stable names'
+          correct: 0
+      - text: 'A DaemonSet, which runs one pod on each node'
+    correct: 2
+    microExplanation: 'DaemonSets place exactly one pod per node and add pods automatically when nodes join.'
+    referenceAnchor: how-it-works
+
+  - id: pod-2
+    subskill: pods-and-services
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our frontend config lists the IPs of the 4 API pods so it can call them directly."'
+    options:
+      - text: 'Pod IPs change whenever pods are replaced'
+      - text: 'Four pods are too few for a frontend to call'
+        misconceptionTag: too-few
+        followUp:
+          prompt: 'Is the problem the count, or that the addresses change?'
+          options:
+            - 'The addresses change'
+            - 'The count'
+          correct: 0
+      - text: 'Pods refuse traffic from other pods by default'
+        misconceptionTag: pods-refuse
+        followUp:
+          prompt: 'Can pods talk to each other without extra rules by default?'
+          options:
+            - 'Yes, by default'
+            - 'No, never'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When would you want DNS to return pod IPs directly?'
+      options:
+        - 'For a headless Service, such as database peers'
+        - 'Never; pod IPs must always stay hidden'
+      correct: 0
+      explanation: 'Headless Services return individual pod IPs, useful when clients must reach a specific member, such as in a StatefulSet.'
+    microExplanation: 'Pods are disposable; their IPs change on every replacement. Call the Service name, which always routes to the current ready pods.'
+    referenceAnchor: how-it-works
+
+  # --- probes ---
+  - id: probe-1
+    subskill: probes
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Our liveness probe fails when Redis is unreachable, so broken pods get restarted."'
+    options:
+      - text: 'The probe should check Redis every second instead'
+        misconceptionTag: probe-frequency
+        followUp:
+          prompt: 'Would checking more often stop the restarts during a Redis outage?'
+          options:
+            - 'No, it would not'
+            - 'Yes, it would'
+          correct: 0
+      - text: 'A Redis outage restarts every pod for nothing'
+      - text: 'Liveness probes can only use TCP, not HTTP'
+        misconceptionTag: tcp-only
+        followUp:
+          prompt: 'Can a liveness probe call an HTTP endpoint?'
+          options:
+            - 'Yes, it can'
+            - 'No, it cannot'
+          correct: 0
+    correct: 1
+    microExplanation: 'All pods share Redis, so its outage fails every liveness probe at once. Restarts cannot fix Redis and throw away warm state. Liveness should check only the process itself.'
+    referenceAnchor: how-it-works
+
+  - id: probe-2
+    subskill: probes
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A Java service takes 90 seconds to warm up. Its liveness probe kills it at 30 seconds, forever. Best fix?'
+    options:
+      - text: 'Raise the liveness timeout to 10 minutes'
+        misconceptionTag: huge-timeout
+        followUp:
+          prompt: 'Would a stuck process then be detected quickly later on?'
+          options:
+            - 'No, it would take 10 minutes'
+            - 'Yes, still quickly'
+          correct: 0
+      - text: 'Add a startup probe that allows the warm-up'
+      - text: 'Remove the liveness probe completely'
+        misconceptionTag: remove-liveness
+        followUp:
+          prompt: 'Who would restart the service if it later hangs?'
+          options:
+            - 'Nobody'
+            - 'The readiness probe'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'During warm-up, should the pod receive traffic?'
+      options:
+        - 'Yes, as soon as the process has started'
+        - 'No; readiness should pass only once warm'
+      correct: 1
+      explanation: 'Readiness keeps traffic away until the app can serve; the startup probe keeps liveness from killing it meanwhile.'
+    microExplanation: 'A startup probe holds liveness and readiness checks until the app has started, so slow boots are allowed without slowing later failure detection.'
+    referenceAnchor: how-it-works
+
+  # --- resources ---
+  - id: res-1
+    subskill: resources
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A node has 7.5 CPU allocatable. Pods request 0.5 CPU each. How many such pods fit, with nothing else on the node?'
+    answer: 15
+    unit: 'pods'
+    tolerance: 0
+    misconceptions:
+      - min: 3
+        max: 4
+        tag: multiplied
+        followUp:
+          prompt: 'Should you multiply or divide capacity by the request?'
+          options:
+            - 'Divide'
+            - 'Multiply'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'What is 7.5 ÷ 0.5?'
+      options:
+        - '15'
+        - '7'
+      correct: 0
+    microExplanation: 'The scheduler fits pods by requests: 7.5 ÷ 0.5 = 15 pods.'
+    referenceAnchor: how-it-works
+
+  - id: res-2
+    subskill: resources
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A pod requests 0.25 CPU but actually uses 2 CPU, with no limit set. Several like it land on one node. What happens?'
+    options:
+      - text: 'The scheduler moves them as soon as usage rises'
+        misconceptionTag: live-rebalance
+        followUp:
+          prompt: 'Does the scheduler place pods by requests or by live usage?'
+          options:
+            - 'By requests'
+            - 'By live usage'
+          correct: 0
+      - text: 'Each is throttled at 0.25 CPU automatically'
+        misconceptionTag: request-is-cap
+        followUp:
+          prompt: 'Is a request a cap, or a guarantee used for placement?'
+          options:
+            - 'A guarantee for placement'
+            - 'A cap'
+          correct: 0
+      - text: 'They crowd the node and slow its other pods'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Should you then set CPU limits equal to requests everywhere?'
+      options:
+        - 'Always; it is the only safe setting'
+        - 'Not always; tight CPU limits add throttling'
+      correct: 1
+      explanation: 'Accurate requests matter most. Tight CPU limits can throttle bursts even when the node is idle; many teams set memory limits but leave CPU limits loose.'
+    microExplanation: 'Placement uses requests, so understated requests overpack nodes; without limits, pods compete for real CPU and slow each other.'
+    referenceAnchor: how-it-works
+
+  # --- autoscaling ---
+  - id: scale-1
+    subskill: autoscaling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'An HPA targets 50% CPU. There are 8 replicas averaging 75%. How many replicas will it ask for?'
+    answer: 12
+    unit: 'replicas'
+    tolerance: 0
+    misconceptions:
+      - min: 5
+        max: 6
+        tag: inverted-ratio
+        followUp:
+          prompt: 'Usage is above target. Should replicas go up or down?'
+          options:
+            - 'Up'
+            - 'Down'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'What is 8 × 75 ÷ 50?'
+      options:
+        - '12'
+        - '16'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Your service is queue-driven and CPU stays low while the backlog grows. What should the HPA scale on?'
+      options:
+        - 'CPU, with a much lower target value'
+        - 'Queue length, as an external metric'
+      correct: 1
+      explanation: 'Scale on the signal that reflects demand. For workers that is usually backlog per replica.'
+    microExplanation: 'Desired = ceil(8 × 75 ÷ 50) = 12 replicas.'
+    referenceAnchor: worked-example
+
+  - id: scale-2
+    subskill: autoscaling
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Traffic doubles in one minute. The HPA reacts fast, yet latency stays high for several minutes. Why?'
+    options:
+      - text: 'New pods wait for new nodes, which take minutes'
+      - text: 'The HPA only checks metrics once every 10 minutes'
+        misconceptionTag: hpa-slow
+        followUp:
+          prompt: 'The HPA reacted fast. What else must happen before pods run?'
+          options:
+            - 'There must be room on nodes'
+            - 'Nothing else'
+          correct: 0
+      - text: 'Services only update their endpoints once an hour'
+        misconceptionTag: service-slow
+        followUp:
+          prompt: 'Do Services add ready pods within seconds?'
+          options:
+            - 'Yes, within seconds'
+            - 'No, hourly'
+          correct: 0
+    correct: 0
+    microExplanation: 'Pod autoscaling is quick only if nodes have room. Otherwise pods are Pending until the cluster autoscaler adds nodes, so keep headroom.'
+    referenceAnchor: worked-example
+
+teachIt:
+  control-loop:
+    prompt: 'Explain in 2–3 sentences how Kubernetes keeps the cluster running as declared.'
+    rubric:
+      - 'You declare desired state through the API server'
+      - 'Controllers compare actual with desired state continuously'
+      - 'They act to close the gap, such as replacing pods'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Kubernetes runs your start commands once, then leaves the pods alone."'
+        - '"Controllers keep comparing actual and desired state and fix any gap."'
+      correct: 0
+      explanation: 'The loop runs continuously; that is what makes healing automatic.'
+  pods-and-services:
+    prompt: 'Explain why callers use Services and which controller fits which workload.'
+    rubric:
+      - 'Pods are disposable and change IP'
+      - 'Services give a stable name over ready pods'
+      - 'Deployment, StatefulSet and DaemonSet each fit a use'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Pod IPs are stable, so callers can store them in config."'
+        - '"Pod IPs change, so callers use the Service name."'
+      correct: 0
+      explanation: 'Replaced pods get new IPs.'
+  probes:
+    prompt: 'Explain liveness, readiness and startup probes, and what liveness should not check.'
+    rubric:
+      - 'Liveness restarts; readiness removes from traffic'
+      - 'Startup protects slow boots'
+      - 'Liveness must not depend on shared dependencies'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Liveness should check the database so broken pods restart."'
+        - '"Liveness should check only that the process itself responds."'
+      correct: 0
+      explanation: 'A shared database outage would restart every pod at once.'
+  resources:
+    prompt: 'Explain requests and limits, and what happens over each limit.'
+    rubric:
+      - 'Requests decide placement'
+      - 'Over the CPU limit: throttled'
+      - 'Over the memory limit: OOMKilled'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The scheduler places pods by their live CPU use, not requests."'
+        - '"The scheduler places pods by their requests, not live usage."'
+      correct: 0
+      explanation: 'Scheduling uses requests; accurate requests matter.'
+  autoscaling:
+    prompt: 'Explain how the HPA picks a replica count and why scaling can still lag.'
+    rubric:
+      - 'ceil(current × metric ÷ target)'
+      - 'Pending pods wait for node autoscaling'
+      - 'Keep headroom; nodes take minutes'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The HPA adds nodes when pods need more room in the cluster."'
+        - '"The HPA adds pods; the cluster autoscaler adds the nodes."'
+      correct: 0
+      explanation: 'The HPA only changes replica counts.'
+
+capstone:
+  title: 'Run a bursty search API on Kubernetes'
+  scenario: 'A search API runs as a Deployment of 10 pods behind a Service. Each pod requests 1 CPU. Traffic doubles every weekday at 9 AM.'
+  subskills: [control-loop, probes, resources, autoscaling]
+  stages:
+    - type: choice
+      prompt: 'The liveness probe hits `/health`, which queries Elasticsearch. Is that safe?'
+      options:
+        - 'Yes; dead search clusters need restarted pods'
+        - 'No; one cluster blip restarts every pod'
+        - 'Yes, as long as the timeout is long enough'
+      correct: 1
+      explanation: 'Liveness should check only the process; a shared dependency failing would restart everything.'
+    - type: numeric
+      prompt: 'The HPA targets 60% CPU. At 9 AM, 10 pods average 96%. How many replicas does it ask for?'
+      answer: 16
+      unit: 'replicas'
+      tolerance: 0
+      explanation: '10 × 96 ÷ 60 = 16.'
+    - type: choice
+      prompt: 'Six new pods stay Pending for 4 minutes every morning. What helps most?'
+      options:
+        - 'Keep spare node capacity, or scale nodes early'
+        - "Lower each pod's CPU request to 0.1"
+        - 'Remove the readiness probe so pods start sooner'
+      correct: 0
+      explanation: 'Pods wait for nodes; headroom or scheduled node scaling closes the gap. Faking requests just overpacks nodes.'
+    - type: choice
+      prompt: 'A node dies at 9:05. What restores the replica count?'
+      options:
+        - 'An on-call engineer recreating the pods'
+        - 'The Deployment controller, via the scheduler'
+        - 'The Service, which starts pods it is missing'
+      correct: 1
+      explanation: 'The controller sees missing replicas and creates them; the scheduler places them on healthy nodes.'

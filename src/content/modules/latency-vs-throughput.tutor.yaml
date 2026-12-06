@@ -1,0 +1,368 @@
+module: latency-vs-throughput
+
+subskills:
+  - id: latency-throughput-bandwidth
+    title: Latency, throughput & bandwidth
+    sectionAnchor: what-it-is
+    intro: "Latency is how long one action takes (ms). Throughput is how many actions complete per second (req/s). Bandwidth is a channel's theoretical ceiling — real throughput is always lower due to overhead and waiting."
+  - id: littles-law
+    title: Little's law & concurrency
+    sectionAnchor: how-it-works
+    intro: "Little's law links concurrency, throughput, and latency: `requests_in_flight = throughput × latency`. Rearranging it lets you compute max throughput from worker slots (`workers / latency`) or size worker pools from target QPS."
+  - id: queueing-and-utilisation
+    title: Queueing & utilisation cliffs
+    sectionAnchor: how-it-works
+    intro: 'As utilisation approaches 100%, waiting time explodes roughly as `latency ≈ service_time / (1 - utilisation)`. Running at 90% busy multiplies latency by 10x compared to service time, which is why fleets target 50-70% utilisation.'
+  - id: tail-latency-and-fanout
+    title: Tail latency (p99) & fan-out
+    sectionAnchor: worked-example
+    intro: 'Averages hide slow requests. When one page fans out to N backends in parallel, it waits for the slowest call: with 20 backends each having a 1% slow rate, `1 - 0.99^20 ≈ 18%` of pages are slow. Hedged requests help cut tail spikes.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [latency-throughput-bandwidth]
+    prompt: 'A service handles 2,000 requests per second, and each request takes 50 ms. Which number is throughput and which is latency?'
+    options:
+      - '2,000/s is latency; 50 ms is throughput'
+      - '2,000/s is throughput; 50 ms is latency'
+      - 'Both are bandwidth'
+      - '50 ms is p99 throughput'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [littles-law]
+    prompt: "Each request takes 100 ms and a server works on 20 requests concurrently. By Little's law, what throughput does it achieve?"
+    options:
+      - '20 req/s'
+      - '100 req/s'
+      - '200 req/s'
+      - '2,000 req/s'
+    correct: 2
+  - id: diag-3
+    difficulty: hard
+    subskills: [queueing-and-utilisation, tail-latency-and-fanout]
+    prompt: 'A web page calls 20 independent microservices in parallel, each with a 1% chance of a slow (p99) response. Roughly what percentage of page loads hit at least one slow backend?'
+    options:
+      - '1%'
+      - '5%'
+      - '18%'
+      - '50%'
+    correct: 2
+
+probes:
+  # --- latency-throughput-bandwidth ---
+  - id: ltb-1
+    subskill: latency-throughput-bandwidth
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'You configure a Kafka producer to batch 100 messages (raising `linger.ms` from 0 to 25 ms) before sending one network request. What is the usual effect?'
+    options:
+      - text: 'Higher throughput, higher latency per individual message (each waits for the batch to fill)'
+      - text: 'Lower throughput, lower latency'
+        misconceptionTag: batch-lowers-throughput
+        followUp:
+          prompt: 'Packing 100 messages into 1 network call amortizes packet overhead. Does that move MORE or FEWER messages per second?'
+          options:
+            - 'More messages per second (higher throughput), at the cost of waiting for the batch (higher latency)'
+            - 'Fewer messages per second'
+          correct: 0
+      - text: 'Higher throughput AND lower latency for every message'
+        misconceptionTag: free-lunch-batching
+        followUp:
+          prompt: 'If the first message in a batch waits 25 ms for 99 more messages to arrive, did its latency go up or down?'
+          options:
+            - 'Up by up to 25 ms'
+            - 'Down'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When is it the RIGHT call to trade higher latency for higher throughput via batching?'
+      options:
+        - 'Background pipelines where no user is waiting on each item (analytics, log shipping, bulk imports, emails)'
+        - 'Real-time chat messages and interactive autocomplete'
+      correct: 0
+      explanation: 'Batch aggressively when nobody waits on single items; keep batches tiny or off (`tcp_nodelay`) for interactive traffic.'
+    microExplanation: "Batching raises throughput by amortizing I/O overhead across many items, while adding batch-fill wait time to each item's latency."
+    referenceAnchor: trade-offs
+
+  - id: ltb-2
+    subskill: latency-throughput-bandwidth
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our server has a 1 Gbps network card, so it can deliver 125 MB/s of application JSON payloads continuously.'"
+    options:
+      - text: '1 Gbps is raw link bandwidth; protocol headers, TCP acks, retransmissions, and queueing keep useful application throughput lower (~100 MB/s)'
+      - text: '1 Gbps is 1,000 MB/s, not 125 MB/s'
+        misconceptionTag: bits-bytes-confused
+        followUp:
+          prompt: '1 byte = 8 bits. What is 1,000 Mbps / 8?'
+          options:
+            - '125 MB/s raw ceiling — and real throughput is lower (~100 MB/s) due to protocol overhead'
+            - '1,000 MB/s'
+          correct: 0
+      - text: 'JSON cannot travel over 1 Gbps Ethernet'
+        misconceptionTag: json-ethernet
+        followUp:
+          prompt: 'Is the issue JSON itself, or the gap between theoretical link bandwidth and achieved throughput?'
+          options:
+            - 'The gap between raw bandwidth and achieved throughput'
+            - 'JSON itself'
+          correct: 0
+    correct: 0
+    microExplanation: 'Bandwidth is the physical ceiling; achieved throughput is always lower because of framing, headers, retransmissions, and waiting.'
+    referenceAnchor: how-it-works
+
+  # --- littles-law ---
+  - id: lit-1
+    subskill: littles-law
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: "An API serves 2,000 requests/s and each request takes 50 ms (0.05 s) end to end. By Little's law, how many requests are in flight at any instant?"
+    answer: 100
+    unit: 'requests'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: "Little's law says `L = throughput × latency`. Multiply 2,000 req/s by 0.05 seconds."
+      options:
+        - '100 requests in flight'
+        - '1,000 requests in flight'
+        - '40 requests in flight'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If 80 requests are in flight across 10 8-core servers (80 cores total), and each request takes 10 ms of CPU plus 10 ms waiting in queue (20 ms total latency), are all 80 cores 100% busy?'
+      options:
+        - 'No — only 40 requests are actively executing on cores (50% CPU busy); the other 40 are waiting in queues'
+        - 'Yes — 80 requests in flight on 80 cores means 100% CPU busy'
+      correct: 0
+      explanation: "Little's law separates total work in system (`throughput × total_latency = 80`) from active service slots (`throughput × service_time = 40`)."
+    microExplanation: "Little's law (`L = λ × W`) gives 2,000/s × 0.05 s = 100 requests in flight, telling you the minimum worker/connection concurrency needed before headroom."
+    referenceAnchor: how-it-works
+
+  - id: lit-2
+    subskill: littles-law
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How can you lower latency AND raise throughput at the same time (without trading one for the other)?'
+    options:
+      - text: "Remove work per request (add an index, cache hot reads, move data to a CDN) — shrinking service time lowers latency AND lets each worker finish more req/s by Little's law"
+      - text: 'Increase batch size to 10,000 items'
+        misconceptionTag: batch-lowers-latency
+        followUp:
+          prompt: 'Does waiting for 10,000 items to fill a batch lower or raise latency?'
+          options:
+            - 'Raises latency — to improve both, you must cut actual service time'
+            - 'Lowers latency'
+          correct: 0
+      - text: 'Push CPU utilisation from 50% to 95%'
+        misconceptionTag: hot-cpu-lowers-latency
+        followUp:
+          prompt: 'What happens to queueing latency as CPU approaches 95%?'
+          options:
+            - 'It explodes upward'
+            - 'It drops'
+          correct: 0
+    correct: 0
+    microExplanation: 'Cutting per-request service time (indexes, caching, cutting round trips) improves both latency and throughput simultaneously.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- queueing-and-utilisation ---
+  - id: qut-1
+    subskill: queueing-and-utilisation
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A server needs 10 ms of CPU per request. Using `average latency ≈ service_time / (1 - utilisation)`, what is the average latency at 90% (0.9) utilisation?'
+    answer: 100
+    unit: 'ms'
+    tolerance: 0.1
+    defaultFollowUp:
+      prompt: 'Plug into `10 ms / (1 - 0.9)`: what is `10 / 0.1`?'
+      options:
+        - '100 ms (10x the service time)'
+        - '19 ms'
+        - '11 ms'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why does latency often spike in production even when average CPU over a 1-minute graph is only 70%?'
+      options:
+        - 'Arrivals are bursty — micro-bursts briefly exceed 100% capacity and build queues, or another shared resource (DB pool, lock, I/O) saturates before CPU'
+        - 'Monitoring tools always underreport CPU by 30%'
+      correct: 0
+      explanation: '1-minute averages hide sub-second arrival bursts and non-CPU resource saturation.'
+    microExplanation: 'At 90% utilisation, `10 ms / (1 - 0.9) = 100 ms` — 5× slower than at 50% busy (20 ms) for less than double the throughput.'
+    referenceAnchor: worked-example
+
+  - id: qut-2
+    subskill: queueing-and-utilisation
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Each 8-core server tops out at 800 req/s, and peak load is 4,000 req/s, so 5 servers will meet our p99 < 100 ms target.'"
+    options:
+      - text: '5 servers run at 100% utilisation at 4,000 req/s, blowing up queueing latency; you need ~9-11 servers (~50-60% busy) plus node-loss headroom'
+      - text: '4,000 / 800 is 8, not 5'
+        misconceptionTag: bad-division
+        followUp:
+          prompt: "4,000 / 800 is 5 — that's the 100%-busy throughput ceiling. What happens to p99 latency at 100% utilisation?"
+          options:
+            - 'Queues grow unboundedly and p99 blows past 100 ms'
+            - 'p99 stays at 10 ms'
+          correct: 0
+      - text: '8 cores can only run 1 request at a time'
+        misconceptionTag: cores-concurrency
+        followUp:
+          prompt: 'Is the flaw core count, or sizing for 100% utilisation with zero latency headroom?'
+          options:
+            - 'Sizing for 100% utilisation with zero headroom'
+            - 'Core count'
+          correct: 0
+    correct: 0
+    microExplanation: 'Never size from the 100% throughput ceiling; target 50–60% utilisation so queueing stays small and add spares for node failure.'
+    referenceAnchor: worked-example
+
+  # --- tail-latency-and-fanout ---
+  - id: tail-1
+    subskill: tail-latency-and-fanout
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'Each of our 10 web servers reported a p99 of 80 ms, 90 ms, ..., so our fleet p99 is simply the average of those 10 p99 numbers.'"
+    options:
+      - text: 'You cannot average percentiles across servers — fleet p99 must be computed from merged latency histograms/distributions'
+      - text: 'p99 is always lower than the average'
+        misconceptionTag: p99-vs-avg
+        followUp:
+          prompt: "Does averaging 10 different servers' p99 values mathematically equal the 99th percentile of all requests combined?"
+          options:
+            - 'No — especially if one hot server gets 50% of traffic or has a huge spike; merge histograms instead'
+            - 'Yes — percentiles average linearly'
+          correct: 0
+      - text: 'Teams should report maximum latency instead of p99'
+        misconceptionTag: max-over-p99
+        followUp:
+          prompt: 'Why do teams target p99/p99.9 instead of the single maximum request?'
+          options:
+            - 'The single worst request is noisy (GC pause, one-off retry); p99/p99.9 gives a stable SLO target'
+            - 'Maximum is impossible to measure'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "In a fan-out to 20 replicas, hedged requests cut tail latency by firing a backup request if the first hasn't replied by p95. Why must you cap hedged requests?"
+      options:
+        - 'Because firing duplicate requests adds extra load (~5% at p95); during an overload, uncapped hedging causes a retry storm that tips the cluster over'
+        - 'Because hedged requests return stale data on every read'
+      correct: 0
+      explanation: "Hedged requests are great for isolated tail stragglers but must be rate-limited/budgeted so they don't amplify an outage."
+    microExplanation: 'Percentiles cannot be averaged across hosts — aggregate via merged histograms (e.g. Prometheus `histogram_quantile`).'
+    referenceAnchor: interview-tips
+
+  - id: tail-2
+    subskill: tail-latency-and-fanout
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A search page fans out in parallel to 100 leaf servers. Each leaf has a 1% chance of a slow (>500 ms) response. Roughly what fraction of user searches take >500 ms?'
+    options:
+      - text: 'About 63% (`1 - 0.99^100`), because the page waits for the slowest of the 100 leaves'
+      - text: 'Still 1%, because the calls run in parallel'
+        misconceptionTag: parallel-hides-tail
+        followUp:
+          prompt: 'Parallel calls finish when the SLOWEST call finishes. What is the probability that ALL 100 independent leaves are fast (`0.99^100`)?'
+          options:
+            - '0.99^100 ≈ 0.37, so ~63% of searches hit at least one slow leaf'
+            - '0.99'
+          correct: 0
+      - text: '100% of searches are slow'
+        misconceptionTag: linear-probability-sum
+        followUp:
+          prompt: "Probabilities multiply, they don't add (`1 - 0.99^100`, not `100 × 1%`). What is `1 - 0.37`?"
+          options:
+            - '~63%'
+            - '100%'
+          correct: 0
+    correct: 0
+    microExplanation: "Fan-out amplifies tail latency exponentially: `1 - 0.99^100 ≈ 63%`. That is why Google's 'The Tail at Scale' uses hedged requests and tight leaf SLOs."
+    referenceAnchor: in-the-real-world
+
+teachIt:
+  latency-throughput-bandwidth:
+    prompt: 'Explain latency, throughput, and bandwidth using a concrete example, and explain how batching trades one for the other.'
+    rubric:
+      - 'Distinguishes latency (time per action), throughput (actions per time), and bandwidth (channel max ceiling)'
+      - 'Notes achieved throughput is always below raw bandwidth due to overhead'
+      - 'Explains batching raises throughput while adding wait latency per item'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Latency is time per request, throughput is completed requests/s (always below raw bandwidth), and batching raises throughput at the cost of higher per-item latency.'
+        - 'Batching always lowers both latency and throughput.'
+        - 'A 1 Gbps link always delivers 125 MB/s of application payload.'
+      correct: 0
+      explanation: 'Batching trades per-item wait time for amortized throughput, and raw bandwidth exceeds useful throughput.'
+  littles-law:
+    prompt: "Explain Little's law in system design terms and show how to use it to size worker concurrency."
+    rubric:
+      - 'States `in_flight = throughput × latency`'
+      - 'Gives a concrete calculation (e.g. 2,000 req/s × 0.05 s = 100 in flight)'
+      - 'Distinguishes total requests in system (waiting + active) from active service slots'
+    flawCheck:
+      prompt: "Which application of Little's law is accurate?"
+      options:
+        - 'At 2,000 req/s and 50 ms latency, ~100 requests are in flight, so you need at least 100 worker slots plus headroom.'
+        - "Little's law says throughput equals latency divided by concurrency."
+        - 'Cutting service time never affects throughput.'
+      correct: 0
+      explanation: '`L = λ × W` -> `2,000 × 0.05 = 100` concurrent requests.'
+  queueing-and-utilisation:
+    prompt: 'Explain why running servers at 90-95% CPU destroys latency even when throughput looks fine.'
+    rubric:
+      - 'Cites the non-linear queueing curve (`latency ≈ service_time / (1 - utilisation)`)'
+      - 'Shows a concrete jump (e.g. 50% -> 2x service time; 90% -> 10x service time)'
+      - 'Recommends sizing fleets for ~50-70% utilisation plus spares'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Queueing latency rises sharply near 100% busy (10x service time at 90%), so production fleets target ~50-70% utilisation.'
+        - 'Latency scales linearly with CPU utilisation all the way to 100%.'
+        - 'Sizing directly from peak 100%-busy capacity keeps p99 low.'
+      correct: 0
+      explanation: 'The `1 / (1 - u)` knee explodes well before 100% busy.'
+  tail-latency-and-fanout:
+    prompt: 'Explain why teams measure p99 instead of averages, how fan-out amplifies tail latency, and one mitigation.'
+    rubric:
+      - 'Explains averages hide slow outliers that hurt users'
+      - 'Shows fan-out math (`1 - 0.99^N`) where a page waits for its slowest backend'
+      - 'Names hedged requests (with load cap) or tighter backend SLOs (p99.9) as mitigations'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Fanning out to 20 backends with 1% slow calls makes ~18% of pages slow; mitigate with tighter leaf SLOs or rate-capped hedged requests, and merge histograms rather than averaging p99s.'
+        - "Fleet p99 is the mean of each server's p99."
+        - 'Parallel fan-out hides slow backends automatically.'
+      correct: 0
+      explanation: 'Parallel fan-out waits for the slowest call, and percentiles must be computed from merged distributions.'
+
+capstone:
+  title: 'Sizing a low-latency search API'
+  scenario: 'A search API takes 10 ms of CPU per request on 8-core servers (800 req/s ceiling per server). Peak load is 4,000 req/s and the SLO is p99 < 100 ms. The page also fans out to 20 parallel backends.'
+  subskills: [littles-law, queueing-and-utilisation, tail-latency-and-fanout]
+  stages:
+    - type: numeric
+      prompt: "At 4,000 req/s and 20 ms average latency (50% busy), how many total requests are in flight across the fleet by Little's law?"
+      answer: 80
+      unit: 'requests'
+      tolerance: 0.05
+      explanation: '4,000 req/s × 0.02 s = 80 requests in flight (40 actively on CPU cores, 40 waiting in queues).'
+    - type: choice
+      prompt: 'How many 8-core servers should you provision (vs. the 5-server throughput ceiling), and how do you protect page p99 across the 20-backend fan-out?'
+      options:
+        - 'Provision ~10-11 servers (~50% busy + node-loss headroom) and use rate-capped hedged requests / tighter backend p99.9 targets for the 20-way fan-out'
+        - 'Provision 5 servers (4,000 / 800) and average their p99 metrics'
+        - 'Add a 500 ms producer batching window in front of the search API'
+      correct: 0
+      explanation: '50% utilisation keeps queueing low while surviving a lost node, and rate-capped hedged requests tame 20-way fan-out tail spikes.'

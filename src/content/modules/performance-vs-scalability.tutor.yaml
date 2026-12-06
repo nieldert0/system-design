@@ -1,0 +1,386 @@
+module: performance-vs-scalability
+
+subskills:
+  - id: perf-vs-scale-diagnosis
+    title: Diagnosing perf vs scale
+    sectionAnchor: what-it-is
+    intro: 'A performance problem is slow even for a single user (inside one request: N+1 queries, missing index, heavy payload). A scalability problem is fast for one user but slows down under load because concurrent requests contend for a shared resource.'
+  - id: vertical-vs-horizontal
+    title: Vertical vs horizontal scaling
+    sectionAnchor: how-it-works
+    intro: 'Vertical scaling (scaling up) buys a bigger machine — simple and great for early databases, but capped and a single point of failure. Horizontal scaling (scaling out) adds stateless copies behind a load balancer for redundancy and growth, moving session/shared state out of server RAM.'
+  - id: amdahls-and-bottlenecks
+    title: Shared bottlenecks & Amdahl's law
+    sectionAnchor: how-it-works
+    intro: "Adding servers only scales linearly until requests hit a shared serial resource (one primary DB, a global lock, a single consumer). By Amdahl's law, if 10% of work is serial, even infinite servers cap speed-up at 10x."
+  - id: fix-perf-before-scale
+    title: Fix performance before scaling
+    sectionAnchor: worked-example
+    intro: 'Making one request 4-6x faster (e.g. eliminating N+1 queries) cuts the number of worker threads and servers needed by the same factor — and lowers load on the shared database before you spend money scaling hardware.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [perf-vs-scale-diagnosis]
+    prompt: 'Checkout takes 3 seconds even at 3 a.m. when only one customer is online. What kind of problem is this?'
+    options:
+      - 'A scalability problem — double the app servers'
+      - 'A performance problem — trace where that single request spends its 3 seconds'
+      - 'A load-balancer routing bug'
+      - 'An availability problem'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [vertical-vs-horizontal]
+    prompt: 'You scale your app from 1 server to 4 servers behind a round-robin load balancer, and users suddenly get randomly logged out on every second click. Why?'
+    options:
+      - 'The database ran out of disk'
+      - "Session state was stored in each server's local RAM instead of a shared store (the servers weren't stateless)"
+      - 'Horizontal scaling requires NoSQL'
+      - 'Round-robin load balancers drop HTTPS cookies'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [amdahls-and-bottlenecks, fix-perf-before-scale]
+    prompt: 'You double app servers from 10 to 20, yet peak throughput rises by only 10% and database CPU sits at 95%. What does this mean?'
+    options:
+      - 'You need 20 more app servers'
+      - 'The shared database is the bottleneck; more app servers only push more concurrent load onto it'
+      - 'The system is scaling linearly'
+      - 'App server memory is leaking'
+    correct: 1
+
+probes:
+  # --- perf-vs-scale-diagnosis ---
+  - id: diag-p1
+    subskill: perf-vs-scale-diagnosis
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'An API answers in 20 ms at 2 a.m., but takes 2.5 seconds during the noon rush. Adding a single-request code profiler shows no slow function in isolation. What kind of problem is this?'
+    options:
+      - text: 'A scalability problem — concurrent requests are saturating a shared resource (CPU, DB connections, lock, or downstream limit)'
+      - text: 'A pure performance problem inside one request'
+        misconceptionTag: perf-vs-scale-swap
+        followUp:
+          prompt: 'At 2 a.m. with one user, the exact same code finishes in 20 ms. Does one request take 2.5 s on its own, or only when many run together?'
+          options:
+            - 'Only when many run together (scalability)'
+            - 'On its own (performance)'
+          correct: 0
+      - text: 'An inevitable consequence of HTTPS'
+        misconceptionTag: unrelated-https
+        followUp:
+          prompt: 'Does HTTPS take 20 ms at 2 a.m. and 2,500 ms at noon?'
+          options:
+            - 'No — load-dependent slowdown points to a shared bottleneck'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Can a single missing database index cause BOTH a performance problem and a scalability problem?'
+      options:
+        - 'Yes — it makes one query slow (performance) AND holds DB connections/CPU longer, exhausting the shared pool much earlier under load (scalability)'
+        - 'No — a problem is strictly one or the other'
+      correct: 0
+      explanation: 'Slow per-request work compounds under load by tying up workers and DB connections longer.'
+    microExplanation: 'Slow alone = performance problem (fix inside the request). Fast alone, slow under load = scalability problem (find the shared resource filling up).'
+    referenceAnchor: what-it-is
+
+  - id: diag-p2
+    subskill: perf-vs-scale-diagnosis
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our checkout page makes 12 sequential 20 ms DB queries per request, so we'll add 10 more app servers to make checkout faster for users.'"
+    options:
+      - text: 'Each request still runs 12 sequential 20 ms queries (240 ms minimum) regardless of how many app servers exist; batching the queries fixes latency'
+      - text: 'App servers cannot talk to a database sequentially'
+        misconceptionTag: seq-impossible
+        followUp:
+          prompt: 'If one server runs 12 sequential 20 ms queries in 240 ms, how fast does a second identical server run those same 12 sequential queries?'
+          options:
+            - 'Still 240 ms — extra servers add concurrency, not single-request speed'
+            - '120 ms'
+          correct: 0
+      - text: 'Adding app servers always reduces DB query count'
+        misconceptionTag: servers-reduce-queries
+        followUp:
+          prompt: 'Does running more copies of the same code change how many SQL queries one request fires?'
+          options:
+            - 'No — each request still fires 12 queries'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Adding servers cannot speed up sequential work inside a single request; fix the N+1 query first.'
+    referenceAnchor: how-it-works
+
+  # --- vertical-vs-horizontal ---
+  - id: vh-1
+    subskill: vertical-vs-horizontal
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: "Your startup's Postgres primary handles 1,500 QPS on a medium instance, needs 3,000 QPS next quarter, and has complex cross-table joins. What is the cleanest first scaling move?"
+    options:
+      - text: 'Scale vertically to a larger instance (plus a connection pooler like PgBouncer) before taking on the complexity of sharding'
+      - text: 'Immediately shard Postgres across 16 nodes'
+        misconceptionTag: premature-sharding
+        followUp:
+          prompt: 'Sharding breaks cross-table joins and is very hard to undo. Does 3,000 QPS exceed what one larger Postgres machine can handle?'
+          options:
+            - 'No — one larger machine handles 3,000 QPS easily and avoids sharding complexity'
+            - 'Yes — Postgres caps out at 2,000 QPS'
+          correct: 0
+      - text: 'Remove the database and store rows in app-server RAM'
+        misconceptionTag: ram-only-db
+        followUp:
+          prompt: 'What happens to user orders if an app server restarts?'
+          options:
+            - "They're lost — durable relational data belongs in the DB"
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If vertical scaling is so simple, why not stay vertical forever for both app servers and databases?'
+      options:
+        - 'Every machine has a hardware ceiling, top-end hardware costs rise super-linearly, and a single machine is a single point of failure'
+        - "Vertical scaling doesn't work on cloud providers"
+      correct: 0
+      explanation: 'Vertical scaling buys simplicity early, while horizontal scaling removes the hardware ceiling and single-node failure risk.'
+    microExplanation: 'Vertical scaling is the right early move for stateful databases with joins; go horizontal when you hit hardware ceilings or need multi-node redundancy.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: vh-2
+    subskill: vertical-vs-horizontal
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: "You auto-scale your stateless app tier from 10 to 80 pods on Kubernetes during a sale, and Postgres suddenly starts rejecting new requests with 'too many clients' even at 40% CPU. Why?"
+    options:
+      - text: 'Each pod opened its own DB connection pool, exhausting Postgres `max_connections`; a connection pooler (like PgBouncer) is needed in front of Postgres'
+      - text: 'Kubernetes pods cannot connect to Postgres'
+        misconceptionTag: k8s-pg
+        followUp:
+          prompt: 'If each of 80 pods opens 20 DB connections, how many total connections hit Postgres?'
+          options:
+            - '1,600 connections — exceeding typical Postgres `max_connections`'
+            - '20 connections'
+          correct: 0
+      - text: 'Horizontal scaling reduced Postgres RAM'
+        misconceptionTag: hpa-reduces-db-ram
+        followUp:
+          prompt: 'In Postgres, each client connection spawns an OS process. What resource ran out at 40% CPU?'
+          options:
+            - 'Connection slots (`max_connections`)'
+            - 'Disk space'
+          correct: 0
+    correct: 0
+    microExplanation: 'Scaling out stateless pods multiplies open DB connections. Put a connection pooler like PgBouncer between the horizontal app tier and Postgres.'
+    referenceAnchor: in-the-real-world
+
+  # --- amdahls-and-bottlenecks ---
+  - id: amd-1
+    subskill: amdahls-and-bottlenecks
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: "By Amdahl's law, if 10% (0.10) of every request must run serially on a single shared lock, what is the maximum possible speed-up even with infinite machines?"
+    answer: 10
+    unit: 'x'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Even if the parallel 90% takes 0 ms with infinite machines, the serial 10% still takes 1/10 of the original time. What is 1 / 0.10?'
+      options:
+        - '10x'
+        - '90x'
+        - '100x'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'In real distributed systems, can adding more servers past a certain point actually make total throughput go DOWN instead of just flattening?'
+      options:
+        - 'Yes — lock contention, cache invalidation chatter, and cross-node coordination overhead can cause retrograde (negative) scaling'
+        - "No — Amdahl's law guarantees throughput never drops"
+      correct: 0
+      explanation: "Amdahl's law is an optimistic upper bound; real coordination overhead (Universal Scalability Law) can actually reduce throughput under heavy contention."
+    microExplanation: "Amdahl's law caps speed-up at `1 / serial_fraction`. With 10% serial work, no amount of hardware can beat 10× — you must eliminate or partition the shared bottleneck."
+    referenceAnchor: how-it-works
+
+  - id: amd-2
+    subskill: amdahls-and-bottlenecks
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'App servers sit at 25% CPU, request latency is 800 ms, and DB CPU is 95%. What is the right diagnosis and next move?'
+    options:
+      - text: 'The shared database is the bottleneck; offload read-heavy queries to read replicas or a cache instead of adding more app servers'
+      - text: 'Add more app servers to bring app CPU down to 10%'
+        misconceptionTag: scale-wrong-tier
+        followUp:
+          prompt: 'App servers are already 75% idle waiting on the database. What happens if you double app servers?'
+          options:
+            - 'They send even more concurrent queries to the 95%-busy DB, making latency worse'
+            - 'Database CPU drops in half'
+          correct: 0
+      - text: 'Disable distributed tracing to save CPU'
+        misconceptionTag: disable-tracing
+        followUp:
+          prompt: 'Where is the 800 ms actually being spent when app CPU is 25% and DB CPU is 95%?'
+          options:
+            - 'Waiting on the saturated database'
+            - 'In the tracing library'
+          correct: 0
+    correct: 0
+    microExplanation: 'Low app CPU + high latency + saturated DB means app workers are blocked waiting on the shared database. Scale or offload the DB tier, not the app tier.'
+    referenceAnchor: worked-example
+
+  # --- fix-perf-before-scale ---
+  - id: fps-1
+    subskill: fix-perf-before-scale
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Each checkout holds an app worker thread for 260 ms (12 sequential 20 ms DB queries + 20 ms app work). You batch those 12 queries into 2 queries, cutting checkout time to 60 ms. What happens to fleet capacity?'
+    options:
+      - text: 'Each worker now serves ~4x more requests/s, slashing required app servers from ~18 down to ~4 and cutting DB query load 6x'
+      - text: 'Required app servers stay at 18 because traffic is still 2,000 req/s'
+        misconceptionTag: latency-independent-capacity
+        followUp:
+          prompt: 'If a worker thread finishes a request in 60 ms instead of 260 ms, how many requests can that single worker handle per second?'
+          options:
+            - '1 / 0.06 ≈ 16/s instead of 1 / 0.26 ≈ 3.8/s — over 4x more per worker'
+            - 'The exact same number'
+          correct: 0
+      - text: 'It doubles the number of app servers needed'
+        misconceptionTag: faster-needs-more-servers
+        followUp:
+          prompt: 'Does finishing work 4x faster require more workers or fewer workers for the same 2,000 req/s?'
+          options:
+            - 'Fewer workers'
+            - 'More workers'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Once you shrink the fleet from 18 servers to 4 servers, why shouldn't you size those 4 servers for 100% utilisation?"
+      options:
+        - 'At 100% utilisation, bursty arrivals build long queues and blow up p99 latency — size for ~50-70% utilisation plus N+1 spares'
+        - 'Because servers crash automatically above 75% CPU'
+      correct: 0
+      explanation: 'Headroom (50-70% target utilisation) keeps queueing delay low and absorbs a failed server.'
+    microExplanation: 'Cutting single-request time frees workers faster and slashes downstream DB queries — fixing performance first makes scaling dramatically cheaper.'
+    referenceAnchor: worked-example
+
+  - id: fps-2
+    subskill: fix-perf-before-scale
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Each server can handle 500 req/s at 100% CPU, and peak traffic is 2,000 req/s, so 4 servers is the right production fleet size.'"
+    options:
+      - text: 'Running at 100% utilisation causes severe queueing and tail latency spikes, and losing 1 server drops capacity below peak — size for ~60% busy plus spares (7-8 servers)'
+      - text: '2,000 / 500 is 5, not 4'
+        misconceptionTag: arithmetic-distractor
+        followUp:
+          prompt: '2,000 / 500 is indeed 4. What happens to latency and redundancy when 4 servers run at 100% utilisation?'
+          options:
+            - 'Queues explode and any single server failure causes an outage'
+            - 'Latency stays flat at 100%'
+          correct: 0
+      - text: 'You should always run 100 servers just in case'
+        misconceptionTag: arbitrary-overprovision
+        followUp:
+          prompt: 'What is the standard target utilisation range that balances cost and tail latency?'
+          options:
+            - '50-70% utilisation plus N+1 (or AZ) headroom'
+            - '2% utilisation'
+          correct: 0
+    correct: 0
+    microExplanation: 'Never size from 100% capacity. Target 50–70% utilisation for predictable tail latency and add spares to survive node failure.'
+    referenceAnchor: interview-tips
+
+teachIt:
+  perf-vs-scale-diagnosis:
+    prompt: 'Explain how to tell a performance problem from a scalability problem, and why confusing them wastes money.'
+    rubric:
+      - 'Defines performance (slow for 1 user) vs scalability (fast for 1 user, slow under load)'
+      - 'Explains that adding servers cannot fix single-request sequential work'
+      - 'Notes that tracing/profiling isolates per-request vs shared-resource bottlenecks'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Slow for one user is a performance problem (fix inside the request); fast for one user but slow under load is a scalability problem (relieve the shared bottleneck).'
+        - 'Adding more app servers always fixes a 3-second single-user query.'
+        - 'Scalability means a system never needs more hardware.'
+      correct: 0
+      explanation: 'Adding servers adds concurrency, not single-request speed.'
+  vertical-vs-horizontal:
+    prompt: 'Explain vertical vs horizontal scaling, including what makes an app tier horizontally scalable and when vertical scaling is the better choice.'
+    rubric:
+      - 'Contrasts scaling up (bigger machine, simple, capped, SPOF) with scaling out (stateless copies behind LB, redundant)'
+      - 'Notes that horizontal scaling requires moving local session/file state to shared stores'
+      - 'Explains vertical scaling is often right early for relational DBs to avoid premature sharding'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - 'Scale up early for hard-to-split stateful DBs; scale out stateless app tiers behind a load balancer once session state lives in a shared store.'
+        - 'Horizontal scaling works even when user sessions stay in local app-server RAM.'
+        - 'Vertical scaling removes single points of failure.'
+      correct: 0
+      explanation: 'Stateless servers enable horizontal scaling; vertical scaling still leaves one machine as a SPOF.'
+  amdahls-and-bottlenecks:
+    prompt: "Explain why adding machines stops scaling linearly in real systems, using Amdahl's law and a concrete bottleneck example."
+    rubric:
+      - "States Amdahl's law: serial work caps maximum speed-up at 1 / serial_fraction"
+      - 'Gives a concrete shared bottleneck (primary DB, global lock, single consumer, connection limit)'
+      - 'Explains scaling one tier moves the bottleneck to the next shared tier'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - "If 10% of work runs on one shared resource, Amdahl's law caps speed-up at 10x regardless of how many app servers you add; you must relieve or partition the shared resource."
+        - 'Doubling app servers always doubles throughput even when the database is at 95% CPU.'
+        - "Amdahl's law says horizontal scaling is impossible."
+      correct: 0
+      explanation: 'Shared serial bottlenecks cap scaling until you cache, replicate, or shard them.'
+  fix-perf-before-scale:
+    prompt: 'Explain why engineers fix single-request performance before scaling out, and why production fleets target 50-70% utilisation.'
+    rubric:
+      - 'Shows that cutting per-request latency frees worker threads faster, reducing required server count'
+      - 'Notes fixing N+1 queries also cuts load on the shared database'
+      - 'Explains 50-70% utilisation leaves headroom for bursts and node failure without tail-latency spikes'
+    flawCheck:
+      prompt: 'Which advice is accurate?'
+      options:
+        - 'Fix per-request inefficiencies (like N+1 queries) first to shrink fleet and DB load, then size servers for ~50-70% utilisation plus spares.'
+        - 'Size production servers for 100% utilisation so no CPU goes unused.'
+        - 'Always scale out hardware before profiling slow queries.'
+      correct: 0
+      explanation: 'Performance fixes compound when you scale, and headroom protects tail latency.'
+
+capstone:
+  title: 'Rescuing a flash-sale checkout'
+  scenario: 'Checkout needs 2,000 req/s at peak. Currently 10 stateless app servers (50 workers each) take 260 ms per checkout (12 sequential 20 ms DB queries + 20 ms app work). The single DB caps at 3,000 queries/s.'
+  subskills:
+    [perf-vs-scale-diagnosis, fix-perf-before-scale, amdahls-and-bottlenecks]
+  stages:
+    - type: choice
+      prompt: 'What is the highest-leverage first move before buying more app servers?'
+      options:
+        - 'Batch the 12 sequential DB queries into 2 queries (cutting checkout to ~60 ms), which cuts both app-worker hold time and DB query volume'
+        - 'Double the app fleet to 20 servers immediately'
+        - 'Move sessions into app-server local memory'
+      correct: 0
+      explanation: 'Fixing the N+1 performance problem cuts per-request latency >4x and DB queries 6x.'
+    - type: numeric
+      prompt: 'After batching to 2 queries per checkout, how many total queries/s hit the database at 2,000 checkouts/s?'
+      answer: 4000
+      unit: 'queries/s'
+      tolerance: 0.05
+      explanation: '2 queries × 2,000 checkouts/s = 4,000 queries/s, which exceeds the 3,000/s DB ceiling — exposing the next bottleneck.'
+    - type: choice
+      prompt: 'Since 80% of those 4,000 queries/s are stock/product reads that tolerate 1-2 s staleness, how do you fix the 3,000/s DB ceiling?'
+      options:
+        - 'Offload the 80% reads to read replicas and a cache, leaving the primary with ~800 writes/fresh reads per second'
+        - 'Add 10 more app servers'
+        - 'Shard the checkout table across 64 databases today'
+      correct: 0
+      explanation: 'Caching + read replicas drop primary load from 4,000/s to ~800/s without premature write sharding.'

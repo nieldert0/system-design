@@ -1,6 +1,7 @@
 ---
 slug: real-time
 title: 'Real-time: polling, SSE and WebSockets'
+socratic: true
 section: networking
 readFirst:
   - http-https-tls
@@ -108,6 +109,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import RealTimeLanesFlow from '#lib/diagrams/RealTimeLanesFlow.svelte';
 </script>
 
@@ -140,12 +144,62 @@ A WebSocket starts as an HTTP request with an `Upgrade: websocket` header. The s
 
 <RealTimeLanesFlow />
 
+<SocraticStep
+label="Choose the transport and catch the browser trap"
+prompt="You are building an AI assistant web app that streams generated tokens from the server to the browser as they are produced. Users submit prompts every 20–30 seconds via normal clicks. A teammate proposes SSE over HTTP/1.1 because it is simpler than WebSockets, but during QA testers complain that opening 7 browser tabs freezes the entire app. What is the cleanest fix?"
+options={[
+'Serve the SSE stream over HTTP/2 so every tab shares one multiplexed connection, and keep prompts as ordinary POST requests',
+'Poll for new tokens every 50 ms with short requests, so each connection is released before the next tab needs it',
+'Lower the server keep-alive timeout so idle SSE streams close sooner and free connection slots for new tabs'
+]}
+correct={0}
+nudge="Why did tab #7 freeze on HTTP/1.1? Remember the browser's per-origin connection cap (~6 sockets) — and which newer HTTP version removes that cap without forcing you to rewrite the transport into stateful WebSockets?"
+devilsAdvocate={{
+		prompt: 'Why not just use WebSockets for AI token streaming anyway so you never have to think about HTTP/1.1 connection limits?',
+		options: [
+			'You can, but WebSockets need upgrade-aware proxies and your own reconnect logic; SSE over HTTP/2 gets reconnects and plain load balancing free',
+			'Browsers block WebSockets on HTTPS pages unless the page first sends a special permissions-policy header'
+		],
+		correct: 0,
+		note: 'Match protocol complexity to traffic shape: one-way server push + occasional client POSTs is SSE over HTTP/2 territory; high-frequency bidirectional messaging is WebSocket territory.'
+	}}
+>
+
+One-way server streaming (AI tokens, live feeds, build logs, notifications) paired with occasional client `POST` requests is the textbook sweet spot for **SSE over HTTP/2** (and disabling proxy buffering with `X-Accel-Buffering: no`). Save **WebSockets** for genuinely bidirectional, high-frequency, or binary streams.
+
+</SocraticStep>
+
 ### Scaling long-lived connections
 
 Every open SSE or WebSocket connection is pinned to one server process. That creates two problems.
 
 1. **Routing a message to a user.** The message for Alice is produced by some backend service, but Alice's connection lives on connection server 17. The usual answer is a <Term id="pub-sub">pub/sub</Term> layer: each connection server subscribes to the channels for the users connected to it (or to shared topic channels), and any backend publishes to the channel. See [Pub/sub and event streaming](/modules/pub-sub-and-event-streaming).
 2. **Connections are state.** Deploys and crashes drop thousands of connections at once, and load balancers spread *new* connections well but cannot move existing ones. So you need client reconnects with backoff, a way to replay missed messages, and graceful draining (stop accepting new connections, ask clients to reconnect elsewhere, then shut down). Some systems also use <Term id="sticky-session">sticky sessions</Term> so a long-polling client keeps hitting the same server.
+
+<SocraticStep
+label="Debug the cross-server message drop and deploy storm"
+prompt="Your chat app grows to 4 WebSocket servers behind an L7 load balancer. Alice connects to Server 1 and Bob connects to Server 2. Right now each server keeps an in-memory map `roomId -> localSockets` and broadcasts messages only to its own map. Two bugs hit in production: (1) Bob never sees Alice's messages, and (2) whenever you restart Server 1 for a deploy, all 50,000 clients reconnect at the exact same millisecond and knock over your Auth service. What fixes both?"
+options={[
+'Add a pub/sub backplane so servers fan messages out across the fleet, and jittered backoff so reconnects spread over time',
+'Turn on sticky sessions so a whole room lands on one server, and stagger deploys so restarts happen one at a time',
+'Raise the load balancer idle timeout to 24 hours so connections survive deploys and clients never reconnect'
+]}
+correct={0}
+nudge="Sticky sessions keep _one_ user on the same server across requests, but they cannot put _every_ user in a million-person chat onto one server. How do servers exchange events, and how do you break synchronized reconnects?"
+devilsAdvocate={{
+		prompt: 'If you use Redis Pub/Sub to fan out messages across servers, what happens to messages sent during the 8 seconds while Bob is reconnecting in a subway tunnel?',
+		options: [
+			'Pub/Sub drops messages for subscribers who are offline, so you also need a durable store and replay from a cursor on reconnect',
+			'Redis keeps each channel’s recent messages in memory, so Bob gets the missed ones when he resubscribes'
+		],
+		correct: 0,
+		note: 'Never confuse a live fan-out bus (ephemeral delivery) with a durable event log (catch-up after disconnect).'
+	}}
+>
+
+Stateful connection fleets always need three companions: a **pub/sub bus** for cross-server fan-out, a **durable cursor/log** for missed-message catch-up, and **jittered exponential backoff** (plus graceful server draining) to prevent a reconnect <Term id="thundering-herd">thundering herd</Term> during deploys or crashes.
+
+</SocraticStep>
 
 ## Worked example
 
@@ -154,6 +208,15 @@ A messaging app has **1 million users online**, the same fan-out problem [a chat
 **Step 1, short polling every 5 seconds.** Each user sends 12 requests a minute, so the servers handle 1,000,000 ÷ 5 = **200,000 requests a second**. Only one poll in 12 finds a message, so about **92%** of responses are empty. Say 400 bytes of headers on the request and another 400 on the response, so 200,000 × 800 bytes ≈ **160 MB/s** of header overhead, and every request authenticates the user and checks storage. Average delay is 2.5 seconds, worst case 5. Polling every second would cut delay but quintuple the load to 1 million requests a second.
 
 **Step 2, long polling.** Each client keeps one request parked. A request completes when a message arrives (about once a minute) or after a 30-second timeout (twice a minute at most), so roughly **two requests a minute per user**: about 33,000 requests a second, a sixth of short polling, with delivery in well under a second. But the server now holds 1 million parked requests at any moment.
+
+<Checkpoint
+	prompt="With WebSockets, 1 million connected users each receive about one message a minute. Roughly how many messages a second flow down to clients?"
+	answer={16700}
+	unit="messages/s"
+	tolerance={0.05}
+	nudge="One message per user per minute: divide the users by the seconds in a minute."
+	explanation="1,000,000 ÷ 60 ≈ 16,700 messages a second, against 200,000 requests a second for 5-second short polling."
+/>
 
 **Step 3, WebSockets.** One connection per user, 1 million concurrent connections, and almost no requests: messages flow down at 1,000,000 ÷ 60 ≈ **16,700 messages a second**, each a few bytes of framing plus the payload. Heartbeats every 30 seconds add about 33,000 tiny frames a second. How many servers? An event-driven server (Node.js, Go, Erlang) can hold around **100,000 idle connections** comfortably, with memory per connection of tens of kilobytes for TCP buffers and app state. 1 million ÷ 100,000 = **10 connection servers**, plus headroom, say 15. Raise the file-descriptor limit on each, since every connection is one <Term id="file-descriptor">file descriptor</Term>.
 
@@ -198,19 +261,35 @@ A messaging app has **1 million users online**, the same fan-out problem [a chat
 
 ### How do you send a message to a user connected to a different server?
 
+<FollowUpProbe>
+
 Keep a mapping from user to connection server, or simpler, have each connection server subscribe to a pub/sub channel per connected user or per room (Redis pub/sub, NATS or Kafka). The service that produces the message publishes to the channel, and only servers with subscribers receive it.
+
+</FollowUpProbe>
 
 ### How do you guarantee a user does not miss messages?
 
+<FollowUpProbe>
+
 Store every message durably with an increasing id before pushing it. The client remembers the last id it saw and, on reconnect, asks for everything after it. The push is then just a fast path; correctness comes from the store. SSE's `Last-Event-ID` header does exactly this.
+
+</FollowUpProbe>
 
 ### How do you show who is online (presence)?
 
+<FollowUpProbe>
+
 Each connection server records "user X is connected" with a short expiry in a shared store such as Redis, refreshed by heartbeats. When the connection drops, the entry expires within seconds. Broadcast presence changes only to the user's contacts, since fanning out every change to everyone is the expensive part.
+
+</FollowUpProbe>
 
 ### Why not use WebSockets for everything?
 
+<FollowUpProbe>
+
 They need stateful servers, long idle timeouts on every proxy, custom reconnect logic, and bypass HTTP caching. For request/response APIs, plain HTTP is simpler and cacheable. Use WebSockets where frequent two-way messages justify the cost.
+
+</FollowUpProbe>
 
 ## Go deeper
 

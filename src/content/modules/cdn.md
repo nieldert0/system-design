@@ -1,6 +1,7 @@
 ---
 slug: cdn
 title: Content delivery networks
+socratic: true
 section: edge
 readFirst:
   - dns
@@ -104,6 +105,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CdnPullFlow from '#lib/diagrams/CdnPullFlow.svelte';
 </script>
 
@@ -163,6 +166,15 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 
 **Step 2, a CDN at a 90% byte <Term id="hit-ratio">hit ratio</Term>.** 900 TB is served from edges and **100 TB** comes from the origin. Origin egress drops 10x. CDN delivery is priced per GB too, often lower at volume, so the bill shifts rather than vanishes, but origin servers and bandwidth now only need to handle a tenth of the load. Users fetch from a PoP 10-30 ms away.
 
+<Checkpoint
+	prompt="At a 90% byte hit ratio the origin sends 100 TB a month. If the hit ratio rises to 98%, how many TB a month does the origin send?"
+	answer={20}
+	unit="TB"
+	tolerance={0.05}
+	nudge="The origin serves the misses, not the hits. What fraction of the 1,000 TB is a miss at 98%?"
+	explanation="2% of 1,000 TB = 20 TB, a 5× cut, even though the hit ratio only moved 8 points."
+/>
+
 **Step 3, raising the hit ratio to 98%.** You find that the player adds a random `?session=` parameter to every segment URL, so the CDN treats each user's request as a different cache key. Dropping that parameter from the key, and adding an origin shield, raises the byte hit ratio to 98%. Origin traffic falls from 100 TB to **20 TB**, another 5x. As with any cache, the origin sees the *miss* ratio, so going from 10% to 2% misses is a 5x cut, even though the hit ratio only moved 8 points. See the same arithmetic in [Cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
 **Step 4, a popular segment expires.** A trending video's first segment is cached at 300 edges with a 60 s TTL and gets 50,000 requests/s globally. Without a shield, every edge misses at the same moment, and the origin sees up to **300 requests** for one file, plus more while each fetch is in flight. With a shield that coalesces misses, the origin sees **one**. With `stale-while-revalidate=30`, users do not even wait for that one; they get the old copy while it refreshes.
@@ -208,19 +220,35 @@ A video-heavy site serves **1 PB a month** (1,000 TB) of images and video segmen
 
 ### Can a CDN help with dynamic, uncacheable APIs?
 
+<FollowUpProbe>
+
 Yes, but not by caching. The edge terminates TCP and TLS close to the user, which cuts the two or three long round trips of a new connection to short ones, then forwards the request to the origin over a connection that is already open and on a well-run path. That often saves 100 ms or more for distant users. Some responses can also be cached for a second or two ("microcaching"), which flattens spikes on popular endpoints.
+
+</FollowUpProbe>
 
 ### How do you serve private content, such as paid videos, through a CDN?
 
+<FollowUpProbe>
+
 Use signed URLs or signed cookies. Your application issues a URL with an expiry time and a signature made with a key the CDN knows. The edge checks the signature and expiry before serving, so the file can still be cached and shared across users at the edge while only people with a valid link can fetch it.
+
+</FollowUpProbe>
 
 ### How do you invalidate content when the URL cannot change?
 
+<FollowUpProbe>
+
 Purge it by path, or tag responses with a key (Fastly surrogate keys, Cloudflare cache tags) and purge the tag when the underlying data changes. Pair this with a modest TTL as a safety net in case a purge is missed, and `stale-while-revalidate` so users never wait on the refresh.
+
+</FollowUpProbe>
 
 ### What happens if the CDN goes down?
 
+<FollowUpProbe>
+
 If DNS points straight at the CDN, users cannot reach the site. Large sites keep DNS records with short TTLs so they can switch to a second CDN or to the origin, and make sure the origin could survive at least part of the traffic. A CDN can also be told to serve stale content when the origin is down (`stale-if-error`), which protects you from the opposite failure, one form of the graceful degradation [availability patterns](/modules/availability-patterns) cover.
+
+</FollowUpProbe>
 
 ## Go deeper
 

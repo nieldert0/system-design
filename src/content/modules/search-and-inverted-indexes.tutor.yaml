@@ -1,0 +1,383 @@
+module: search-and-inverted-indexes
+
+subskills:
+  - id: inverted-index-and-analysis
+    title: Inverted indexes, tokenization & posting lists
+    sectionAnchor: how-it-works
+    intro: 'An inverted index maps each normalized term to a sorted posting list of document IDs, term frequencies, and positions. Text passes through character filters, tokenizers, and token filters (lowercasing, stemming) so queries match documents in milliseconds without full table scans.'
+  - id: bm25-and-relevance
+    title: BM25 scoring & two-stage ranking
+    sectionAnchor: how-it-works
+    intro: 'Okapi BM25 improves on raw TF-IDF by adding term-frequency saturation (diminishing returns for repeated words) and document-length normalization (preventing long pages from dominating). Production search pairs fast BM25/vector retrieval with a second-stage reranker.'
+  - id: immutable-segments-and-nrt
+    title: Immutable Lucene segments & NRT indexing
+    sectionAnchor: how-it-works
+    intro: 'Lucene avoids expensive in-place disk updates by buffering writes in memory + translog and flushing immutable segments on a periodic refresh (~1 s), making search near real-time (NRT). Deletes use bitmaps and background merges compact segments and reclaim space.'
+  - id: distributed-scatter-gather
+    title: Distributed sharding, query-then-fetch & pagination
+    sectionAnchor: worked-example
+    intro: 'Distributed search splits an index into 20-50 GB shards and executes Query-then-Fetch (scatter for local top-K docIds/scores, then fetch only winning bodies). Avoid deep `from + size` pagination by using `search_after`, and use custom routing when queries are tenant-scoped.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [inverted-index-and-analysis]
+    prompt: "Why does a relational B-tree index struggle with `WHERE body LIKE '%consensus%'` compared to an inverted index?"
+    options:
+      - 'A leading wildcard prevents B-tree prefix lookup (forcing a full table scan) and B-trees lack tokenization, stemming, and relevance ranking'
+      - 'B-trees cannot store UTF-8 strings'
+      - 'Inverted indexes scan every row sequentially'
+      - 'B-trees do not support `WHERE` clauses'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [bm25-and-relevance, immutable-segments-and-nrt]
+    prompt: 'A newly indexed document is acknowledged by Elasticsearch, yet a search 100 ms later does not return it; 1.2 seconds later it appears. Why?'
+    options:
+      - 'Writes go to an in-memory buffer + translog and only become searchable after the periodic refresh (~1 s default) creates an immutable Lucene segment in the OS page cache'
+      - 'The document was lost and re-sent by DNS'
+      - 'BM25 hides new documents for 1 second by design'
+      - 'Elasticsearch waits for a daily batch job'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [distributed-scatter-gather]
+    prompt: 'A user requests `from: 10000, size: 10` on a 12-shard search index. How many `(docId, score)` candidates must the coordinator receive and merge across all shards for this single request?'
+    options:
+      - '10'
+      - '120'
+      - '120,120 (10,010 from each of the 12 shards)'
+      - '10,000'
+    correct: 2
+
+probes:
+  # --- inverted-index-and-analysis ---
+  - id: ii-1
+    subskill: inverted-index-and-analysis
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our indexer applies English stemming (`running` -> `run`) at write time, and our query endpoint sends the raw unstemmed query string directly against the term dictionary — yet searching for `running` returns 0 hits.'"
+    options:
+      - text: 'Analyzer mismatch: the dictionary only contains the stemmed token `run`, so querying raw `running` without the same stemmer misses every document'
+      - text: 'Inverted indexes cannot store verbs'
+        misconceptionTag: no-verbs
+        followUp:
+          prompt: 'If the index stored the stemmed token `run`, what token must the query analyzer produce for `running` to match it?'
+          options:
+            - '`run` — query-time analysis must match index-time tokenization/stemming'
+            - '`running` unchanged'
+          correct: 0
+      - text: 'Posting lists only work on numbers'
+        misconceptionTag: posting-numbers-only
+        followUp:
+          prompt: 'The posting list stores numeric docIds, while the term dictionary stores normalized text tokens. Why did `running` miss `run`?'
+          options:
+            - 'Because the query was not stemmed to `run` like the indexed text'
+            - 'Because text cannot be indexed'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you want to support exact phrase queries like `"leader election"` (not just documents containing both words anywhere), what extra data must the inverted index store beyond `(docId, termFreq)`?'
+      options:
+        - 'Word positions in each posting list entry so the engine can verify `pos(election) == pos(leader) + 1`'
+        - 'Nothing — `docId` alone proves two words are adjacent'
+      correct: 0
+      explanation: 'Storing token positions enables exact phrase and proximity queries (`NEAR/k`) at the cost of a larger index.'
+    microExplanation: 'Index-time and query-time analyzers must produce compatible tokens; storing positions in posting lists enables phrase queries.'
+    referenceAnchor: how-it-works
+
+  - id: ii-2
+    subskill: inverted-index-and-analysis
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'In an `AND` query combining a rare term (`fencing`, 400 docs) and a common term (`system`, 4,000,000 docs), how does an inverted index intersect their posting lists without scanning all 4,000,000 entries?'
+    options:
+      - text: 'Both posting lists are sorted by `docId` and include skip pointers, so the engine iterates the rare 400-doc list and skips directly ahead in the 4M-doc list'
+      - text: 'It loads all 4,000,000 full JSON documents into RAM and runs regex'
+        misconceptionTag: full-json-scan
+        followUp:
+          prompt: 'Posting lists are sorted arrays of integer `docId`s with skip pointers. Which list should drive the intersection?'
+          options:
+            - 'Drive from the smallest list (400 docs) and use skip pointers to jump over irrelevant ranges in the 4M list'
+            - 'Scan all 4M full documents'
+          correct: 0
+      - text: 'It ignores the rare term and only returns the common term'
+        misconceptionTag: ignore-rare-term
+        followUp:
+          prompt: 'An `AND` query requires both terms. How do sorted `docId` lists with skip pointers make intersecting 400 vs. 4,000,000 fast?'
+          options:
+            - 'By stepping through the 400 `docId`s and jumping straight to matching IDs in the larger list'
+            - 'By dropping one term'
+          correct: 0
+    correct: 0
+    microExplanation: 'Sorted delta-encoded posting lists with skip pointers let rare terms drive intersections, skipping millions of non-matching docIds.'
+    referenceAnchor: how-it-works
+
+  # --- bm25-and-relevance ---
+  - id: bm-1
+    subskill: bm25-and-relevance
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "A search prototype ranks documents by raw `TF × IDF`. A 5,000-word spam page that repeats `'shoes'` 60 times beats a 100-word official `'Running Shoes'` product page that mentions `'shoes'` twice. Which two BM25 mechanisms fix this?"
+    options:
+      - text: 'Term-frequency saturation (`k1`, diminishing returns for repeated mentions) and document-length normalization (`b`, penalizing bloated pages relative to average length)'
+      - text: 'Sorting results alphabetically by URL'
+        misconceptionTag: alpha-sort
+        followUp:
+          prompt: "Why did repeating `'shoes'` 60 times in a 5,000-word page win under raw TF-IDF?"
+          options:
+            - 'Raw TF grows linearly without bound and ignores document length; BM25 adds TF saturation and length normalization'
+            - 'Because TF-IDF only counts titles'
+          correct: 0
+      - text: 'Dropping `IDF` so common words score highest'
+        misconceptionTag: drop-idf
+        followUp:
+          prompt: 'IDF already downweights common words across the corpus. What controls repeated occurrences *within* one long document?'
+          options:
+            - 'BM25 term-frequency saturation (`k1`) and length normalization (`b`)'
+            - 'Removing IDF'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "When a user searches `'affordable lightweight laptop'`, a great product titled `'Budget Ultrabook 13-inch'` gets a BM25 score of 0. Why, and how do modern systems solve this?"
+      options:
+        - 'BM25 is purely lexical (exact/stemmed token overlap) and misses semantic synonyms; hybrid search pairs BM25 with dense vector search (HNSW) and combines results via Reciprocal Rank Fusion (RRF)'
+        - 'BM25 cannot index product titles'
+      correct: 0
+      explanation: 'Hybrid search gets exact SKU/keyword precision from BM25 and semantic recall from dense vector embeddings.'
+    microExplanation: 'BM25 fixes raw TF-IDF via term-frequency saturation (`k1`) and length normalization (`b`), and pairs well with vector search for semantic recall.'
+    referenceAnchor: how-it-works
+
+  - id: bm-2
+    subskill: bm25-and-relevance
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Why does an e-commerce search engine usually run BM25 to fetch the top 200 candidates first, and only then run a neural / gradient-boosted Learning-to-Rank (LTR) model?'
+    options:
+      - text: 'Running a heavy ML model over 10 million products per query would blow the latency budget; BM25 narrows 10M docs to ~200 strong candidates in a few ms so the reranker can apply CTR, conversion, and personalization features cheaply'
+      - text: 'Because ML models can only read inverted indexes directly'
+        misconceptionTag: ml-reads-inverted
+        followUp:
+          prompt: 'Think about latency at 10M products: is it faster to run a neural ranker on 10,000,000 docs or on the top 200 candidates returned by BM25?'
+          options:
+            - 'Top 200 candidates — two-stage retrieval keeps p99 latency low while maximizing ranking quality'
+            - 'All 10,000,000 docs'
+          correct: 0
+      - text: "Because BM25 already knows each user's purchase history"
+        misconceptionTag: bm25-personalization
+        followUp:
+          prompt: 'BM25 only sees text statistics (TF, IDF, doc length). Where do click-through rate, stock status, and personalization enter?'
+          options:
+            - 'In the second-stage reranker operating on the top ~200 BM25 candidates'
+            - "Inside BM25's IDF formula"
+          correct: 0
+    correct: 0
+    microExplanation: 'Two-stage retrieval (fast BM25/vector candidate generation -> rich ML reranking on top ~200 hits) balances millisecond latency with high relevance.'
+    referenceAnchor: in-the-real-world
+
+  # --- immutable-segments-and-nrt ---
+  - id: is-1
+    subskill: immutable-segments-and-nrt
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does Lucene write new documents into small **immutable segments** and merge them in the background instead of updating one giant inverted index file in place?'
+    options:
+      - text: 'A single document touches dozens of compressed posting lists across disk; immutable segments turn random writes into fast sequential flushes, let the OS page cache hold segments safely without locks, and let background merges purge deletes'
+      - text: 'Operating systems forbid modifying files on SSDs'
+        misconceptionTag: os-forbids-modify
+        followUp:
+          prompt: 'If a 500-word document is added, it updates 300+ different posting lists. Is random in-place rewriting of compressed bit-packed lists fast, or is flushing a new immutable segment faster?'
+          options:
+            - 'Flushing a new immutable segment sequentially is far faster and lock-free for readers'
+            - 'Random in-place rewrites are faster'
+          correct: 0
+      - text: 'Because inverted indexes never support deletes'
+        misconceptionTag: no-deletes
+        followUp:
+          prompt: 'Lucene DOES support deletes — using a `.del` bitmap that filters out deleted docIds until a background segment merge physically removes them. Why keep segments immutable?'
+          options:
+            - 'To avoid expensive random in-place rewrites of compressed posting lists and simplify caching/concurrency'
+            - 'Because deletes are impossible'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If an engineer sets `refresh_interval: 10ms` so every write is searchable almost instantly, what breaks under heavy write traffic?'
+      options:
+        - 'Lucene creates thousands of tiny segments per minute, thrashing CPU and disk I/O in constant segment merges and degrading search latency'
+        - 'Documents become invisible permanently'
+      correct: 0
+      explanation: 'Keep `refresh_interval` at 1 s (or 30 s during bulk loads); forcing instant refreshes defeats the batching that makes NRT fast.'
+    microExplanation: 'Immutable segments convert random posting-list updates into sequential flushes, with `.del` bitmaps and background merges handling deletes.'
+    referenceAnchor: how-it-works
+
+  - id: is-2
+    subskill: immutable-segments-and-nrt
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A node acknowledges a document write, puts it in the in-memory indexing buffer and fsyncs the **translog**, and crashes 300 ms later — *before* the 1-second refresh created a Lucene segment. What happens on recovery?'
+    options:
+      - text: 'The write is NOT lost: on restart, the shard replays the uncommitted operations from the durable translog to rebuild the segment'
+      - text: 'The document is permanently lost because no segment was flushed'
+        misconceptionTag: lost-before-refresh
+        followUp:
+          prompt: 'Why did Elasticsearch write the document to the **translog** (write-ahead log) before acknowledging the client?'
+          options:
+            - 'To guarantee durability across crashes before segments are flushed to disk'
+            - 'Only for debugging logs'
+          correct: 0
+      - text: 'The entire index must be deleted'
+        misconceptionTag: delete-entire-index
+        followUp:
+          prompt: 'Just like a database WAL, what does replaying the translog on startup recover?'
+          options:
+            - 'Every acknowledged write that had not yet been flushed into a committed segment'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    microExplanation: 'The translog provides crash durability immediately; the periodic refresh only controls when buffered writes become searchable.'
+    referenceAnchor: how-it-works
+
+  # --- distributed-scatter-gather ---
+  - id: sg-1
+    subskill: distributed-scatter-gather
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'You have 480 GB of primary search index data and follow the operational guideline of 40 GB per primary shard. How many primary shards should you create?'
+    answer: 12
+    unit: 'shards'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide 480 GB of primary index data by 40 GB per shard.'
+      options:
+        - '12 primary shards'
+        - '120 primary shards'
+        - '2 primary shards'
+      correct: 0
+    microExplanation: '`480 GB / 40 GB = 12` primary shards — staying inside the 20–50 GB per-shard sweet spot avoids both slow recovery and scatter-gather overhead.'
+    referenceAnchor: worked-example
+
+  - id: sg-2
+    subskill: distributed-scatter-gather
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'Every tenant in our multi-tenant SaaS only searches their own workspace's documents. We have 24 shards with default random `docId` routing, so every search scatters across all 24 shards.'"
+    options:
+      - text: 'Because searches are strictly scoped to one tenant, routing documents and queries by `tenant_id` narrows every query from 24 shards down to 1 shard (unless a giant whale tenant needs dedicated sharding), cutting cluster CPU and tail latency drastically'
+      - text: 'Multi-tenant systems cannot use inverted indexes'
+        misconceptionTag: no-multitenant-search
+        followUp:
+          prompt: 'If every document for Tenant 42 is placed on a single shard via `routing=tenant_42`, how many shards must a query for Tenant 42 touch?'
+          options:
+            - 'Just 1 shard instead of scattering across all 24'
+            - 'Still all 24 shards'
+          correct: 0
+      - text: '24 shards is always faster than 1 shard for a single tenant'
+        misconceptionTag: more-shards-always-faster
+        followUp:
+          prompt: "Scattering a small tenant's query across 24 shards does 24× the coordination work and waits for the slowest of 24 shards. What does `routing=tenant_id` save?"
+          options:
+            - 'Eliminates 23 unnecessary shard lookups per query, slashing CPU and tail latency'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "What happens if one enterprise 'whale' tenant owns 60% of all documents and you naively route them onto a single shard?"
+      options:
+        - 'That one shard becomes a massive hot spot (exceeding the 50 GB guideline and starving other tenants on the same node); give whale tenants a dedicated index or `routing_partition_size > 1`'
+        - 'Lucene automatically splits that tenant across all nodes with zero config'
+      correct: 0
+      explanation: 'Custom routing is a superpower for balanced tenants, but whale tenants need isolation or sub-partitioning to avoid hot shards.'
+    microExplanation: 'Route tenant-scoped searches by `tenant_id` to turn N-shard scatter-gather into a 1-shard lookup, while isolating whale tenants.'
+    referenceAnchor: worked-example
+
+teachIt:
+  inverted-index-and-analysis:
+    prompt: 'Explain how an inverted index works, what the analysis pipeline does, and why it beats a B-tree for full-text search.'
+    rubric:
+      - 'Contrasts forward index / B-tree prefix scans against inverted index (`term -> sorted posting list of docIds, tf, positions`)'
+      - 'Explains text analysis (char filters, tokenization, lowercasing/stemming) and why index and query analyzers must match'
+      - 'Explains how sorted posting lists with skip pointers make multi-term intersections fast'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'An inverted index maps normalized tokens to sorted posting lists (with docIds, frequencies, and positions), using matching index/query analyzers and skip pointers for fast intersections.'
+        - "A B-tree index handles `LIKE '%term%'` in O(log N) time with built-in BM25 ranking."
+        - 'Inverted indexes store full JSON documents inside the term dictionary.'
+      correct: 0
+      explanation: 'B-trees cannot use prefix search on leading wildcards; inverted indexes map normalized terms to sorted posting lists.'
+  bm25-and-relevance:
+    prompt: 'Explain how BM25 improves over raw TF-IDF and why production search uses two-stage retrieval or hybrid search.'
+    rubric:
+      - 'Explains TF saturation (`k1`) preventing keyword stuffing from linearly inflating scores'
+      - 'Explains document-length normalization (`b`) preventing long documents from unfairly beating concise ones'
+      - 'Explains combining BM25 with vector search (RRF) or a second-stage ML reranker for semantic recall and business signals'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'BM25 adds term-frequency saturation and document-length normalization to IDF, and is often paired with vector search or a second-stage reranker in production.'
+        - 'BM25 gives a document repeating a word 100 times exactly 100× the score of 1 mention.'
+        - 'BM25 automatically understands synonyms with zero token overlap.'
+      correct: 0
+      explanation: "Saturation + length normalization fix TF-IDF's flaws; semantic synonyms require embeddings/hybrid search."
+  immutable-segments-and-nrt:
+    prompt: 'Explain why Lucene uses immutable segments, how deletes work, and why search is near real-time (NRT).'
+    rubric:
+      - 'Explains writes go to an in-memory buffer + durable translog, then flush to immutable segments on periodic refresh (~1 s)'
+      - 'Explains deletes mark a `.del` bitmap and background segment merges compact segments and reclaim disk space'
+      - 'Warns why setting refresh interval too aggressively thrashes segment merges and why search indexes are derived from a primary DB'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Writes persist to the translog and become searchable after a periodic refresh (~1 s) flushes an immutable segment; deletes use bitmaps cleaned up during background merges.'
+        - 'Lucene rewrites a single giant posting-list file in place on every document insert.'
+        - 'If a node crashes before refresh, all translog-acknowledged writes are permanently lost.'
+      correct: 0
+      explanation: 'Translog guarantees durability; immutable segments + periodic refresh give fast NRT search.'
+  distributed-scatter-gather:
+    prompt: 'Walk through distributed Query-then-Fetch, shard sizing (20–50 GB), deep pagination pitfalls, and custom routing.'
+    rubric:
+      - 'Explains two-phase Query-then-Fetch (shards return lightweight `(docId, score)` first; coordinator fetches only winning bodies)'
+      - 'Explains why `from + size` explodes memory/network on deep pages and how `search_after` fixes it'
+      - 'Explains 20–50 GB shard sizing and using `routing=tenant_id` (while handling whale tenants)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Query-then-Fetch merges lightweight `(docId, score)` pairs before fetching full docs; keep shards ~20–50 GB, use `search_after` for deep pagination, and route tenant-scoped queries when possible.'
+        - 'Deep pagination (`from: 50000, size: 10`) only requires each shard to return 10 docIds.'
+        - 'Creating 500 tiny shards per index minimizes tail latency.'
+      correct: 0
+      explanation: 'Deep `from + size` forces every shard to return `from + size` scores, and over-sharding amplifies scatter-gather tail latency.'
+
+capstone:
+  title: 'Architecting multi-tenant product & docs search'
+  scenario: 'You are designing full-text search for a multi-tenant B2B platform with 150M documents (~360 GB primary index). Users search strictly within their own workspace, must see new edits within ~2 seconds, and can paginate deeply through exports.'
+  subskills:
+    [
+      inverted-index-and-analysis,
+      bm25-and-relevance,
+      immutable-segments-and-nrt,
+      distributed-scatter-gather,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'Targeting 30 GB per primary shard for your 360 GB primary index, how many primary shards should you allocate?'
+      answer: 12
+      unit: 'shards'
+      tolerance: 0.05
+      explanation: '`360 GB / 30 GB = 12` primary shards (within the 20–50 GB operational sweet spot).'
+    - type: choice
+      prompt: 'How should you keep the search index in sync with Postgres, route workspace queries, and support deep export pagination without crashing coordinators?'
+      options:
+        - 'Stream Postgres changes via CDC/outbox into Elasticsearch (accepting ~1 s NRT refresh), route queries by `tenant_id` (isolating whale tenants), and paginate exports with `search_after` + Point-in-Time instead of `from + size`'
+        - 'Dual-write from the app with no outbox, disable the translog, and expose `from: 100000, size: 50` across all 12 shards'
+        - "Run `SELECT * FROM docs WHERE body LIKE '%query%'` directly against the Postgres primary"
+      correct: 0
+      explanation: 'CDC/outbox keeps the derived index consistent, `tenant_id` routing avoids unnecessary scatter-gather, and `search_after` eliminates deep-pagination OOMs.'

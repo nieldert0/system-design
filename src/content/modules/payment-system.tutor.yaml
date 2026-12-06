@@ -1,0 +1,501 @@
+module: payment-system
+
+subskills:
+  - id: capacity-and-storage
+    title: Capacity & storage profile
+    sectionAnchor: capacity-estimates
+    intro: 'Even at 1 million payments/day (~12 TPS average, ~240 TPS peak, ~730 GB/year), write volume is modest. The numbers prove that a single replicated relational database with ACID transactions fits for years before sharding is needed.'
+  - id: idempotency-and-states
+    title: Idempotency & payment state machine
+    sectionAnchor: deep-dives
+    intro: 'Because networks only guarantee at-least-once delivery, every charge needs an `Idempotency-Key` enforced atomically by a database primary key, a strict `CREATED -> PROCESSING -> SUCCEEDED/FAILED` state machine, and two short DB transactions so locks are never held across external PSP I/O.'
+  - id: double-entry-ledger
+    title: Double-entry ledger & integer money
+    sectionAnchor: deep-dives
+    intro: 'Store money as 64-bit integers in minor units (cents) with an ISO currency code to avoid floating-point drift. Record every financial event as balanced, append-only debit and credit entries summing to zero, using reversing transactions for refunds.'
+  - id: psp-timeouts-and-webhooks
+    title: PSP timeouts, webhooks & reconciliation
+    sectionAnchor: deep-dives
+    intro: 'A PSP timeout is ambiguous — the card may have already been charged. Keep the intent in `PROCESSING` and resolve it via HMAC-verified webhooks, background status polling, and end-of-day reconciliation against the PSP settlement file.'
+  - id: scaling-and-security
+    title: Scaling, hot accounts & PCI-DSS
+    sectionAnchor: bottlenecks-and-scaling
+    intro: 'Keep raw card numbers off your servers via client-side PSP tokenization (PCI-DSS). Avoid hot-row lock contention on platform fee accounts by using append-only entries + async balance snapshots, partition old ledger rows by month, and use circuit breakers with multi-PSP failover.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [double-entry-ledger]
+    prompt: 'Why should monetary amounts in a payment API and database be stored as 64-bit integers in minor units (e.g., `4999` for $49.99 USD) instead of IEEE 754 floats?'
+    options:
+      - 'Binary floating-point cannot represent many base-10 fractions like 0.10 or 0.20 exactly, causing silent rounding drift across ledger entries'
+      - 'SQL databases cannot sum floating-point columns'
+      - 'Integers automatically convert between USD and EUR'
+      - 'JSON does not support decimal numbers'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [idempotency-and-states]
+    prompt: 'A buyer double-clicks Pay, sending two identical requests with the same `Idempotency-Key` 10 ms apart to two stateless Payment API servers. What guarantees only one calls the PSP?'
+    options:
+      - 'Checking Redis with GET, calling the PSP, and then writing SET'
+      - 'Inserting the `Idempotency-Key` into a relational table with a `PRIMARY KEY` constraint first so only the single winning INSERT proceeds to call the PSP'
+      - 'Using a 302 redirect on the checkout page'
+      - 'Relying on the browser to never send duplicate POST requests'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [psp-timeouts-and-webhooks]
+    prompt: 'Your Payment Executor calls an external PSP to charge a card and hits a 10-second TCP read timeout. What should happen to the `payment_intents` row?'
+    options:
+      - 'Mark it `FAILED` immediately so the buyer can retry with a new key'
+      - 'Mark it `SUCCEEDED` immediately so checkout feels fast'
+      - 'Leave it in `PROCESSING` and resolve the true outcome via a signed PSP webhook, status polling, or reconciliation'
+      - 'Delete the row and roll back the order'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [double-entry-ledger, scaling-and-security]
+    prompt: 'At 500 TPS peak, updating a single `platform:fee:revenue` balance row in place on every checkout causes latency to spike. What is the cleanest architectural fix?'
+    options:
+      - 'Switch the ledger to an unindexed NoSQL store without transactions'
+      - 'Keep `ledger_entries` strictly append-only (eliminating shared-row update locks) and compute hot-account balances via periodic rollup snapshots plus recent deltas (or sharded sub-accounts)'
+      - 'Stop recording platform fees during peak hours'
+      - 'Hold the database transaction open while waiting for the PSP'
+    correct: 1
+
+probes:
+  # --- capacity-and-storage ---
+  - id: cap-1
+    subskill: capacity-and-storage
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A marketplace processes 1 million payments per day, with each transaction consuming ~2 KB across `payment_intents`, `idempotency_keys`, `ledger_entries`, and indexes. Roughly how many GB of storage accumulate in one year (365 days)?'
+    answer: 730
+    unit: 'GB'
+    tolerance: 0.2
+    misconceptions:
+      - min: 1
+        max: 20
+        tag: forgot-365-days
+        followUp:
+          prompt: '2 GB is one day of storage (1M × 2 KB). How much is that across a full 365-day year?'
+          options:
+            - 'About 730 GB (2 GB/day × 365 days)'
+            - 'About 2 GB'
+            - 'About 73 TB'
+          correct: 0
+      - min: 5000
+        max: 1000000
+        tag: unit-magnitude-error
+        followUp:
+          prompt: 'Check the unit conversion: 1,000,000 × 2,000 bytes = 2,000,000,000 bytes = 2 GB/day. Multiplying 2 GB by 365 gives how many GB?'
+          options:
+            - '730 GB'
+            - '7,300 GB'
+            - '73,000 GB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Break it into two steps: 1M transactions/day × 2 KB = 2 GB/day. Now multiply 2 GB/day by 365 days.'
+      options:
+        - '730 GB/year'
+        - '73 GB/year'
+        - '7,300 GB/year'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Since 730 GB/year grows to ~5.1 TB over 7 years of regulatory retention, should you shard the payment database across 32 NoSQL nodes on day one?'
+      options:
+        - 'No — 12 TPS average (240 TPS peak) and 730 GB/year fit easily on one replicated relational primary with monthly time-partitioning and cold archival, preserving multi-row ACID transactions'
+        - 'Yes — a relational database cannot store more than 100 GB'
+        - 'Yes — NoSQL is always required for financial ledgers'
+      correct: 0
+      explanation: 'At 12–500 TPS, ACID correctness is the primary constraint; a replicated relational DB with monthly partitions handles years of data cleanly.'
+    microExplanation: '1M payments/day × 2 KB = 2 GB/day ≈ 730 GB/year (~5.1 TB over 7 years). Modest TPS (~12 avg) makes a replicated relational database with ACID transactions the right default.'
+    referenceAnchor: capacity-estimates
+
+  - id: cap-2
+    subskill: capacity-and-storage
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why is checkout latency in a payment system dominated by the external PSP call rather than your internal SQL queries?'
+    options:
+      - text: 'An external PSP authorization crosses card networks and issuing banks (300 ms–2 s), whereas local indexed SQL writes take a few milliseconds'
+      - text: 'Relational databases take 10 seconds to insert 4 rows'
+        misconceptionTag: slow-sql-myth
+        followUp:
+          prompt: 'How long does an indexed 4-row ACID insert on a local Postgres primary typically take?'
+          options:
+            - 'A few milliseconds — orders of magnitude faster than a 300 ms–2 s card-network round trip'
+            - 'Several seconds'
+          correct: 0
+      - text: 'PSPs require every payment to wait for end-of-day reconciliation before responding'
+        misconceptionTag: sync-reconciliation-myth
+        followUp:
+          prompt: 'Does the buyer wait until midnight for reconciliation before seeing an order confirmation?'
+          options:
+            - 'No — authorization/capture happens in ~1 second; reconciliation runs asynchronously overnight'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'External PSP and card-network round trips take 300 ms–2 s, so isolating PSP I/O with dedicated pools and never holding DB transactions open across PSP calls is critical.'
+    referenceAnchor: capacity-estimates
+
+  # --- idempotency-and-states ---
+  - id: idem-1
+    subskill: idempotency-and-states
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To keep payments atomic, our Payment Executor opens a PostgreSQL transaction, inserts the intent, calls Stripe's HTTP charge API, writes the ledger rows, and then commits.'"
+    options:
+      - text: 'Holding a DB transaction open across a 1–2 second external HTTP call pins database connections and row locks, collapsing the connection pool during PSP slowdowns'
+      - text: 'PostgreSQL cannot insert rows before an HTTP request'
+        misconceptionTag: pg-http-order
+        followUp:
+          prompt: 'Can an application insert a row inside a transaction before making an HTTP call? What actually goes wrong when it does?'
+          options:
+            - 'Yes, it technically works — the fatal flaw is holding scarce DB connections and locks across slow, unpredictable external network I/O'
+            - 'No, SQL forbids network calls'
+          correct: 0
+      - text: 'Stripe rejects charges if a database transaction is open'
+        misconceptionTag: stripe-knows-db-tx
+        followUp:
+          prompt: 'Does Stripe have any visibility into whether your internal Postgres connection has an open transaction?'
+          options:
+            - 'No — the bottleneck is your own database connection pool and lock contention'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you split that into two short DB transactions (commit `PROCESSING` before calling the PSP, then commit `SUCCEEDED` + ledger after), what happens if the server crashes right after the PSP succeeds?'
+      options:
+        - 'The intent remains durably in `PROCESSING`, so the PSP webhook, background status poller, or nightly reconciliation posts the ledger entries and completes it without charging twice'
+        - 'The money is permanently lost because the first transaction already committed'
+        - 'You must automatically charge the customer a second time on restart'
+      correct: 0
+      explanation: 'Two short transactions keep DB connections free during external I/O while the durable `PROCESSING` state guarantees eventual resolution.'
+    microExplanation: 'Never hold a DB transaction open across external PSP I/O. Commit `PROCESSING` first, release the connection, call the PSP with the idempotency key, then commit `SUCCEEDED` + ledger rows in a second short transaction.'
+    referenceAnchor: deep-dives
+
+  - id: idem-2
+    subskill: idempotency-and-states
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A buggy client accidentally reuses an existing `Idempotency-Key` from a $49.99 order on a brand-new $120.00 checkout request. How should the Payment API respond?'
+    options:
+      - text: 'Compare the SHA-256 `request_hash` of the canonical payload against the stored key and immediately reject with `422 Unprocessable Entity` (parameter mismatch)'
+      - text: 'Silently return the cached $49.99 receipt so the request succeeds'
+        misconceptionTag: silent-mismatch-return
+        followUp:
+          prompt: 'If you return a $49.99 `SUCCEEDED` response for a $120.00 order, what does the Order Service think just happened?'
+          options:
+            - 'It could ship a $120.00 order when only $49.99 was paid — a silent financial bug'
+            - 'It automatically charges the remaining $70.01'
+          correct: 0
+      - text: 'Overwrite the old key and charge $120.00'
+        misconceptionTag: overwrite-idempotency-key
+        followUp:
+          prompt: 'If reusing a key overwrites the previous record and charges again, does the key still protect against accidental double charges?'
+          options:
+            - 'No — that defeats idempotency entirely'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Always store a canonical `request_hash` alongside each `Idempotency-Key` and reject mismatched payloads with `422` so client bugs never silently cross-wire two different orders.'
+    referenceAnchor: api
+
+  # --- double-entry-ledger ---
+  - id: ledg-1
+    subskill: double-entry-ledger
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'A buyer pays $49.99 on your marketplace, where the merchant receives $47.49 and the platform keeps a $2.50 fee. How is this recorded in a double-entry ledger?'
+    options:
+      - text: 'Debit `psp:clearing` 4999, Credit `merchant:payable` 4749, Credit `platform:fee:revenue` 250 — total debits (4999) equal total credits (4999)'
+      - text: 'Credit `merchant:payable` 4749 and leave out the platform fee until month-end'
+        misconceptionTag: unbalanced-ledger
+        followUp:
+          prompt: 'In double-entry accounting, what must `SUM(debits) - SUM(credits)` equal for every transaction?'
+          options:
+            - 'Zero — every cent debited from one account must be credited to one or more accounts'
+            - 'The platform fee amount'
+          correct: 0
+      - text: 'Update `merchants.balance = balance + 47.49` using a `FLOAT` column'
+        misconceptionTag: mutable-float-balance
+        followUp:
+          prompt: 'What two invariants are lost if you mutate a single `FLOAT` balance column in place?'
+          options:
+            - 'Exact integer arithmetic and an immutable, zero-sum audit trail'
+            - 'Primary keys and TLS encryption'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A week later, the buyer requests a $15.00 partial refund. Should you `UPDATE` the original capture rows from 4999 down to 3499?'
+      options:
+        - 'No — ledger rows are strictly immutable; append a new `REFUND` transaction with reversing debit/credit entries for 1500 so full history stays auditable'
+        - 'Yes — updating the original row keeps the table smaller'
+        - 'Yes — delete the original capture and insert a new 3499 capture'
+      correct: 0
+      explanation: 'Financial ledgers are append-only: reversing entries preserve the exact historical record required for accounting and audits.'
+    microExplanation: 'Every ledger transaction posts balanced integer minor-unit debits and credits summing to zero. Refunds append new reversing transactions rather than mutating history.'
+    referenceAnchor: deep-dives
+
+  - id: ledg-2
+    subskill: double-entry-ledger
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Both a synchronous PSP `200 CAPTURED` response and an asynchronous `charge.succeeded` webhook arrive at the exact same millisecond for `pay_01J9X7K2M4`. What schema constraint guarantees the capture is only posted to the ledger once?'
+    options:
+      - text: 'A `UNIQUE (payment_id, tx_type)` constraint on `ledger_transactions` (combined with optimistic state checking `WHERE status = PROCESSING`)'
+      - text: 'An index on `ledger_entries.created_at`'
+        misconceptionTag: timestamp-index-dedup
+        followUp:
+          prompt: 'Does a non-unique index on `created_at` prevent two concurrent transactions from inserting duplicate rows for the same `payment_id`?'
+          options:
+            - 'No — only a UNIQUE constraint on `(payment_id, tx_type)` enforces single posting at the database level'
+            - 'Yes'
+          correct: 0
+      - text: 'Disabling webhooks whenever synchronous API calls are used'
+        misconceptionTag: disable-webhooks
+        followUp:
+          prompt: 'If you disable webhooks, how will you learn the outcome when a synchronous PSP call times out?'
+          options:
+            - 'You lose fast async resolution for timeouts and chargebacks — deduplicating at the DB constraint level is far safer'
+            - 'Timeouts never happen on HTTPS'
+          correct: 0
+    correct: 0
+    microExplanation: 'Enforcing `UNIQUE (payment_id, tx_type)` on `ledger_transactions` makes duplicate capture postings impossible even when synchronous responses and webhooks race.'
+    referenceAnchor: data-model
+
+  # --- psp-timeouts-and-webhooks ---
+  - id: psp-1
+    subskill: psp-timeouts-and-webhooks
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An attacker sends a forged `POST /api/v1/webhooks/psp` payload claiming `charge.succeeded` for an unpaid order. What stops your system from crediting the order?'
+    options:
+      - text: 'Verifying the HMAC-SHA256 signature header over the raw request body with the shared webhook secret (plus checking timestamp freshness and deduplicating `event_id`)'
+      - text: 'Checking that the JSON body contains a valid `order_id`'
+        misconceptionTag: payload-only-check
+        followUp:
+          prompt: 'Can an attacker who knows their own `order_id` put it in a forged JSON POST?'
+          options:
+            - 'Yes — only cryptographic HMAC signature verification proves the webhook came from the PSP'
+            - 'No'
+          correct: 0
+      - text: 'Using HTTPS alone on the webhook endpoint'
+        misconceptionTag: tls-authenticates-client
+        followUp:
+          prompt: 'Standard HTTPS proves your server identity to the caller, not who sent the POST. Anyone on the internet can POST over HTTPS. What proves the PSP sent it?'
+          options:
+            - 'Verifying the PSP HMAC signature signed with your shared secret'
+            - 'Checking the User-Agent header'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you have HMAC-verified webhooks AND ACID database transactions, why bother building a nightly reconciliation job against the PSP settlement file?'
+      options:
+        - 'External PSPs sit outside your ACID boundary; reconciliation catches missed/buggy webhooks, silent fee adjustments, manual dashboard refunds, and chargebacks so every cent is proven to match'
+        - 'Because HMAC signatures expire after 24 hours'
+        - 'Because PostgreSQL drops 1% of committed rows overnight'
+      correct: 0
+      explanation: 'Reconciliation is the independent financial safety net that proves your internal ledger matches real settled cash.'
+    microExplanation: 'Verify every webhook with HMAC-SHA256 over the raw body, enforce timestamp replay windows, deduplicate by `event_id`, and still run end-of-day reconciliation against PSP settlement files.'
+    referenceAnchor: deep-dives
+
+  - id: psp-2
+    subskill: psp-timeouts-and-webhooks
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'When our Payment Executor gets a 504 Gateway Timeout from Stripe, we immediately set `payment_intents.status = FAILED` and tell the user to click Pay again with a fresh Idempotency-Key.'"
+    options:
+      - text: 'A 504 timeout is ambiguous — Stripe may have already captured the card, so issuing a fresh key causes a double charge'
+      - text: '504 means the card definitely had insufficient funds'
+        misconceptionTag: 504-means-declined
+        followUp:
+          prompt: 'Does a 504 Gateway Timeout come from the issuing bank declining the card, or from a network/proxy timeout where the outcome is unknown?'
+          options:
+            - 'A network/proxy timeout — the bank may have already approved and captured the charge'
+            - 'A definitive bank decline'
+          correct: 0
+      - text: 'Clients are not allowed to generate new Idempotency-Keys'
+        misconceptionTag: new-key-forbidden
+        followUp:
+          prompt: 'When IS it safe to generate a new Idempotency-Key (for example, after a definitive `card_declined` when switching cards)?'
+          options:
+            - 'After a definitive failure — the bug here is treating an ambiguous timeout as a definitive failure'
+            - 'Never'
+          correct: 0
+    correct: 0
+    microExplanation: 'Distinguish definitive declines (safe to mark `FAILED`) from ambiguous network/5xx timeouts (must stay `PROCESSING` until resolved by webhook, status poll, or reconciliation).'
+    referenceAnchor: deep-dives
+
+  # --- scaling-and-security ---
+  - id: scale-1
+    subskill: scaling-and-security
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why should the buyer browser send raw credit card numbers (PAN and CVV) directly to the PSP hosted SDK instead of posting them to your Payment API?'
+    options:
+      - text: 'It keeps raw cardholder data off your servers and logs, dramatically reducing PCI-DSS compliance scope and breach blast radius'
+      - text: 'Your Payment API cannot parse 16-digit strings in JSON'
+        misconceptionTag: json-pan-limit
+        followUp:
+          prompt: 'Is the reason technical inability to parse digits, or security and PCI-DSS regulatory scope?'
+          options:
+            - 'Security and PCI-DSS scope — passing an opaque token keeps raw PAN/CVV off your infrastructure'
+            - 'JSON parsing limits'
+          correct: 0
+      - text: 'Tokenization removes the need for TLS encryption'
+        misconceptionTag: token-replaces-tls
+        followUp:
+          prompt: 'Should your Payment API still require TLS even when receiving opaque payment tokens?'
+          options:
+            - 'Yes — TLS is always required; tokenization specifically keeps raw card numbers out of your backend'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If your primary PSP (Stripe) starts failing 40% of requests with 503 errors, how can you keep checkout available without double-charging in-flight payments?'
+      options:
+        - 'Trip a circuit breaker to route *new* payment intents to a secondary PSP (e.g. Adyen) while keeping already-`PROCESSING` intents resolving strictly against the original PSP'
+        - 'Immediately replay all `PROCESSING` Stripe intents onto Adyen'
+        - 'Return 200 SUCCEEDED without calling any PSP'
+      correct: 0
+      explanation: 'Fail over new intents only; replaying ambiguous in-flight intents on a second PSP risks charging the customer on both PSPs.'
+    microExplanation: 'Client-side PSP tokenization keeps raw PAN/CVV out of your backend for minimal PCI-DSS scope. For availability, use circuit breakers and multi-PSP failover for new intents only.'
+    referenceAnchor: bottlenecks-and-scaling
+
+  - id: scale-2
+    subskill: scaling-and-security
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'Your marketplace grows 100× to 100M payments/day (~73 TB/year), outgrowing a single primary database. How should you shard the payment and ledger databases while keeping single-shard ACID transactions?'
+    options:
+      - text: 'Shard by `merchant_id` (or `account_group_id`) so a payment intent and its merchant-payable entries stay on one shard, split global platform fee accounts into per-shard sub-accounts, and aggregate global totals asynchronously'
+      - text: 'Shard `payment_intents` by `order_id` and `ledger_entries` by random UUID'
+        misconceptionTag: cross-shard-ledger
+        followUp:
+          prompt: 'If `payment_intents` and `ledger_entries` live on different shards, what happens to your atomic single-database transaction?'
+          options:
+            - 'You lose single-shard ACID atomicity and are forced into slow distributed 2PC'
+            - 'PostgreSQL automatically runs zero-cost cross-shard transactions'
+          correct: 0
+      - text: 'Drop double-entry rows and keep only cached Redis balances'
+        misconceptionTag: redis-ledger
+        followUp:
+          prompt: 'Can an in-memory cache serve as a durable, 7-year auditable financial ledger?'
+          options:
+            - 'No — financial ledgers require durable ACID storage and full history'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Co-locate each payment intent with its merchant ledger entries on the same shard (by `merchant_id`), shard global clearing/fee accounts into per-shard sub-accounts, and roll up platform totals asynchronously.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  capacity-and-storage:
+    prompt: 'Explain how the capacity estimate (1M payments/day, ~2 KB/tx) drives the choice of database architecture for a payment system.'
+    rubric:
+      - 'Computes ~12 TPS average (~120–240 TPS peak) and ~730 GB/year (~5 TB over 7 years)'
+      - 'Explains why modest write throughput favors a replicated relational DB with ACID transactions over premature NoSQL sharding'
+      - 'Notes that external PSP latency (300 ms–2 s), not local SQL speed, dominates checkout time'
+    flawCheck:
+      prompt: 'Which summary is accurate?'
+      options:
+        - '1M payments/day is ~12 TPS average and ~730 GB/year, so a single replicated relational DB with monthly partitioning provides ACID guarantees for years before sharding is needed.'
+        - '1M payments/day requires 64 NoSQL shards on day one because SQL cannot handle 12 writes/s.'
+        - 'Local SQL queries are the main latency bottleneck in checkout.'
+      correct: 0
+      explanation: 'Correctness and ACID durability dominate at 12–500 TPS, and external PSP calls dominate latency.'
+  idempotency-and-states:
+    prompt: 'Explain how idempotency keys, request-hash validation, a payment state machine, and two short DB transactions prevent double charges.'
+    rubric:
+      - 'Uses a DB PRIMARY KEY on `idempotency_keys` to serialize concurrent duplicate requests atomically'
+      - 'Validates `request_hash` so reusing a key with different amounts returns 422'
+      - 'Commits `PROCESSING` before calling the PSP and commits `SUCCEEDED` + ledger in a second short transaction so DB locks are never held across external I/O'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Atomically insert `idempotency_keys` + `CREATED` intent, commit `PROCESSING` before external I/O, forward the key to the PSP, and commit `SUCCEEDED` + ledger in a second short transaction.'
+        - 'Hold one DB transaction open across the PSP HTTP call so a crash rolls everything back.'
+        - 'Check Redis with GET, call the PSP, and then SET the key.'
+      correct: 0
+      explanation: 'Two short transactions protect DB connection pools, while atomic PK insertion and forwarded idempotency keys prevent double charges.'
+  double-entry-ledger:
+    prompt: 'Explain why payment ledgers use append-only double-entry bookkeeping with integer minor units instead of mutable floating-point balances.'
+    rubric:
+      - 'Explains integer minor units (e.g., BIGINT cents + ISO currency) eliminate IEEE 754 floating-point rounding drift'
+      - 'Explains balanced debit and credit entries summing to zero enforce conservation of money'
+      - 'Explains immutability: refunds and corrections append reversing transactions instead of mutating or deleting past rows'
+    flawCheck:
+      prompt: 'Which ledger design is accurate?'
+      options:
+        - 'Store amounts as BIGINT minor units with ISO currency, append balanced debit/credit entries summing to zero, and handle refunds via new reversing transactions.'
+        - 'Store balances as FLOAT and UPDATE the original capture row in place when a partial refund occurs.'
+        - 'Delete ledger rows after 30 days once the payment succeeds.'
+      correct: 0
+      explanation: 'Integer minor units guarantee exact arithmetic, and append-only zero-sum entries guarantee auditability.'
+  psp-timeouts-and-webhooks:
+    prompt: 'Explain how to handle an ambiguous PSP timeout and why end-of-day reconciliation is still mandatory.'
+    rubric:
+      - 'Distinguishes definitive declines (`FAILED`) from ambiguous timeouts (stay `PROCESSING`)'
+      - 'Resolves pending intents via HMAC-verified, deduplicated webhooks and a background status-polling sweeper'
+      - 'Explains nightly reconciliation compares the internal ledger against the PSP settlement file to catch silent drift, fees, or chargebacks'
+    flawCheck:
+      prompt: 'Which recovery flow is accurate?'
+      options:
+        - 'Keep timed-out intents in `PROCESSING`, resolve them via HMAC-verified webhooks or PSP status polling, and run nightly reconciliation against the PSP settlement file.'
+        - 'Mark timed-out PSP calls `FAILED` immediately and let the user retry with a new idempotency key.'
+        - 'Skip reconciliation whenever webhooks are enabled.'
+      correct: 0
+      explanation: 'Leaving timed-out intents in `PROCESSING` prevents double charges, and reconciliation catches any discrepancy outside your ACID boundary.'
+  scaling-and-security:
+    prompt: 'Explain how to keep card data out of PCI-DSS scope, eliminate hot-account lock contention, and survive PSP outages.'
+    rubric:
+      - 'Uses client-side PSP tokenization so raw PAN/CVV never touch backend servers'
+      - 'Avoids hot-row locks on platform fee accounts via append-only ledger entries + async snapshots (or sharded sub-accounts)'
+      - 'Uses circuit breakers and multi-PSP failover for new intents only, plus monthly table partitioning for 7-year retention'
+    flawCheck:
+      prompt: 'Which scaling and security strategy is accurate?'
+      options:
+        - 'Tokenize cards client-side via the PSP SDK, keep ledger entries append-only with async balance rollups, partition old ledger rows by month, and fail over only new intents to a secondary PSP.'
+        - 'Collect raw card numbers on your API servers and replay in-flight `PROCESSING` payments onto a backup PSP during timeouts.'
+        - 'Update a single global platform balance row synchronously on every checkout.'
+      correct: 0
+      explanation: 'Client-side tokenization shrinks PCI scope, append-only writes avoid hot-row locks, and failing over only new intents prevents cross-PSP double charges.'
+
+capstone:
+  title: 'Designing a resilient marketplace payment & ledger platform'
+  scenario: 'You are launching a marketplace payment system for 1M payments/day (~2 KB/tx, 5% platform fee) with strict zero double-charge guarantees, PCI-DSS compliance, and 7-year auditability.'
+  subskills:
+    [
+      capacity-and-storage,
+      idempotency-and-states,
+      double-entry-ledger,
+      psp-timeouts-and-webhooks,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 1M payments/day and ~2 KB/tx across intents, idempotency keys, ledger entries, and indexes, roughly how many GB of storage will you accumulate over 1 year (365 days)?'
+      answer: 730
+      unit: 'GB'
+      tolerance: 0.2
+      explanation: '1M × 2 KB = 2 GB/day × 365 ≈ 730 GB/year (~5.1 TB over 7 years), fitting cleanly on a replicated relational primary with monthly partitioning.'
+    - type: choice
+      prompt: 'A buyer clicks Pay twice during a PSP slowdown, and the first PSP call hits a 10-second timeout. Which combination guarantees zero double charges and exact books?'
+      options:
+        - 'Atomic PK insert on `Idempotency-Key`, commit `PROCESSING` before calling the PSP with that key, return `202 PROCESSING` on retry, resolve via HMAC-verified webhook or status poll, and post balanced BIGINT minor-unit debit/credit rows protected by `UNIQUE (payment_id, tx_type)`'
+        - 'Check Redis GET, hold one DB transaction open during the PSP call, mark `FAILED` on timeout so the retry creates a fresh charge, and update a `FLOAT` balance column'
+        - 'Skip idempotency keys, immediately replay timed-out charges on a second PSP, and reconcile once a year'
+      correct: 0
+      explanation: 'Atomic idempotency, short transactions, `PROCESSING` state preservation on timeouts, HMAC webhooks/polling, and unique-constrained double-entry integer ledger rows work together to guarantee exactly-once financial outcomes.'

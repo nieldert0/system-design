@@ -10,23 +10,23 @@ import Zap from '@lucide/svelte/icons/zap';
 import MessagesSquare from '@lucide/svelte/icons/messages-square';
 import Boxes from '@lucide/svelte/icons/boxes';
 import Lock from '@lucide/svelte/icons/lock';
-import Infinity from '@lucide/svelte/icons/infinity';
+import InfinityIcon from '@lucide/svelte/icons/infinity';
 import Briefcase from '@lucide/svelte/icons/briefcase';
 import Layers from '@lucide/svelte/icons/layers';
 
 const icons: Record<string, Component> = {
-	'start-here': Compass,
-	networking: Globe,
-	linux: Terminal,
-	edge: Split,
-	availability: ShieldCheck,
-	databases: Database,
-	caching: Zap,
-	communication: MessagesSquare,
-	architecture: Boxes,
-	security: Lock,
-	devops: Infinity,
-	'case-studies': Briefcase
+  'start-here': Compass,
+  networking: Globe,
+  linux: Terminal,
+  edge: Split,
+  availability: ShieldCheck,
+  databases: Database,
+  caching: Zap,
+  communication: MessagesSquare,
+  architecture: Boxes,
+  security: Lock,
+  devops: InfinityIcon,
+  'case-studies': Briefcase,
 };
 
 export const sectionIcon = (slug: string): Component => icons[slug] ?? Layers;

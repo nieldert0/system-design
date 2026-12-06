@@ -1,6 +1,7 @@
 ---
 slug: search-and-inverted-indexes
 title: Search and inverted indexes
+socratic: true
 section: databases
 readFirst:
   - indexes-and-sql-tuning
@@ -87,6 +88,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import InvertedIndexFlow from '#lib/diagrams/InvertedIndexFlow.svelte';
 </script>
 
@@ -152,6 +156,31 @@ score = idf × tf × (k1 + 1) / (tf + K)
 
 Here dl is the document's length in terms and avgdl the average. **k1** (default 1.2) controls saturation: as tf grows the score approaches idf × (k1 + 1) instead of growing forever. **b** (default 0.75) controls length normalisation: b = 0 ignores length, b = 1 fully normalises. Lucene drops the constant (k1 + 1) factor from the numerator since it does not change the ordering. <Src id="es-docs" />
 
+<SocraticStep
+label="Diagnose a ranking surprise"
+prompt="Search ranks by raw term count. A 4,000-word seller FAQ that says ‘headphones’ 45 times now outranks the 80-word product page for the headphones, which says it twice. How does BM25 fix this?"
+options={[
+'Extra repeats of a term add less and less, and long documents are scaled down against the average length',
+'Its idf gives a term less weight the more times it appears inside a single document, so repeats cancel out',
+'It scores each document by its best single sentence, so length and repetition elsewhere stop mattering'
+]}
+correct={0}
+nudge="Two things are off in the FAQ: 45 repeats instead of 2, and being 50 times longer. Which two BM25 parameters address them?"
+devilsAdvocate={{
+		prompt: 'Why do shops rarely rank by BM25 alone?',
+		options: [
+			'Text match ignores sales, clicks, stock and personalisation, so a second-stage ranker reorders the top hits',
+			'BM25 cannot handle more than a few thousand documents, so large catalogues need a different scoring model'
+		],
+		correct: 0,
+		note: 'Production search retrieves candidates with BM25 or vectors, then reranks the top few hundred with a learned model.'
+	}}
+>
+
+BM25’s saturation (`k1`) makes the sixth mention worth little more than the third, and its length normalisation (`b`) scales long documents down. It is a strong first-stage ranker; production systems then rerank the top few hundred with popularity, freshness and personal signals. <Src id="wiki-bm25" />
+
+</SocraticStep>
+
 ### Segments and merging
 
 Rewriting a giant sorted index for each new document would be hopeless, so Lucene-based engines write the index as many immutable **<Term id="index-segment">segments</Term>**, each a small complete inverted index. New documents are buffered in memory and flushed as a new segment; a search runs over every segment and merges the results. This is the same idea as an <Term id="lsm-tree">LSM tree</Term>; [storage engines](/modules/storage-engines) explains the merge path both share. <Src id="es-docs" />
@@ -166,6 +195,22 @@ A search is [scatter-gather](/modules/federation-sharding-denormalization): the 
 
 Writes go to the primary, are appended to a **translog** (a <Term id="write-ahead-log">write-ahead log</Term>) for durability, and are forwarded to replicas. They become searchable only at the next **refresh**, which turns the in-memory buffer into a new searchable segment. The default `index.refresh_interval` is 1 second, which is why this is called <Term id="near-real-time-search">near-real-time</Term> search: a document is safe as soon as the write returns, but visible about a second later. <Src id="es-docs" />
 
+<SocraticStep
+label="Spot the deep-paging bottleneck"
+prompt="A 10-shard Elasticsearch index serves page 1,001 with `from: 10000, size: 10`. At peak, coordinator nodes run out of heap and p99 passes 8 seconds. Why?"
+options={[
+'Every shard sends its top 10,010 hits, so the coordinator merges about 100,000 to keep 10; use `search_after`',
+'Deep pages bypass the query cache, so each shard re-scores the whole index; raise the cache size on every node',
+'Scores past the first 10,000 hits are computed at full precision; switch on approximate scoring for deep pages'
+]}
+correct={0}
+nudge="The coordinator cannot know which shard holds global hit 10,001 without seeing the top 10,010 from every shard. Multiply."
+>
+
+Deep `from + size` paging multiplies work by the shard count, because every shard ranks and ships `from + size` hits. Elasticsearch caps it by default and offers `search_after`: pass the sort values of the last hit, with a point-in-time snapshot, and each shard returns only `size` hits. <Src id="es-docs" />
+
+</SocraticStep>
+
 ## Worked example
 
 A tutorial site has **N = 1,000** documents with an average length of **100 terms**. A user searches `rust tutorial`. After analysis both words survive unchanged. The term `rust` appears in **df = 100** documents and `tutorial` in **df = 10**. We score three documents with BM25 (k1 = 1.2, b = 0.75), keeping the (k1 + 1) = 2.2 factor so the numbers read naturally.
@@ -177,6 +222,15 @@ A tutorial site has **N = 1,000** documents with an average length of **100 term
 | C | 50 | 0 | 2 |
 
 **Step 1, candidates.** The query is an OR, so the engine unions the two lists: up to 110 candidates, though usually fewer since some documents contain both. Walking the 10-entry `tutorial` list first is cheap.
+
+<Checkpoint
+	prompt="Using plain TF-IDF, idf = ln(N / df). With N = 1,000 documents and `tutorial` in df = 10 of them, what is its idf?"
+	answer={4.605}
+	unit=""
+	tolerance={0.02}
+	nudge="N / df first, then the natural log. ln(100) is twice ln(10), and ln(10) ≈ 2.303."
+	explanation="ln(1000 / 10) = ln(100) ≈ 4.605, twice the 2.303 for `rust`: the rare word counts double. BM25’s idf gives almost the same."
+/>
 
 **Step 2, idf.**
 - rust: (1000 − 100 + 0.5) / (100 + 0.5) = 900.5 / 100.5 = 8.960; ln(1 + 8.960) = ln(9.960) = **2.299**.
@@ -234,19 +288,35 @@ The rare word is worth about twice as much. (Plain TF-IDF's ln(N/df) gives 2.303
 
 ### How do you keep the search index in sync with the database?
 
+<FollowUpProbe>
+
 Write to the database first, then publish a change event through a [message queue](/modules/queues-and-back-pressure) or change data capture (for example Debezium reading the database log) to an indexer that updates the search cluster. Use the database row's version as the document version so out-of-order updates are ignored. Keep the ability to rebuild the whole index from the database, by reindexing into a new index and switching an alias to it; an alias is a stable name that points at one index, so the switch is a single atomic swap that readers never see mid-rebuild.
+
+</FollowUpProbe>
 
 ### How does autocomplete work?
 
+<FollowUpProbe>
+
 Index prefixes ahead of time with an edge n-gram analyzer (`hea`, `head`, `headp`…) so a prefix is an exact term lookup, or use a completion suggester, which keeps an in-memory FST (a finite-state transducer, the compact automaton the engine also uses for its term dictionary) of terms with weights. Rank by popularity rather than BM25, and answer within about 50 ms, since it runs on every keystroke. The full design is in [typeahead](/modules/typeahead).
+
+</FollowUpProbe>
 
 ### How do you search tens of billions of documents?
 
+<FollowUpProbe>
+
 Shard by document (each shard holds full posting lists for its own documents) and scatter-gather, which keeps writes local and spreads load evenly. Partitioning by term instead puts each term's whole list on one node, which makes a multi-term query touch fewer nodes but turns popular terms into hot spots. Most systems shard by document, add replicas for query throughput, and tier old data onto cheaper nodes.
+
+</FollowUpProbe>
 
 ### How does vector or semantic search relate to this?
 
+<FollowUpProbe>
+
 Inverted indexes match exact terms, so they miss "laptop" for "notebook computer". Vector search embeds text as vectors and finds nearest neighbours with an approximate index such as HNSW, a graph in which each vector links to a handful of near neighbours so a query can hop greedily towards the closest ones instead of comparing against every document. Modern engines, including Elasticsearch and OpenSearch, run both and combine the rankings (hybrid search, often with *reciprocal rank fusion*, which scores a document as the sum of 1/(60 + its rank) from each ranking, so a result both rankers put high rises to the top), because BM25 is still hard to beat on exact names and codes.
+
+</FollowUpProbe>
 
 ## Go deeper
 

@@ -1,6 +1,7 @@
 ---
 slug: approach-a-design-interview
 title: How to approach a design interview
+socratic: true
 section: start-here
 readFirst: []
 sources:
@@ -71,6 +72,8 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import InterviewGrowsFlow from '#lib/diagrams/InterviewGrowsFlow.svelte';
 </script>
 
@@ -151,6 +154,15 @@ Here is the URL shortener run through the four steps with real numbers, as a can
 - Latency: redirects should feel instant, so the candidate proposes under 50 ms at <Term id="percentile">p99</Term> (the slowest 1 in 100 requests), and the interviewer agrees.
 - Retention: keep links for 5 years.
 
+<Checkpoint
+	prompt="Estimate before reading on: 100 million new links a month (a month is about 2.5 million seconds) and 100 redirects per link. Roughly how many redirects a second on average?"
+	answer={4000}
+	unit="reads/s"
+	tolerance={0.2}
+	nudge="Get writes per second first, then scale by the read to write ratio."
+	explanation="10^8 ÷ 2.5 × 10^6 ≈ 40 writes a second, × 100 ≈ 4,000 redirects a second on average, about 20,000 at peak. Reads dominate."
+/>
+
 The estimate, rounding a month to 2.5 × 10^6 seconds:
 
 - Writes: 10^8 / 2.5 × 10^6 ≈ **40 per second**, maybe 200 at peak.
@@ -203,19 +215,35 @@ The whole design came from the numbers in step 1. That is what the interviewer w
 
 ### What if the interviewer gives you no numbers?
 
+<FollowUpProbe>
+
 Propose them and ask for confirmation: "I'll assume 10 million daily users and 10 actions each, so about 1,000 requests per second, peaking at 5,000. Does that sound right?" An interviewer who wanted different numbers will say so. Never design without any scale at all.
+
+</FollowUpProbe>
 
 ### How do you handle a part of the design you don't know well?
 
+<FollowUpProbe>
+
 Say so briefly, reason from first principles, and describe the properties you need rather than a product name: "I need a store with fast key lookups and replication; something like DynamoDB or Cassandra would fit, but the key point is a partitioned key-value store." Interviewers value honest reasoning far more than confident guessing.
+
+</FollowUpProbe>
 
 ### The interviewer changes a requirement halfway. What now?
 
+<FollowUpProbe>
+
 Treat it as a gift: it is a scaling or trade-off question in disguise. Restate the new requirement, say which part of your design it breaks, and change only that part. "If links must work in all regions within 100 ms, a single-region database no longer works, so I'd replicate reads to each region and accept a short delay before new links work everywhere."
+
+</FollowUpProbe>
 
 ### How do you know when to stop going deep?
 
+<FollowUpProbe>
+
 When you have explained how the component meets its requirement and named its main trade-off, stop and offer a choice: "I can go deeper on ID generation, or move on to scaling. Which is more useful?" That keeps the interviewer in control of depth and you in control of the clock.
+
+</FollowUpProbe>
 
 ## Go deeper
 

@@ -1,0 +1,391 @@
+module: rate-limiting
+
+subskills:
+  - id: algorithms-and-bursts
+    title: Rate-limiting algorithms & burst behavior
+    sectionAnchor: how-it-works
+    intro: 'Token bucket (O(1) memory, burst up to `b`, average `r`) is the standard default. Fixed window counters suffer 2× edge bursts across window boundaries; sliding window logs are exact but O(N) memory; sliding window counters keep O(1) memory while smoothing boundaries.'
+  - id: distributed-redis-atomicity
+    title: Distributed Redis counters & Lua atomicity
+    sectionAnchor: how-it-works
+    intro: 'Stateless API gateways must share counters in a fast central store (Redis) so clients cannot multiply limits by N servers. Execute read-refill-decrement inside a single atomic Redis Lua script (`EVALSHA`) to prevent concurrent race conditions, and batch token leases locally at 1M+ RPS.'
+  - id: keys-layers-and-failure-modes
+    title: Keys, enforcement layers & fail-open vs. fail-closed
+    sectionAnchor: how-it-works
+    intro: 'Key on `user_id` or `api_key_id` for authenticated routes (IP-only punishes shared NATs) and enforce in layers (CDN -> API gateway -> app). Return HTTP 429 + `Retry-After`, fail open with local fallback on general reads, and fail closed on security-sensitive endpoints.'
+  - id: sizing-and-load-shedding
+    title: Capacity sizing, concurrency limits & client retries
+    sectionAnchor: worked-example
+    intro: 'Size Redis RAM from `active_keys × ~100 bytes` and shard when RPS exceeds one primary. Pair per-client rate limiting with concurrency limiting (load shedding) to protect slow backends, and use exponential backoff + jitter on 429 retries.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [algorithms-and-bursts]
+    prompt: 'A token bucket has capacity `b = 10` and refill rate `r = 2 tokens/sec`. What does `b` control vs. `r`?'
+    options:
+      - '`b` sets the maximum burst allowed at once (10); `r` sets the sustained average rate (2 req/sec)'
+      - '`b` sets the sustained average rate; `r` sets the HTTP status code'
+      - 'Both `b` and `r` cap the total lifetime requests a user can ever make'
+      - 'Token buckets do not allow bursts'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [distributed-redis-atomicity]
+    prompt: '20 stateless API gateways share a Redis token bucket. Why is running `redis.GET(key)` followed by `redis.SET(key, tokens - 1)` in application code buggy under concurrency?'
+    options:
+      - 'Two gateways can read `tokens = 1` at the same millisecond, both pass the check, and both write `0`, letting 2 requests through on 1 token; use an atomic Redis Lua script instead'
+      - 'Redis does not support `GET` and `SET` on the same key'
+      - 'Stateless gateways cannot connect to Redis'
+      - '`SET` always deletes the key TTL automatically in a way that blocks all traffic'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [keys-layers-and-failure-modes, sizing-and-load-shedding]
+    prompt: 'A slow database query stretches API latency from 10 ms to 4 seconds. Every caller stays strictly under their 50 req/sec rate limit, yet your app servers still run out of worker threads and crash. What defense catches this that per-client RPS rate limiting misses?'
+    options:
+      - 'Concurrency limiting / load shedding (capping in-flight requests per tenant and across the fleet)'
+      - 'Switching from Token Bucket to Fixed Window Counter'
+      - 'Increasing the Redis TTL from 60 seconds to 300 seconds'
+      - 'Removing the `Retry-After` header'
+    correct: 0
+
+probes:
+  # --- algorithms-and-bursts ---
+  - id: ab-1
+    subskill: algorithms-and-bursts
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'An API enforces **100 requests/minute** using a **fixed window counter** aligned to clock minutes (`:00–:59`). A client sends 100 requests at `10:00:59` and 100 requests at `10:01:01`. How many succeed across those 2 seconds?'
+    options:
+      - text: 'All 200 succeed — 100 in the `10:00` bucket and 100 in the `10:01` bucket, causing a 2× boundary spike'
+      - text: 'Only 100 succeed because the counter carries over across minutes'
+        misconceptionTag: fixed-window-carries-over
+        followUp:
+          prompt: 'In a fixed window counter, what happens to the key `rl:user:10:01` at `10:01:00`?'
+          options:
+            - 'It starts fresh at 0 with no memory of `10:00:59`, letting 200 requests through in 2 seconds'
+            - 'It copies the `10:00` count'
+          correct: 0
+      - text: 'Only 2 succeed because fixed windows allow 1 request per second'
+        misconceptionTag: fixed-window-smooths
+        followUp:
+          prompt: 'Does a fixed window counter space requests out evenly, or does it allow all 100 requests in the final second of the minute?'
+          options:
+            - 'It allows all 100 in the final second — and another 100 in the first second of the next minute'
+            - 'It spaces them evenly'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If a Sliding Window Log fixes the boundary spike with 100% precision, why do most high-scale APIs pick Token Bucket or Sliding Window Counter instead?'
+      options:
+        - 'Sliding Window Log stores a timestamp for every single request (O(limit) memory per key), blowing up Redis RAM at high RPS; Token Bucket and Sliding Window Counter use only O(1) memory (2 numbers per key)'
+        - 'Because Sliding Window Log cannot be implemented in Redis'
+      correct: 0
+      explanation: 'Reserve Sliding Window Log for low-volume strict limits (e.g. 5 failed logins/15 min); use O(1) Token Bucket or Sliding Window Counter for high-throughput APIs.'
+    microExplanation: 'Fixed windows allow up to 2× bursts across window boundaries; Token Bucket and Sliding Window Counter fix this in O(1) memory.'
+    referenceAnchor: how-it-works
+
+  - id: ab-2
+    subskill: algorithms-and-bursts
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'You are protecting a fragile legacy mainframe downstream that crashes if it receives more than 10 requests in any 1-second burst, even if the 1-minute average is low. Should you pick a **Token Bucket** with `b = 50, r = 10/s` or a **Leaky Bucket / GCRA** draining at `10/s`?'
+    options:
+      - text: 'Leaky Bucket / GCRA at `10/s` — it smooths output into a strict steady pace without letting a 50-request micro-burst hit the mainframe'
+      - text: 'Token Bucket with `b = 50, r = 10/s` — it never allows bursts'
+        misconceptionTag: token-bucket-no-burst
+        followUp:
+          prompt: 'If a Token Bucket has capacity `b = 50`, how many requests can pass in a single millisecond when the bucket is full?'
+          options:
+            - 'All 50 at once — which would crash the mainframe! Leaky Bucket / GCRA enforces a smooth `10/s` drain rate'
+            - 'Only 10'
+          correct: 0
+      - text: 'Fixed Window Counter at 600/minute'
+        misconceptionTag: fixed-window-protects-burst
+        followUp:
+          prompt: 'With a 600/minute fixed window, a client could send 600 requests in 1 second! Which algorithm enforces a strict, smooth output rate?'
+          options:
+            - 'Leaky Bucket / GCRA'
+            - 'Fixed Window Counter'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use Token Bucket when short bursts are desirable (user/UI traffic) and Leaky Bucket / GCRA when a downstream needs strict output smoothing.'
+    referenceAnchor: trade-offs
+
+  # --- distributed-redis-atomicity ---
+  - id: dr-1
+    subskill: distributed-redis-atomicity
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To avoid adding a Redis dependency, we enforce our 100 req/min per-API-key limit inside each of our 15 stateless API gateway pods using a local in-memory map.'"
+    options:
+      - text: 'With 15 independent local maps behind a round-robin load balancer, a client gets up to **15× the limit** (1,500 req/min); enforcing a global limit requires shared state in Redis (or synced quota leases)'
+      - text: 'Local in-memory maps are slower than network calls to Redis'
+        misconceptionTag: local-slower-than-redis
+        followUp:
+          prompt: 'Local maps are *faster* than Redis — the problem is **accuracy across 15 pods**. If a client sends 100 requests to each of the 15 gateways, how many requests succeed?'
+          options:
+            - '1,500 requests (15× the intended 100/min limit)'
+            - '100 requests'
+          correct: 0
+      - text: 'API gateways cannot store hash maps in memory'
+        misconceptionTag: gateway-no-memory
+        followUp:
+          prompt: 'Each gateway easily stores a map in memory — why does that break a *global* 100 req/min quota across 15 gateways?'
+          options:
+            - "Because each gateway only sees 1/15th of the client's requests unless they share counters in Redis"
+            - 'Because hash maps are read-only'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If you move to a central Redis cluster and a single mega-tenant later hits 500,000 RPS on one key, how do you stop that single Redis shard from becoming a bottleneck?'
+      options:
+        - 'Use **local token batching (quota leases)**: each gateway fetches a batch of tokens (e.g., 50 tokens) from Redis in one Lua call, serves them from local RAM, and only calls Redis again when its batch empties'
+        - 'Remove Redis and go back to unsynced 100%-local limits'
+      correct: 0
+      explanation: 'Local token batching cuts Redis traffic by 10×–50× while keeping global enforcement bounded within a tiny error margin.'
+    microExplanation: 'Share rate-limit state in Redis (with atomic Lua scripts) for global accuracy, and add local token batching when hot keys exceed single-shard Redis throughput.'
+    referenceAnchor: how-it-works
+
+  - id: dr-2
+    subskill: distributed-redis-atomicity
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why is executing a token bucket update via a **Redis Lua script (`EVALSHA`)** superior to issuing separate `HMGET` and `HMSET` commands from the API gateway?'
+    options:
+      - text: 'Redis runs the Lua script atomically on its single-threaded event loop in **one network round trip**, eliminating read-modify-write race conditions between concurrent gateways and cutting latency in half'
+      - text: 'Lua scripts automatically replicate across all continents with zero latency'
+        misconceptionTag: lua-zero-latency-geo
+        followUp:
+          prompt: 'Lua scripts run locally on one Redis shard — what two concrete problems do they solve compared to separate `GET` + `SET` calls?'
+          options:
+            - 'Atomicity (no concurrent race conditions) and a single network round trip instead of two'
+            - 'Global cross-region consensus'
+          correct: 0
+      - text: 'Redis forbids `HMSET` from API gateways'
+        misconceptionTag: redis-forbids-hmset
+        followUp:
+          prompt: 'Redis allows `HMSET`, but another gateway can sneak in between `HMGET` and `HMSET`. How does a Lua script stop that interleaving?'
+          options:
+            - 'The entire read + refill + decrement runs atomically as one indivisible operation inside Redis'
+            - 'It does not stop interleaving'
+          correct: 0
+    correct: 0
+    microExplanation: 'Redis Lua (`EVALSHA`) executes read, refill, check, and decrement atomically in a single RTT.'
+    referenceAnchor: how-it-works
+
+  # --- keys-layers-and-failure-modes ---
+  - id: kl-1
+    subskill: keys-layers-and-failure-modes
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We keyed our authenticated SaaS API rate limit solely on client IP address (60 req/min per IP) because IP headers are easy to read at the load balancer.'"
+    options:
+      - text: 'Thousands of legitimate users behind a corporate NAT, university Wi-Fi, or mobile carrier share one public IP and will lock each other out, while attackers can rotate botnet IPs; key authenticated routes on `user_id` or `api_key_id`'
+      - text: 'HTTP requests never have a source IP address'
+        misconceptionTag: http-no-ip
+        followUp:
+          prompt: 'Every TCP/HTTP connection has a source IP — what happens when 500 employees at an Enterprise customer all sit behind one corporate office NAT IP?'
+          options:
+            - 'All 500 employees share a single 60 req/min bucket and immediately get throttled with 429s'
+            - 'Each employee gets their own 60 req/min'
+          correct: 0
+      - text: 'Load balancers cannot read IP addresses'
+        misconceptionTag: lb-no-ip
+        followUp:
+          prompt: 'Load balancers easily read IPs, so why is IP a poor primary key for an *authenticated* SaaS API?'
+          options:
+            - 'Multiple legitimate users share NAT IPs, whereas `user_id` or `api_key_id` isolates each account cleanly'
+            - 'IPs are too long to store in Redis'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS IP-based rate limiting still necessary?'
+      options:
+        - 'On unauthenticated / pre-auth endpoints (public pages, `/login`, `/signup`) and at the CDN/edge to drop volumetric DDoS before requests ever hit authentication middleware — paired with per-account limits on `/login`'
+        - 'Never — IP addresses should never be used for rate limiting'
+      correct: 0
+      explanation: 'Layer IP limits at the edge/pre-auth tier with generous NAT headroom, and use `user_id`/`api_key_id` once authenticated.'
+    microExplanation: 'Key authenticated traffic on `user_id` or `api_key_id`; reserve IP limits for edge DDoS protection and unauthenticated routes.'
+    referenceAnchor: how-it-works
+
+  - id: kl-2
+    subskill: keys-layers-and-failure-modes
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'Your Redis rate-limiter cluster goes unreachable for 2 minutes. How should your API gateway handle `GET /v1/products` vs. `POST /v1/auth/login`?'
+    options:
+      - text: 'Fail **open** on `GET /v1/products` (falling back to a conservative local in-memory limiter) to preserve storefront availability, and fail **closed** on `POST /v1/auth/login` to prevent brute-force credential stuffing'
+      - text: 'Fail closed on both so the entire e-commerce site goes down immediately'
+        misconceptionTag: always-fail-closed
+        followUp:
+          prompt: 'If Redis blips for 2 minutes, should you block every shopper from browsing products, or only protect high-risk endpoints like `/login`?'
+          options:
+            - 'Fail open (with local fallback) on low-risk reads like `/products`, fail closed on security-critical `/login`'
+            - 'Block everything'
+          correct: 0
+      - text: 'Fail open on `/login` with zero fallback so attackers can try millions of passwords'
+        misconceptionTag: fail-open-login
+        followUp:
+          prompt: 'What happens if an attacker triggers or notices a Redis outage and `/login` fails completely open?'
+          options:
+            - 'Unthrottled credential stuffing / brute-force attacks — security-sensitive endpoints should fail closed (or enforce a strict local cap)'
+            - 'Nothing bad happens'
+          correct: 0
+    correct: 0
+    microExplanation: 'Classify fail-open vs. fail-closed per endpoint tier: availability for low-risk reads, strict protection for auth and costly mutations.'
+    referenceAnchor: trade-offs
+
+  # --- sizing-and-load-shedding ---
+  - id: sl-1
+    subskill: sizing-and-load-shedding
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'You have 20 million active API keys in Redis. Each token bucket entry (key name + `tokens` + `last_refill_ts` + Redis metadata overhead) consumes ~100 bytes. How many GB of RAM do those 20 million buckets consume?'
+    answer: 2
+    unit: 'GB'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Multiply `20,000,000 keys × 100 bytes/key` and divide by `10^9` bytes per GB.'
+      options:
+        - '2 GB (`2,000,000,000 bytes`)'
+        - '20 GB'
+        - '0.2 GB'
+      correct: 0
+    microExplanation: '`20M × 100 bytes = 2 GB` — token bucket state is tiny in RAM because it stores O(1) state per key and expires idle keys via TTL.'
+    referenceAnchor: worked-example
+
+  - id: sl-2
+    subskill: sizing-and-load-shedding
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: '5,000 mobile clients all hit a rate limit at `12:00:00` and receive `HTTP 429` with `Retry-After: 1`. If every client retries at `12:00:01.000` with fixed backoff and **no jitter**, what happens?'
+    options:
+      - text: 'All 5,000 clients slam the API in synchronized thundering waves every second (retry storm), keeping gateways and Redis pinned in overload; adding random jitter spreads retries smoothly'
+      - text: 'The server automatically distributes them evenly across the next minute'
+        misconceptionTag: server-spreads-fixed-retries
+        followUp:
+          prompt: 'The server cannot control when a client sends its next HTTP request! If all 5,000 clients wait *exactly* 1.000 s, when do all 5,000 requests hit the server again?'
+          options:
+            - 'At the exact same instant (`12:00:01`), creating a synchronized retry storm unless clients add random jitter'
+            - 'Spread evenly over 60 seconds'
+          correct: 0
+      - text: 'Every client succeeds on the next retry because the bucket doubled in size'
+        misconceptionTag: bucket-doubles-on-429
+        followUp:
+          prompt: 'Does a 429 double the bucket size? No — only a small number of tokens refilled, so what happens when 5,000 clients retry simultaneously?'
+          options:
+            - 'Most get rejected again in a synchronized retry storm; exponential backoff + jitter breaks the wave'
+            - 'All 5,000 succeed'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why should teams roll out a brand-new rate-limiting rule in **shadow (log-only) mode** before turning on `429` rejections?'
+      options:
+        - 'To measure real partner/client traffic distributions and catch misconfigured thresholds before accidentally breaking legitimate production integrations'
+        - 'Because Redis requires shadow mode for 24 hours before `EVALSHA` works'
+      correct: 0
+      explanation: 'Shadow mode de-risks new limits by surfacing unexpected legitimate bursts before enforcing hard rejections.'
+    microExplanation: 'Pair `429` + `Retry-After` with client-side exponential backoff + jitter to prevent synchronized retry storms.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  algorithms-and-bursts:
+    prompt: 'Compare Token Bucket, Leaky Bucket (GCRA), Fixed Window Counter, Sliding Window Log, and Sliding Window Counter on bursts, boundary accuracy, and memory.'
+    rubric:
+      - 'Explains Token Bucket (`b` burst, `r` average, O(1) memory) vs. Leaky Bucket/GCRA (smooth fixed output rate)'
+      - 'Explains the Fixed Window 2× boundary burst bug'
+      - 'Contrasts Sliding Window Log (exact, O(N) memory) with Sliding Window Counter (approximate, O(1) memory)'
+    flawCheck:
+      prompt: 'Which comparison is accurate?'
+      options:
+        - 'Token Bucket uses O(1) memory and allows bursts up to `b` at average rate `r`; Fixed Window suffers 2× edge bursts; Sliding Window Log is exact but uses O(limit) memory per key.'
+        - 'Fixed Window Counters never allow bursts above the configured per-minute rate.'
+        - 'Sliding Window Log uses less memory than Token Bucket at 10,000 req/min.'
+      correct: 0
+      explanation: 'Token Bucket and Sliding Window Counter give O(1) memory without fixed-window boundary spikes.'
+  distributed-redis-atomicity:
+    prompt: 'Explain how to enforce a global rate limit across 20 stateless API gateways without race conditions, and how to scale it past 1M RPS.'
+    rubric:
+      - 'Explains why local per-gateway counters multiply limits by N servers and why shared Redis is needed'
+      - 'Explains why separate `GET` + `SET` has a concurrency race condition and how an atomic Redis Lua script (`EVALSHA`) fixes it in 1 RTT'
+      - 'Explains Redis sharding and local token batching (quota leases) for 1M+ RPS or hot tenants'
+    flawCheck:
+      prompt: 'Which architecture is sound?'
+      options:
+        - 'Store token buckets in sharded Redis updated via atomic Lua (`EVALSHA`), and add local token batching if hot keys exceed single-shard Redis throughput.'
+        - 'Keep independent unsynced counters in each of 20 gateways for exact global limits.'
+        - 'Use separate Redis `GET` and `SET` calls in application code for atomicity.'
+      correct: 0
+      explanation: 'Atomic Redis Lua prevents concurrent over-admission in one RTT; local batching scales hot keys past single-shard limits.'
+  keys-layers-and-failure-modes:
+    prompt: 'Explain where to enforce rate limits, what keys to use for authenticated vs. anonymous traffic, and how to decide fail-open vs. fail-closed.'
+    rubric:
+      - 'Describes layered enforcement (CDN/edge for DDoS, API gateway for user/API-key quotas, app layer for domain/cost limits)'
+      - 'Uses `user_id`/`api_key_id` for authenticated routes (explaining the shared NAT IP pitfall) and IP + account for `/login`'
+      - 'Differentiates fail-open (with local fallback) on low-risk reads from fail-closed on security/cost-sensitive endpoints'
+    flawCheck:
+      prompt: 'Which policy is best practice?'
+      options:
+        - 'Key authenticated traffic on `user_id`/`api_key_id`, return `429` with `Retry-After`, fail open with local fallback on general reads, and fail closed on `/login`.'
+        - 'Key all authenticated enterprise traffic solely on IP address.'
+        - 'Fail closed globally on every endpoint whenever Redis experiences a 50 ms blip.'
+      correct: 0
+      explanation: 'Tailor keys and failure modes to authentication context and endpoint risk.'
+  sizing-and-load-shedding:
+    prompt: 'Explain how to estimate Redis memory for a token bucket, why rate limiting alone does not protect against slow DB queries, and how clients should retry 429s.'
+    rubric:
+      - 'Estimates Redis RAM as `active_keys × ~100 bytes` with TTL expiry for idle buckets'
+      - 'Distinguishes per-client rate limiting (RPS fairness) from concurrency limiting / load shedding (capping in-flight requests when latency spikes)'
+      - 'Specifies exponential backoff with random jitter on 429 retries to avoid retry storms'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Pair per-client rate limits with concurrency limits (load shedding) for slow backends, and instruct clients to retry 429s using exponential backoff with jitter.'
+        - 'Per-user RPS rate limits automatically prevent thread-pool exhaustion when DB latency jumps 100×.'
+        - 'Fixed 1-second retries without jitter prevent thundering herds.'
+      correct: 0
+      explanation: 'Concurrency limits catch latency-induced saturation, and jitter breaks synchronized retry storms.'
+
+capstone:
+  title: 'Designing a global distributed API rate limiter'
+  scenario: 'You are designing the rate-limiting layer for a multi-tenant SaaS API running 25 stateless API gateways behind a load balancer, serving 60,000 RPS across 10 million active API keys. Authenticated endpoints allow 120 req/min (`r = 2/s`, burst `b = 20`); `/v1/auth/login` allows 10 attempts/15 min.'
+  subskills:
+    [
+      algorithms-and-bursts,
+      distributed-redis-atomicity,
+      keys-layers-and-failure-modes,
+      sizing-and-load-shedding,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'If each active token bucket takes ~100 bytes in Redis (key + `tokens` + `last_refill_ts` + metadata), how many GB of RAM do all 10 million active API keys need?'
+      answer: 1
+      unit: 'GB'
+      tolerance: 0.05
+      explanation: '`10,000,000 × 100 bytes = 1,000,000,000 bytes = 1 GB` (easily fits in a 3-shard Redis Cluster with replicas).'
+    - type: choice
+      prompt: 'How should the 25 gateways update the shared Redis token buckets so concurrent requests for the same API key never race and exceed `b = 20`?'
+      options:
+        - 'Execute the lazy refill, check, and decrement inside a single atomic Redis Lua script (`EVALSHA`) keyed by `api_key_id`, returning `429` + `Retry-After` when tokens < 1'
+        - 'Run `redis.GET` and `redis.SET` as two separate calls from each gateway'
+        - "Store each key's bucket only in the local memory of whichever gateway received the request"
+      correct: 0
+      explanation: 'Atomic Redis Lua (`EVALSHA`) eliminates the GET/SET race condition in a single round trip.'
+    - type: choice
+      prompt: 'A Redis shard becomes unreachable for 90 seconds. What failure policy keeps both availability and security intact?'
+      options:
+        - 'Fail open on standard read routes (falling back to a conservative local per-gateway token bucket) while failing closed on `/v1/auth/login`, and advise clients to retry 429s with exponential backoff + jitter'
+        - 'Fail closed on every single endpoint including public catalog reads'
+        - 'Fail open on `/v1/auth/login` with no fallback limits'
+      correct: 0
+      explanation: 'Per-endpoint failure modes preserve storefront availability while blocking brute-force attacks on login during a Redis outage.'

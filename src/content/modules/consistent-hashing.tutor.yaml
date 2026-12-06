@@ -1,0 +1,401 @@
+module: consistent-hashing
+
+subskills:
+  - id: modulo-vs-ring
+    title: Modulo failure & hash ring fundamentals
+    sectionAnchor: how-it-works
+    intro: 'Naive `hash(key) mod N` remaps nearly every key (~91% when scaling 10 -> 11) whenever N changes, triggering cache miss storms. Consistent hashing maps keys and servers onto a circular hash ring so adding or removing a node moves only ~1/N of keys.'
+  - id: virtual-nodes
+    title: Virtual nodes, load balance & smooth failover
+    sectionAnchor: how-it-works
+    intro: "Placing 100-200 virtual nodes (vnodes) per physical server smooths out uneven ring arcs, spreads a crashed node's load across all surviving peers instead of slamming one neighbor, and supports heterogeneous hardware via proportional vnode counts."
+  - id: replication-and-hot-keys
+    title: Ring replication (preference lists) & hot-key mitigation
+    sectionAnchor: how-it-works
+    intro: 'Walk clockwise to pick R distinct physical hosts (skipping duplicate vnodes of the same server/AZ). Remember consistent hashing balances key count, NOT a single viral hot key — mitigate hot keys with L1 caching, read replicas, or selective key salting.'
+  - id: bounded-loads-and-alternatives
+    title: Bounded loads, fixed hash slots & production trade-offs
+    sectionAnchor: in-the-real-world
+    intro: "Bounded-load consistent hashing caps server load at `(1 + epsilon) * avg` and spills overflow clockwise; fixed hash slots (like Redis Cluster's 16,384 slots) simplify stateful database migration; Rendezvous hashing removes vnodes for small N."
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [modulo-vs-ring]
+    prompt: 'You scale a 10-node Memcached cluster to 11 nodes. Roughly what fraction of keys remap under `hash(key) mod N` vs. consistent hashing?'
+    options:
+      - '~91% under modulo vs. ~9.1% (1/11) under consistent hashing'
+      - '~9.1% under modulo vs. ~91% under consistent hashing'
+      - '~50% under both'
+      - '0% under consistent hashing'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [virtual-nodes]
+    prompt: 'Why do production consistent-hashing clusters assign ~100-200 virtual nodes per physical server instead of 1 point per server?'
+    options:
+      - 'To split a single hot celebrity key across all servers'
+      - "To reduce key-distribution skew and prevent 100% of a failed server's traffic from landing on a single clockwise neighbor"
+      - 'To avoid binary search'
+      - 'Because 32-bit hash spaces require at least 100 entries'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [replication-and-hot-keys]
+    prompt: 'A viral celebrity profile key gets 50,000 reads/sec on a 20-node consistent-hashed cache. What happens if you double the cluster to 40 nodes and double virtual nodes to 300/node?'
+    options:
+      - 'Traffic on that key drops to 1,250 reads/sec per node'
+      - 'The single hot key still hashes to ONE point on the ring and still melts one node; you need L1 caching, read replicas, or key salting'
+      - 'The hot key automatically splits into 300 shards'
+      - 'Cache hit ratio drops to 0%'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [bounded-loads-and-alternatives]
+    prompt: 'Why does Redis Cluster use 16,384 fixed hash slots (`CRC16(key) mod 16384`) mapped to nodes instead of a continuous virtual-node ring?'
+    options:
+      - 'Because CRC16 cannot be used on a ring'
+      - 'Fixed slots give explicit, pauseable, one-slot-at-a-time stateful migration and simple per-slot key tracking'
+      - 'Because fixed slots require zero cluster metadata'
+      - 'Because fixed slots eliminate hot keys automatically'
+    correct: 1
+
+probes:
+  # --- modulo-vs-ring ---
+  - id: mr-1
+    subskill: modulo-vs-ring
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'A 10-node distributed cache using consistent hashing holds 100 million keys. You add an 11th node. Roughly how many million keys move to the new node?'
+    answer: 9.1
+    unit: 'million keys'
+    tolerance: 0.15
+    defaultFollowUp:
+      prompt: 'With 11 total nodes on the ring, the new node takes roughly `1 / 11` of the 100 million keys. What is `100 / 11`?'
+      options:
+        - '~9.1 million keys (`100 / 11`)'
+        - '~90.9 million keys (`100 * 10 / 11`)'
+        - '~50 million keys'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why does scaling a 10-node cluster to 11 nodes under `hash(key) mod N` move ~90.9% of keys instead of ~9.1%?'
+      options:
+        - 'Because changing the modulus from 10 to 11 alters `hash(key) mod N` for nearly every integer hash value, so almost every key lands on a different server index and causes a cache miss storm'
+        - 'Because modulo hashing deletes keys when N increases'
+      correct: 0
+      explanation: 'Changing the divisor N scrambles remainders across almost the entire keyspace (~10/11 remap), whereas a ring only shifts the single arc claimed by the new node (~1/11).'
+    microExplanation: 'Adding the (N+1)th node on a consistent hash ring moves only `~1/(N+1)` of keys — 10x less disruption than modulo at N = 10.'
+    referenceAnchor: worked-example
+
+  - id: mr-2
+    subskill: modulo-vs-ring
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'In code, how does a client find which server owns `key` on a consistent hash ring with `N = 50` servers and `V = 150` virtual nodes each (`7,500` ring points), and what is the lookup complexity?'
+    options:
+      - text: 'Store sorted `(hash, server_id)` pairs in an array, hash `key`, and run binary search (`upper_bound`) in `O(log(N * V))` (~13 comparisons, < 100 ns), wrapping to index 0 past the max point'
+      - text: 'Scan every key in the cluster in `O(K)` time'
+        misconceptionTag: scan-all-keys
+        followUp:
+          prompt: 'The ring only stores server/vnode positions (7,500 entries), NOT the 100 million keys! How do you find the first server clockwise from `hash(key)` in a sorted array of 7,500 positions?'
+          options:
+            - 'Binary search (`O(log(N * V))`) with wrap-around to index 0'
+            - 'Linear scan of all 100 million keys'
+          correct: 0
+      - text: 'Run `hash(key) mod 7500`'
+        misconceptionTag: mod-ring-size
+        followUp:
+          prompt: 'If you took `mod 7500`, adding one server (150 more entries -> 7,650) would break every modulo result again! How do you locate the next clockwise point on a fixed `0..2^32-1` ring?'
+          options:
+            - 'Binary search on the sorted ring array of `(hash, server_id)` in `O(log(N * V))`'
+            - 'Use `mod 7650`'
+          correct: 0
+    correct: 0
+    microExplanation: 'A sorted array of `(hash, server_id)` with binary search (`upper_bound` + wrap-around) routes keys in `O(log(N * V))` — nanoseconds in CPU cache.'
+    referenceAnchor: how-it-works
+
+  # --- virtual-nodes ---
+  - id: vn-1
+    subskill: virtual-nodes
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A 10-node cache cluster runs at 65% CPU per node with NO virtual nodes (1 point per server on the ring). Server 4 crashes. What happens to the remaining 9 servers?'
+    options:
+      - text: "100% of Server 4's traffic dumps onto its single clockwise neighbor (Server 5), pushing Server 5 past 100% CPU and risking a cascading domino outage"
+      - text: "Server 4's traffic spreads evenly (+7% CPU each) across all 9 surviving servers"
+        misconceptionTag: no-vnode-even-failover
+        followUp:
+          prompt: 'Without virtual nodes, Server 4 owns one single contiguous arc on the ring. When Server 4 vanishes, how many servers sit immediately clockwise of that arc?'
+          options:
+            - "Just ONE neighbor (Server 5) absorbs 100% of Server 4's load — virtual nodes are what spread failover across all 9 survivors"
+            - 'All 9 servers share it equally'
+          correct: 0
+      - text: 'All 10 servers lose 90% of their keys'
+        misconceptionTag: ring-loses-all-keys
+        followUp:
+          prompt: "Consistent hashing limits remapping to only Server 4's arc (~10% of keys). The danger without vnodes is WHERE that 10% lands — on all 9 peers or on 1 neighbor?"
+          options:
+            - 'All on 1 clockwise neighbor, risking cascading overload'
+            - 'Spread across 9 peers'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'You have 8 servers with 64 GB RAM and 2 newer servers with 128 GB RAM. How do virtual nodes let you use the bigger servers proportionally without changing the hashing algorithm?'
+      options:
+        - 'Assign 2x as many virtual nodes (e.g. 300 instead of 150) to the 128 GB servers so they naturally claim twice the ring arc and twice the keys'
+        - 'Assign 1 virtual node to every server regardless of hardware size'
+      correct: 0
+      explanation: 'Proportional vnode counts handle heterogeneous fleets cleanly with zero special-case routing logic.'
+    microExplanation: 'Virtual nodes (typically 100-200/server) prevent domino failovers, cut load skew to ~5-10%, and weight heterogeneous hardware.'
+    referenceAnchor: how-it-works
+
+  - id: vn-2
+    subskill: virtual-nodes
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To get 0.01% load variance across our 500-node cluster, we configured 50,000 virtual nodes per physical server.'"
+    options:
+      - text: '500 * 50,000 = 25 million ring points per client/proxy — bloating RAM, slowing ring rebuilds/gossip, and hurting CPU cache locality for tiny variance gains over 100-200 vnodes'
+      - text: 'Virtual nodes do not reduce load variance at all'
+        misconceptionTag: vnodes-no-balance
+        followUp:
+          prompt: 'Virtual nodes DO reduce variance (roughly `1 / sqrt(V)`), so 100-200 vnodes already hits ~5-10% skew. What breaks when you push V to 50,000 across 500 servers?'
+          options:
+            - '25 million ring entries bloat memory, gossip traffic, and lookup cache misses with diminishing balance returns'
+            - 'Hashing stops being deterministic'
+          correct: 0
+      - text: '500 servers cannot use consistent hashing'
+        misconceptionTag: ring-max-500
+        followUp:
+          prompt: '500 servers work great on a ring — the issue is `500 * 50,000 = 25,000,000` virtual points. What is the typical production sweet spot for vnodes per node?'
+          options:
+            - '100-200 vnodes per node (~50k-100k entries total, compact and well-balanced)'
+            - '1 vnode per node'
+          correct: 0
+    correct: 0
+    microExplanation: 'Keep vnodes in the ~100-200 per-server sweet spot: enough for tight load balance and smooth failover without exploding routing metadata.'
+    referenceAnchor: trade-offs
+
+  # --- replication-and-hot-keys ---
+  - id: rh-1
+    subskill: replication-and-hot-keys
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the bug in this `R = 3` replica-selection code on a virtual-node ring: `replicas = [ring[(idx + 0) % M], ring[(idx + 1) % M], ring[(idx + 2) % M]]`.'
+    options:
+      - text: 'Two or more adjacent virtual nodes on the ring can belong to the SAME physical server (or same AZ), silently reducing true fault-domain replication below 3; you must walk clockwise skipping already-selected physical hosts/AZs'
+      - text: 'You must walk counter-clockwise for replicas'
+        misconceptionTag: counter-clockwise-replicas
+        followUp:
+          prompt: 'Clockwise is fine — the bug is what happens if `ring[idx]` is `server-a#14` and `ring[idx + 1]` is `server-a#87`. How many distinct physical servers hold the data then?'
+          options:
+            - 'Only 2 (or even 1)! You must skip duplicate physical hosts/AZs while walking clockwise'
+            - 'Still 3 physical servers'
+          correct: 0
+      - text: 'Consistent hashing does not support replication'
+        misconceptionTag: ch-no-replication
+        followUp:
+          prompt: 'Dynamo and Cassandra replicate by walking clockwise around the ring. What must the walker filter out when vnodes are enabled?'
+          options:
+            - 'Duplicate vnodes belonging to a physical server (or rack/AZ) already in the preference list'
+            - 'Keys longer than 32 bytes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If a single hot key `user:celebrity` gets 80,000 reads/sec, you add selective key salting (`user:celebrity#0` .. `#9`) so reads spread across 10 ring nodes. What new cost do you pay on writes?'
+      options:
+        - 'Write amplification (updating all 10 salted copies on every profile edit) or scatter-gather reads if sharding a counter — so salt only detected hot keys, not every key'
+        - 'Zero cost; salting is completely free'
+      correct: 0
+      explanation: 'Key salting trades extra write fan-out (or scatter-gather aggregation) for horizontal read/write relief on a single hot key.'
+    microExplanation: 'Build `R`-replica preference lists from distinct physical hosts/AZs; solve hot keys with L1 caching, read replicas, or selective salting — never more vnodes.'
+    referenceAnchor: how-it-works
+
+  - id: rh-2
+    subskill: replication-and-hot-keys
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: "Your 20-node consistent-hashed cache has 150 vnodes/node. A viral news article key `article:991` spikes to 60,000 reads/sec, saturating Node 7 while the other 19 nodes sit at 15% CPU. You auto-scale the cluster from 20 to 40 nodes. What happens to Node 7's CPU from `article:991`?"
+    options:
+      - text: 'Nothing improves for `article:991` — the key still hashes to one point on the ring, so 100% of its 60,000 reads/sec still hit whichever single node owns that point'
+      - text: "Node 7's load from `article:991` drops in half to 30,000 reads/sec"
+        misconceptionTag: scale-fixes-hot-key
+        followUp:
+          prompt: 'How many points on the hash ring does a single key `article:991` hash to?'
+          options:
+            - 'Exactly ONE point — adding nodes spreads OTHER keys, not a single hot key; you need L1 caching, read replicas, or salting'
+            - 'One point per server'
+          correct: 0
+      - text: 'All 40 nodes share `article:991` automatically'
+        misconceptionTag: auto-share-hot-key
+        followUp:
+          prompt: "Consistent hashing routes every request for `article:991` to the same primary owner. What actually spreads a single hot key's read load?"
+          options:
+            - 'In-process L1 cache on app servers, read replicas, or selective key salting (`article:991#0..#9`)'
+            - 'Adding more virtual nodes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Consistent hashing balances key *count*, not per-key *traffic*; adding nodes or vnodes never relieves a single hot key.'
+    referenceAnchor: how-it-works
+
+  # --- bounded-loads-and-alternatives ---
+  - id: ba-1
+    subskill: bounded-loads-and-alternatives
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does **Consistent Hashing with Bounded Loads** (Google / Vimeo) prevent a sudden skew burst from overloading one cache/proxy node while keeping high cache locality?'
+    options:
+      - text: "It caps each node at `(1 + epsilon) * average_load`; if a key's primary owner is at its cap, the router deterministically walks clockwise to the next node with spare capacity"
+      - text: 'It falls back to random routing for every request'
+        misconceptionTag: bounded-random
+        followUp:
+          prompt: 'Random routing destroys cache hit ratio. How does Bounded Loads preserve cache locality while stopping overload?'
+          options:
+            - 'Requests still hit the primary owner unless it exceeds `(1 + epsilon) * avg`, in which case overflow spills deterministically to the next clockwise node'
+            - 'It drops excess requests'
+          correct: 0
+      - text: 'It rehashes the entire ring every 5 seconds'
+        misconceptionTag: bounded-rehash
+        followUp:
+          prompt: 'Rehashing every 5 seconds would wreck cache hit ratios. What does the router check before sending a request to the primary ring owner?'
+          options:
+            - "Whether the owner's active load is below `(1 + epsilon) * average_load`; if full, walk clockwise to the next non-full node"
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When is **Rendezvous (HRW) hashing** (`argmax_s hash(key, s)`) a better choice than a virtual-node ring, and when does it lose?'
+      options:
+        - 'It wins for small clusters (tens of nodes) because it needs zero vnodes or ring tables and naturally balances load; it loses at large N (hundreds/thousands of nodes) because lookup is `O(N)` instead of `O(log(N * V))`'
+        - 'Rendezvous hashing is always `O(1)` and strictly better at 10,000 nodes'
+      correct: 0
+      explanation: 'Rendezvous trades `O(N)` per-request hashing for zero ring metadata — ideal for small fleets, slower than binary search on huge fleets.'
+    microExplanation: 'Bounded Loads cap per-node load at `(1 + epsilon) * avg` with deterministic clockwise spillover; Rendezvous simplifies small-N clusters.'
+    referenceAnchor: how-it-works
+
+  - id: ba-2
+    subskill: bounded-loads-and-alternatives
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'You are scaling a **stateful** distributed key-value database (20 TB across 20 nodes) by adding 2 new nodes. What happens operationally compared to scaling a stateless Memcached cluster?'
+    options:
+      - text: 'Consistent hashing still limits the moved share to ~2/22 (~9%), but the database must physically stream ~1.8 TB of disk data (SSTables/blocks) across the network with rate limiting and coordinated membership so reads/writes stay consistent during handoff'
+      - text: 'Nothing needs to move across the network because consistent hashing makes data appear on the new nodes automatically'
+        misconceptionTag: stateful-zero-stream
+        followUp:
+          prompt: 'In Memcached, a remapped key just misses once and refills from the DB. In a stateful database (the system of record), where do the 1.8 TB of remapped keys come from?'
+          options:
+            - 'They must be streamed across the network from existing owners to the new nodes before ownership switches'
+            - 'They are regenerated from thin air'
+          correct: 0
+      - text: 'All 20 TB must be copied to every node'
+        misconceptionTag: stateful-copy-all
+        followUp:
+          prompt: 'Consistent hashing still minimizes movement to `~2/22` (~9% of 20 TB ≈ 1.8 TB), not 100%. What extra operational care does streaming 1.8 TB require?'
+          options:
+            - 'Bandwidth throttling/rate limiting and coordinated topology handoff (or fixed hash slots migrated one at a time)'
+            - 'Deleting the old nodes first'
+          correct: 0
+    correct: 0
+    microExplanation: 'Consistent hashing minimizes *how much* data moves (`~1/N`), but stateful stores still must stream and throttle that data across the network during rebalancing.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  modulo-vs-ring:
+    prompt: 'Explain why `hash(key) mod N` breaks when scaling a cache or database, and how a consistent hashing ring reduces key movement to `~1/N`.'
+    rubric:
+      - 'Shows that changing N scrambles `hash(key) mod N` (~91% remap at 10 -> 11), causing cache miss storms or massive data shuffles'
+      - 'Explains placing both servers and keys on a circular hash space and walking clockwise (`O(log M)` binary search with wrap-around)'
+      - 'Explains adding/removing a node only shifts keys in its adjacent arc (~1/N)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Consistent hashing decouples key placement from N on a circular ring so adding/removing a server moves only ~1/N keys, whereas `hash(key) mod N` remaps nearly all keys.'
+        - 'Consistent hashing moves 0 keys when a server is added.'
+        - '`hash(key) mod N` only moves 1/N keys when N increases by 1.'
+      correct: 0
+      explanation: 'Modulo remaps ~N/(N+1) keys; consistent hashing moves only ~1/(N+1).'
+  virtual-nodes:
+    prompt: 'Explain what virtual nodes are, the three problems they solve on a consistent hash ring, and why 100-200 vnodes/node is a sweet spot.'
+    rubric:
+      - 'Explains hashing each physical server V times onto the ring'
+      - 'Covers (1) reducing uneven arc skew, (2) spreading failover load across all survivors instead of one neighbor, and (3) weighting heterogeneous hardware'
+      - 'Notes the metadata/memory trade-off if V is set way too high (e.g. 50,000/node)'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Assigning ~100-200 vnodes per server smooths key skew, prevents single-neighbor domino failovers, and weights heterogeneous hardware without bloating routing tables.'
+        - 'Virtual nodes split a single viral hot key across every node in the cluster.'
+        - 'Using 1 point per server guarantees perfectly equal load across 5 servers.'
+      correct: 0
+      explanation: 'Vnodes fix key-count skew, failover concentration, and hardware weighting — not single hot keys.'
+  replication-and-hot-keys:
+    prompt: 'Explain how to replicate keys to `R = 3` nodes on a virtual-node ring without a fault-domain bug, and how to handle a celebrity hot key.'
+    rubric:
+      - 'Explains walking clockwise to build a preference list while skipping duplicate vnodes belonging to the same physical server/rack/AZ'
+      - 'Explains why consistent hashing and virtual nodes do NOT fix a single hot key (one key hashes to one point)'
+      - 'Names concrete hot-key fixes (L1 in-process cache, read replicas, or selective key salting with its write-amplification trade-off)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Skip duplicate physical hosts/AZs when walking clockwise for `R` replicas, and handle hot keys with L1 caching, read replicas, or selective salting rather than adding more vnodes.'
+        - 'Taking the next 3 raw vnodes clockwise always gives 3 independent physical servers.'
+        - 'Adding 20 more servers to the ring automatically fixes a single hot key.'
+      correct: 0
+      explanation: 'Preference lists must deduplicate physical hosts/AZs, and hot keys need caching/replication/salting.'
+  bounded-loads-and-alternatives:
+    prompt: 'Compare classic vnode consistent hashing against Bounded Loads, Rendezvous (HRW) hashing, and fixed hash slots (Redis Cluster).'
+    rubric:
+      - 'Explains Bounded Loads caps each node at `(1 + epsilon) * avg` and spills clockwise under skew'
+      - 'Explains fixed hash slots (e.g., 16,384 in Redis Cluster) give explicit, pauseable slot-by-slot stateful migration'
+      - 'Explains Rendezvous hashing removes ring/vnode metadata with `O(N)` lookup suited to small fleets'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use vnode rings for large stateless caches/proxies, Bounded Loads to cap skew overload, Rendezvous for small N without ring state, and fixed hash slots for stateful DBs needing controlled slot migration.'
+        - 'Bounded Loads disables hashing and uses pure round-robin.'
+        - 'Redis Cluster uses fixed hash slots because it cannot run on more than 2 nodes.'
+      correct: 0
+      explanation: 'Each variant fits a clear operational regime: skew capping (Bounded Loads), small-N simplicity (Rendezvous), and stateful slot migration (fixed slots).'
+
+capstone:
+  title: 'Scaling a 10-node distributed cache during a viral traffic event'
+  scenario: 'You run a 10-node Memcached cluster holding 100 million user-profile keys (150 vnodes/node) in front of PostgreSQL. Two things happen at once: traffic grows so you must add an 11th node without crushing PostgreSQL, AND a celebrity key `user:vip` spikes to 50,000 reads/sec.'
+  subskills:
+    [
+      modulo-vs-ring,
+      virtual-nodes,
+      replication-and-hot-keys,
+      bounded-loads-and-alternatives,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'When you add the 11th Memcached node on the consistent hash ring (100 million keys total), roughly how many million keys change owner?'
+      answer: 9.1
+      unit: 'million keys'
+      tolerance: 0.15
+      explanation: '`100M / 11 ≈ 9.09M` keys (~9.1%), compared to ~90.9M keys under `hash(key) mod N`.'
+    - type: choice
+      prompt: 'Adding the 11th node relieved overall fleet memory, but the node owning `user:vip` is still pegged at 100% CPU from 50,000 reads/sec on that single key. What actually fixes the hot key?'
+      options:
+        - 'Add a short-TTL in-process L1 cache on app servers (or selectively salt/replicate `user:vip#0..#9` across 10 ring points) — because a single key always hashes to one ring point regardless of node or vnode count'
+        - 'Increase virtual nodes from 150 to 1,500 per server'
+        - 'Add 10 more Memcached servers to the ring'
+      correct: 0
+      explanation: 'One key hashes to one point on the ring; only L1 caching, read replicas, or selective key salting splits its traffic.'
+    - type: choice
+      prompt: 'How should you roll out the new 11-node ring config to 200 app servers so even the 9.1% cache miss bump does not spike PostgreSQL?'
+      options:
+        - 'Roll out the updated ring progressively (e.g., 5% -> 25% -> 100% over a few minutes) or briefly dual-read the previous ring owner on a miss while warming the new node'
+        - 'Flush all 10 existing Memcached servers first, then add the 11th'
+        - 'Switch from consistent hashing to `hash(key) mod 11` during the deploy'
+      correct: 0
+      explanation: 'Staged rollout or brief dual-read warm-up smooths the 9.1% miss bump so PostgreSQL barely notices the scale-out.'

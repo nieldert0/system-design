@@ -1,6 +1,7 @@
 ---
 slug: geospatial-indexing
 title: Geospatial indexing
+socratic: true
 section: databases
 readFirst:
   - indexes-and-sql-tuning
@@ -102,6 +103,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import GeohashFlow from '#lib/diagrams/GeohashFlow.svelte';
 </script>
 
@@ -143,6 +147,31 @@ Each character adds 5 bits, split between longitude and latitude (longitude gets
 
 You can check row 6: 360° / 2^15 = 0.011° of longitude, times 111 km is 1.22 km; 180° / 2^15 = 0.0055° of latitude is 0.61 km. Away from the equator the cells get narrower, because a degree of longitude shrinks with the cosine of the latitude: at 60° north it is half as wide.
 
+<SocraticStep
+label="Predict the miss"
+prompt="A service finds nearby cafés by querying only the user’s own 6-character geohash cell. A user stands 20 metres from a café, but the café never shows up. Why?"
+options={[
+'The café is just across a cell edge, so it has a different geohash',
+'Geohash cannot tell apart places less than 100 metres apart',
+'The café was indexed with a 5-character geohash by mistake'
+]}
+correct={0}
+nudge="Two points can be very close and still fall into different cells. What lies between them?"
+devilsAdvocate={{
+		prompt: 'So why not just use bigger cells, so edges matter less?',
+		options: [
+			'Edges still exist, and bigger cells return far more candidates',
+			'Bigger cells overlap their neighbours, so the edges go away'
+		],
+		correct: 0,
+		note: 'Any grid has edges somewhere. Querying the 8 neighbours fixes the miss; the cell size controls how many extra candidates you filter.'
+	}}
+>
+
+Cell boundaries do not care how close two points are. Querying the user’s cell plus its 8 neighbours finds anything within one cell’s width, wherever the user stands in their cell. <Src id="wiki-geohash" />
+
+</SocraticStep>
+
 ### The edge problem and neighbours
 
 A shared prefix means two points are close, but two close points need not share a prefix. A café just north of the equator and one 5 metres south of it start with different first characters. More commonly, a user standing near the edge of their cell has their nearest restaurant in the next cell. <Src id="wiki-geohash" />
@@ -171,6 +200,15 @@ PostGIS, the spatial extension for PostgreSQL, builds R-tree-style indexes throu
 ## Worked example
 
 A food app in Singapore, close to the equator so the precision table applies almost as written, has **50,000 restaurants** spread over a **20 km × 20 km** city area. That is 400 km², so **125 restaurants per km²**. A user asks for restaurants **within 1 km**.
+
+<Checkpoint
+	prompt="At 125 restaurants per km², about how many restaurants fall inside a 1 km radius?"
+	answer={393}
+	unit="restaurants"
+	tolerance={0.05}
+	nudge="Area of a circle, times the density."
+	explanation="π × 1² ≈ 3.14 km², × 125 ≈ 393 restaurants. Any index that reads far more than this is wasting work."
+/>
 
 **Step 1, the answer size.** A 1 km circle covers π × 1² = 3.14 km², so the answer is about 3.14 × 125 = **393 restaurants**.
 
@@ -217,19 +255,35 @@ A food app in Singapore, close to the equator so the precision table applies alm
 
 ### How do you find the nearest 10 restaurants when you do not know the radius?
 
+<FollowUpProbe>
+
 Start with a small search (the user's cell and neighbours at a fine precision), and if it returns fewer than 10, widen by dropping a geohash character or adding another ring of H3 cells and repeat. Quadtrees and R-trees support this directly with a best-first search that visits nodes in order of distance; PostGIS exposes it as `ORDER BY geom <-> point LIMIT 10`.
+
+</FollowUpProbe>
 
 ### How would you track a million moving drivers?
 
+<FollowUpProbe>
+
 Each driver reports a location every few seconds, so writes dominate. Keep each driver's current cell (an H3 cell or geohash) in memory, for example in Redis with `GEOADD`, sharded by region, and update only when the location changes. Matching queries the rider's cell and its neighbours. History goes to a separate append-only store, not the hot index.
+
+</FollowUpProbe>
 
 ### Why not shard purely by geohash prefix?
 
+<FollowUpProbe>
+
 Load follows people, not area: a prefix covering central London gets vastly more traffic than one covering the North Sea. Sharding by prefix creates hot shards. Use a finer prefix with many cells per shard and map cells to shards with [consistent hashing](/modules/consistent-hashing), or split the busiest prefixes further.
+
+</FollowUpProbe>
 
 ### Geohash, S2 or H3: which would you pick?
 
+<FollowUpProbe>
+
 Geohash when you want something simple that any store can index as a string. S2 when you need accurate coverings of arbitrary regions, cell ids as integers, and no polar distortion. H3 when the analysis is about neighbours and rings, such as surge pricing or demand heat maps, because hexagon neighbours are all equidistant.
+
+</FollowUpProbe>
 
 ## Go deeper
 

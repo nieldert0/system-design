@@ -1,0 +1,383 @@
+module: queues-and-back-pressure
+
+subskills:
+  - id: async-decoupling-and-queues
+    title: Async decoupling & queue fit
+    sectionAnchor: how-it-works
+    intro: 'Queues decouple accepting slow or failure-prone work (emails, video transcoding, fan-out) from executing it, returning `202 Accepted` fast while workers process in the background. Skip queues for cheap, immediate synchronous checks.'
+  - id: delivery-idempotency-dlq
+    title: Visibility timeouts, idempotency & DLQs
+    sectionAnchor: how-it-works
+    intro: 'Brokers use visibility timeouts for at-least-once delivery: if a worker crashes or runs too slow, the message redelivers to another worker — so every consumer MUST be idempotent. Poison pills failing N times route to a Dead-Letter Queue (DLQ).'
+  - id: back-pressure-and-sizing
+    title: Back pressure, load shedding & sizing
+    sectionAnchor: worked-example
+    intro: 'Queues smooth temporary spikes, never permanent deficits. Bound queue depth (back pressure) so full queues return `503` + backoff instead of OOM-crashing, scale workers on oldest message age, and separate high/low-priority queues.'
+  - id: broker-and-outbox
+    title: SQS/RabbitMQ vs Kafka & Transactional Outbox
+    sectionAnchor: common-follow-up-questions
+    intro: 'Use SQS/RabbitMQ for competing-worker task queues and Kafka for multi-consumer replayable event logs. Avoid lost jobs between DB commit and queue publish using the Transactional Outbox pattern (or CDC).'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [async-decoupling-and-queues]
+    prompt: 'Which operation is a POOR fit for an asynchronous message queue?'
+    options:
+      - 'Transcoding a 4K uploaded video'
+      - 'Sending a welcome email'
+      - "Checking a user's password during synchronous login"
+      - 'Generating a monthly PDF report'
+    correct: 2
+  - id: diag-2
+    difficulty: standard
+    subskills: [delivery-idempotency-dlq]
+    prompt: 'Why must workers consuming from Amazon SQS be idempotent?'
+    options:
+      - 'SQS provides at-least-once delivery, so crashes or slow workers exceeding visibility timeouts cause duplicate message deliveries'
+      - 'SQS drops all messages unless workers are idempotent'
+      - 'SQS only works with SQL `DELETE`'
+      - 'Workers cannot run in parallel otherwise'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [back-pressure-and-sizing, broker-and-outbox]
+    prompt: 'A service commits a new order in Postgres and then calls `sqs.sendMessage(orderId)`. If the process crashes right after the Postgres commit, the fulfillment job is lost forever. What pattern fixes this?'
+    options:
+      - 'Transactional Outbox — write the order and an `outbox_events` row in the SAME Postgres transaction, then relay outbox rows to SQS asynchronously'
+      - 'Remove Postgres transactions'
+      - 'Make the queue size unlimited'
+      - 'Switch SQS to UDP'
+    correct: 0
+
+probes:
+  # --- async-decoupling-and-queues ---
+  - id: adq-1
+    subskill: async-decoupling-and-queues
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'Your checkout handler currently calls a slow external PDF generator (2 s) and an external SMTP email API (1.5 s) inline before returning `200 OK`, making checkout take 4 seconds and fail whenever SMTP blips. How do you fix it?'
+    options:
+      - text: 'Commit the order synchronously, enqueue a receipt job to a durable queue, and return `200`/`202` immediately while background workers generate and email the PDF'
+      - text: 'Increase the HTTP timeout to 60 seconds'
+        misconceptionTag: inflate-timeout-inline
+        followUp:
+          prompt: 'Does a 60-second timeout stop checkout from feeling slow or failing when the external SMTP server blips?'
+          options:
+            - 'No — moving slow/flaky non-critical work onto a durable queue decouples checkout latency and availability from SMTP'
+            - 'Yes'
+          correct: 0
+      - text: 'Put the order validation itself on a queue and charge the card 10 minutes later'
+        misconceptionTag: async-critical-sync
+        followUp:
+          prompt: 'Does the user need immediate confirmation that their order/payment succeeded, while the PDF email can arrive seconds later?'
+          options:
+            - 'Yes — keep the fast order commit synchronous and offload PDF + email to a queue'
+            - 'No'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Now that receipts and bulk marketing digests both run asynchronously, why is putting both into ONE shared queue a production hazard?'
+      options:
+        - "A 1-million-email marketing blast will sit ahead of checkout receipts and delay every customer's receipt by hours — use separate priority queues"
+        - 'Because a queue can only hold one JSON schema'
+      correct: 0
+      explanation: 'Separate high-priority transactional queues from low-priority bulk queues to prevent head-of-line starvation.'
+    microExplanation: 'Offload slow, spiky, or third-party work (PDFs, emails, webhooks) to durable queues, and isolate transactional priority queues from bulk batch queues.'
+    referenceAnchor: worked-example
+
+  - id: adq-2
+    subskill: async-decoupling-and-queues
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our API receives 500 jobs/s all day long, while our workers process 200 jobs/s. Putting Amazon SQS between them solves the capacity gap.'"
+    options:
+      - text: 'A queue only smooths TEMPORARY spikes; when arrival rate permanently exceeds drain rate (500 > 200), backlog grows without bound — you must scale workers above 500/s or shed load'
+      - text: 'SQS cannot hold more than 100 messages'
+        misconceptionTag: sqs-tiny
+        followUp:
+          prompt: 'SQS can hold millions of messages — which means if 500 arrive and 200 leave every second all day, what happens to job wait time?'
+          options:
+            - 'Backlog and wait time grow endlessly until you scale workers or apply back pressure'
+            - 'Wait time stays flat'
+          correct: 0
+      - text: 'Queues speed up worker CPU by 2.5x'
+        misconceptionTag: queue-speeds-cpu
+        followUp:
+          prompt: 'Does buffering jobs in a queue increase how many jobs per second a worker can process?'
+          options:
+            - 'No — it only buffers bursts until workers catch up during quieter periods'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Queues absorb temporary bursts; sustained overload requires adding worker capacity or applying back pressure / load shedding.'
+    referenceAnchor: trade-offs
+
+  # --- delivery-idempotency-dlq ---
+  - id: did-1
+    subskill: delivery-idempotency-dlq
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An SQS queue has a 30-second visibility timeout. Worker A pulls `send_receipt(order_99)` and takes 40 seconds because the SMTP server is slow, then succeeds at t = 40 s. What happened at t = 30 s?'
+    options:
+      - text: 'The visibility timeout expired at 30 s, so SQS delivered `order_99` to Worker B — causing BOTH workers to send the receipt unless the worker checks an idempotency table (and/or heartbeats the timeout)'
+      - text: 'SQS automatically killed Worker A at 30 s'
+        misconceptionTag: sqs-kills-worker
+        followUp:
+          prompt: "SQS is a remote broker — it cannot kill Worker A's process. What DOES SQS do when 30 seconds pass without an `ACK`?"
+          options:
+            - 'Makes the message visible again to Worker B -> duplicate execution unless workers are idempotent and extend timeouts'
+            - 'Deletes the message permanently'
+          correct: 0
+      - text: 'SQS deleted the message at 30 s'
+        misconceptionTag: sqs-deletes-on-timeout
+        followUp:
+          prompt: "Visibility timeout exists so crashed workers don't lose jobs — so when it expires, does SQS delete the message or redeliver it?"
+          options:
+            - 'Redelivers it to another worker'
+            - 'Deletes it'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A malformed message causes a null-pointer crash in every worker that pulls it, so it never `ACK`s. Without a Dead-Letter Queue (DLQ), what happens to your worker fleet?'
+      options:
+        - 'It redelivers forever (poison pill), burning worker CPU/threads and delaying healthy messages until a DLQ diverts it after N failed attempts'
+        - 'SQS fixes the JSON syntax automatically'
+      correct: 0
+      explanation: 'A DLQ isolates poison pills after 3-5 failed attempts and alerts engineers without blocking healthy work.'
+    microExplanation: 'Visibility timeouts enable at-least-once recovery, which means workers must heartbeat long jobs, stay idempotent, and divert poison pills to a DLQ.'
+    referenceAnchor: how-it-works
+
+  - id: did-2
+    subskill: delivery-idempotency-dlq
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: "Why do distributed systems achieve 'effectively once' processing via **at-least-once delivery + idempotent consumers** rather than relying on the broker alone?"
+    options:
+      - text: "Because networks can drop the consumer's `ACK` after the consumer already completed the side effect — only an idempotent destination check can deduplicate the resulting redelivery"
+      - text: 'Because brokers cannot count to 1'
+        misconceptionTag: broker-cant-count
+        followUp:
+          prompt: 'Suppose Worker A updates the DB, then crashes 1 ms BEFORE its `ACK` reaches the broker. Can the broker possibly know Worker A already finished?'
+          options:
+            - "No — so the broker must redeliver, and the worker's idempotent check ignores the duplicate"
+            - 'Yes'
+          correct: 0
+      - text: 'Because at-most-once delivery is always preferred for payments'
+        misconceptionTag: at-most-once-payments
+        followUp:
+          prompt: 'At-most-once delivery silently drops jobs on crash. Is dropping orders acceptable, or is at-least-once + idempotency better?'
+          options:
+            - 'At-least-once + idempotent consumers (zero lost jobs, zero duplicate side effects)'
+            - 'At-most-once'
+          correct: 0
+    correct: 0
+    microExplanation: 'Because a crash right before `ACK` is indistinguishable from a crash before work ran, at-least-once delivery + idempotent consumers is the practical path to exactly-once outcomes.'
+    referenceAnchor: trade-offs
+
+  # --- back-pressure-and-sizing ---
+  - id: bps-1
+    subskill: back-pressure-and-sizing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'During a 5-minute (300 s) flash sale, 600 invoice jobs/s arrive while 10 workers drain 200 jobs/s (net buildup +400 jobs/s). How many jobs accumulate in the queue after 5 minutes?'
+    answer: 120000
+    unit: 'jobs'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Multiply the net buildup rate (600 - 200 = 400 jobs/s) by 300 seconds.'
+      options:
+        - '120,000 jobs'
+        - '180,000 jobs'
+        - '2,000 jobs'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'While that 120,000-job backlog builds up, your workers spend 95% of their time waiting on a slow external SMTP API, so worker CPU sits at 12%. Why does CPU-based autoscaling fail here?'
+      options:
+        - 'CPU stays low during I/O wait, so CPU autoscaling never adds workers — scale on queue depth or `ApproximateAgeOfOldestMessage` instead'
+        - 'Autoscalers cannot read SQS metrics'
+      correct: 0
+      explanation: 'For I/O-bound queue workers, oldest message age / backlog depth per worker reflects real lag far better than CPU.'
+    microExplanation: 'Size burst backlogs (`(in - out) × duration`), autoscale I/O-bound workers on oldest message age, and bound queue size with back pressure.'
+    referenceAnchor: worked-example
+
+  - id: bps-2
+    subskill: back-pressure-and-sizing
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'What happens when a bounded queue reaches its limit under **back pressure**, and how should well-behaved clients respond?'
+    options:
+      - text: 'The API rejects new excess requests with `503 Service Unavailable` / `429` (plus `Retry-After`) so already-queued work stays fast; clients retry later with exponential backoff and jitter'
+      - text: 'The broker silently deletes the oldest unprocessed jobs without telling anyone'
+        misconceptionTag: silent-drop
+        followUp:
+          prompt: 'Instead of silently dropping accepted jobs or OOM-crashing, what HTTP signal tells callers the system is at capacity?'
+          options:
+            - '`503 Service Unavailable` / `429` so callers back off with jitter'
+            - '`200 OK`'
+          correct: 0
+      - text: 'Clients should immediately retry 100 times per second'
+        misconceptionTag: tight-loop-retry
+        followUp:
+          prompt: 'What happens to a full queue if every rejected client retries in a tight loop?'
+          options:
+            - 'A retry storm — clients must use exponential backoff with jitter'
+            - 'The queue empties faster'
+          correct: 0
+    correct: 0
+    microExplanation: 'Back pressure rejects overflow cleanly (`503`/`429` + `Retry-After`) so accepted jobs stay fast, while callers back off with jitter.'
+    referenceAnchor: how-it-works
+
+  # --- broker-and-outbox ---
+  - id: bo-1
+    subskill: broker-and-outbox
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'When should you pick **Apache Kafka** over **Amazon SQS / RabbitMQ**?'
+    options:
+      - text: 'When multiple independent consumer groups need to read the same ordered event stream at their own pace or replay historical events (vs. SQS/RabbitMQ for single-use competing task queues)'
+      - text: 'Whenever you need simple competing workers to delete a task after sending one email'
+        misconceptionTag: kafka-for-simple-email
+        followUp:
+          prompt: 'For a simple competing-worker task queue with per-message retries, visibility timeouts, and DLQs, which is simpler — SQS/RabbitMQ or Kafka?'
+          options:
+            - 'SQS/RabbitMQ for task queues; Kafka for multi-consumer replayable event logs'
+            - 'Kafka is always simpler'
+          correct: 0
+      - text: 'Because SQS does not support durability'
+        misconceptionTag: sqs-not-durable
+        followUp:
+          prompt: 'SQS replicates messages durably across AZs. What capability uniquely makes Kafka the right pick?'
+          options:
+            - 'Durable partitioned event log with multiple independent consumer groups and historical replay'
+            - 'Basic durability'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'In the Transactional Outbox pattern, the relay worker reads `outbox_events`, publishes to SQS, and crashes right BEFORE marking the outbox row `sent = true`. What happens next?'
+      options:
+        - 'On restart, the relay publishes the row to SQS a second time (at-least-once) — which is completely safe because downstream consumers are idempotent on `event_id`'
+        - 'The event is permanently lost'
+      correct: 0
+      explanation: 'Transactional Outbox guarantees at-least-once publishing; downstream consumer idempotency guarantees no duplicate side effects.'
+    microExplanation: 'Pick SQS/RabbitMQ for task queues and Kafka for multi-consumer replayable streams; use Transactional Outbox + idempotent consumers so DB writes and queue publishes never diverge.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: bo-2
+    subskill: broker-and-outbox
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To save money on SQS, we use a single un-persisted Redis List as our mission-critical order fulfillment queue.'"
+    options:
+      - text: 'If the Redis node crashes or restarts, every un-persisted order job in RAM is permanently lost — use a durable broker (SQS/RabbitMQ/Kafka) or Transactional Outbox for critical jobs'
+      - text: 'Redis does not support lists'
+        misconceptionTag: redis-no-lists
+        followUp:
+          prompt: 'Redis DOES support lists (`LPUSH`/`BRPOP`) — what happens to queued orders in RAM when that Redis instance loses power without durable persistence?'
+          options:
+            - 'All queued orders vanish — use a durable multi-AZ broker for mission-critical work'
+            - 'Nothing'
+          correct: 0
+      - text: 'Redis is too slow for queues'
+        misconceptionTag: redis-slow-queue
+        followUp:
+          prompt: 'Redis is super fast — the risk is durability and at-least-once recovery, not speed. What fails on crash?'
+          options:
+            - 'Queued jobs in RAM are lost'
+            - 'Speed'
+          correct: 0
+    correct: 0
+    microExplanation: 'Pure in-memory Redis queues risk losing jobs on crash; use durable multi-AZ brokers (SQS, RabbitMQ, Kafka) for critical workflows.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  async-decoupling-and-queues:
+    prompt: 'Explain when to put work behind a message queue, when NOT to, and why priority queues matter.'
+    rubric:
+      - 'Targets slow, spiky, or third-party-dependent work (emails, PDFs, transcoding, fan-out)'
+      - 'Excludes cheap, immediate synchronous checks (e.g. login auth)'
+      - 'Explains separating high-priority transactional queues from low-priority bulk queues to prevent starvation'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Queue slow/spiky background work with separate priority queues for transactional vs bulk jobs, and keep fast immediate checks synchronous.'
+        - 'Put synchronous password login checks on an async message queue.'
+        - 'Mix 1-million-email marketing blasts into the same queue as checkout receipts.'
+      correct: 0
+      explanation: 'Async decoupling shines for non-blocking slow work, with priority isolation protecting user-facing jobs.'
+  delivery-idempotency-dlq:
+    prompt: 'Explain how visibility timeouts cause duplicate deliveries, why workers must be idempotent, and what a Dead-Letter Queue prevents.'
+    rubric:
+      - 'Explains visibility timeouts redeliver jobs if a worker crashes OR takes longer than the timeout'
+      - 'Shows why at-least-once delivery requires idempotent workers (dedup by `job_id` / DB constraint)'
+      - "Explains a DLQ isolates failing poison-pill messages after N attempts so they don't clog the queue"
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - "Visibility timeouts ensure crashed jobs aren't lost (at-least-once), requiring idempotent workers (plus heartbeating for long jobs) and a DLQ for poison pills."
+        - 'Visibility timeouts guarantee strictly once-only execution even if a worker runs slow.'
+        - 'Without a DLQ, poison pills automatically self-heal.'
+      correct: 0
+      explanation: 'Visibility timeouts + idempotency + DLQs form the core reliability triad of any queue.'
+  back-pressure-and-sizing:
+    prompt: 'Explain what back pressure is, why unbounded queues fail during sustained overload, and what metric should drive worker autoscaling.'
+    rubric:
+      - 'Explains queues only absorb temporary spikes, not sustained arrival > drain deficits'
+      - 'Defines back pressure: bounding queue depth and returning `503`/`429` + backoff to protect accepted work'
+      - 'Recommends autoscaling I/O-bound workers on queue depth / `ApproximateAgeOfOldestMessage` rather than CPU alone'
+    flawCheck:
+      prompt: 'Which approach is accurate?'
+      options:
+        - 'Bound queue size for back pressure (503 + jittered backoff), and autoscale I/O-bound workers on oldest message age or queue depth.'
+        - 'Make queues unbounded so no request is ever rejected during a 10-hour overload.'
+        - 'Autoscale SMTP email workers solely on CPU percentage.'
+      correct: 0
+      explanation: 'Bounded queues + age-based autoscaling prevent OOM collapses and silent backlog growth.'
+  broker-and-outbox:
+    prompt: 'Explain when to pick SQS/RabbitMQ vs Kafka, and how the Transactional Outbox prevents lost jobs.'
+    rubric:
+      - 'Contrasts SQS/RabbitMQ (competing-worker task queues) with Kafka (multi-consumer replayable event logs)'
+      - 'Explains the crash window between committing to Postgres and publishing to a queue'
+      - 'Explains writing both domain row and `outbox_events` in one ACID transaction, relayed at-least-once to the broker'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Use SQS/RabbitMQ for task queues and Kafka for replayable multi-consumer streams; pair DB writes with the Transactional Outbox so no job is lost on crash.'
+        - 'Write to Postgres and call `sqs.sendMessage()` sequentially in the HTTP handler for guaranteed consistency.'
+        - 'Use un-persisted Redis Lists for mission-critical order fulfillment.'
+      correct: 0
+      explanation: 'Transactional Outbox eliminates the DB-commit-to-broker crash gap.'
+
+capstone:
+  title: 'Bulletproofing an order-receipt pipeline'
+  scenario: 'Checkout writes orders to Postgres, then enqueues PDF receipt emails (600/s during 5-minute flash sales; 10 I/O-bound workers drain 200/s). Previously, a process crash dropped 50 receipts, slow SMTP caused duplicate emails, and a marketing blast delayed checkout receipts by 2 hours.'
+  subskills:
+    [
+      async-decoupling-and-queues,
+      delivery-idempotency-dlq,
+      back-pressure-and-sizing,
+      broker-and-outbox,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'During the 5-minute (300 s) spike (+400 jobs/s net buildup), how many jobs queue up before traffic drops back?'
+      answer: 120000
+      unit: 'jobs'
+      tolerance: 0.05
+      explanation: '400 jobs/s × 300 s = 120,000 queued jobs.'
+    - type: choice
+      prompt: 'Which architecture fixes ALL THREE past incidents (dropped jobs, duplicate emails, and marketing-blast delays) plus future spikes?'
+      options:
+        - 'Transactional Outbox in Postgres -> separate high-priority SQS queue for receipts (isolated from marketing) with DLQ, idempotent `emails_sent(invoice_id)` dedup, heartbeat-extended visibility timeout, and autoscaling on oldest message age + bounded back pressure'
+        - 'One unbounded Redis List shared by receipts and marketing, scaled on worker CPU only'
+        - 'Move PDF generation and SMTP email back inline inside the synchronous checkout HTTP handler'
+      correct: 0
+      explanation: 'Outbox eliminates dropped jobs, idempotent consumers eliminate duplicates, priority separation stops noisy neighbors, and age-based autoscaling + back pressure handle spikes.'

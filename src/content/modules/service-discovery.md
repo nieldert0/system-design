@@ -1,6 +1,7 @@
 ---
 slug: service-discovery
 title: Service discovery
+socratic: true
 section: architecture
 readFirst:
   - monolith-vs-microservices
@@ -104,6 +105,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import ServiceDiscoveryFlow from '#lib/diagrams/ServiceDiscoveryFlow.svelte';
 </script>
 
@@ -141,6 +145,31 @@ A **<Term id="service-mesh">service mesh</Term>** is a way to get client-side be
 
 The registry can also answer <Term id="dns">DNS</Term> queries, so `orders.service.internal` resolves to the addresses of live instances. A <Term id="srv-record">SRV record</Term> can carry the port as well. It works with any client in any language, which is its big advantage. The weakness is caching: resolvers and client libraries keep answers until the <Term id="ttl">TTL</Term> runs out, and some (older JVMs, for example) cache far longer, so callers keep hitting dead instances. DNS also cannot express load or health weights well, so DNS discovery is usually paired with short TTLs and client retries. <Src id="wiki-srv" />
 
+<SocraticStep
+label="Predict the failure"
+prompt="Your registry answers DNS queries with a 60-second TTL. An `orders` instance crashes. The registry removes it within 10 seconds. Why do some callers keep failing for almost a minute longer?"
+options={[
+'Resolvers and clients cached the old answer for its TTL',
+'The registry needs a full minute to replicate its removal',
+'The crashed instance keeps accepting connections until reboot'
+]}
+correct={0}
+nudge="The registry already knows. Where else does a copy of the old answer live?"
+devilsAdvocate={{
+		prompt: 'So why not set the DNS TTL to 0 and fix staleness for good?',
+		options: [
+			'Some clients ignore it, and every call now pays a lookup',
+			'TTL 0 is valid and free, so it is always the right setting'
+		],
+		correct: 0,
+		note: 'Short TTLs help but do not remove client-side caching. Pair them with retries to another instance, or use a client or mesh that gets pushed updates.'
+	}}
+>
+
+DNS cannot push an update. Resolvers and many client libraries keep the old answer until the TTL runs out, and some keep it longer. So keep TTLs short and retry a failed call on another instance, or move discovery into a sidecar or client library that is told about changes. <Src id="wiki-srv" />
+
+</SocraticStep>
+
 ### Consistency of the registry
 
 Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper, etcd and Consul's servers are <Term id="cp">CP</Term>: they use a [consensus protocol](/modules/consensus-and-leader-election) and refuse writes when they lose a <Term id="quorum">quorum</Term>, so the list is never contradictory. Eureka is <Term id="ap">AP</Term>: every server accepts registrations and they sync with each other, so the list may be briefly stale but is always available. For discovery, a slightly stale list is usually less harmful than no list, which is why clients always cache the last good answer.
@@ -148,6 +177,15 @@ Registries choose a side of the [CAP trade-off](/modules/cap-theorem). ZooKeeper
 ## Worked example
 
 The orders service runs **40 instances** behind client-side discovery and receives **2,000 requests a second**, so each instance gets 2,000 / 40 = **50 requests a second**. Instances send a heartbeat every 10 seconds, and the registry removes one after **3 missed heartbeats**. Callers watch the registry and update their lists about 1 second after it changes.
+
+<Checkpoint
+	prompt="An instance crashes without warning. Worst case, the registry drops it after 30 s and callers update 1 s later. It was getting 50 requests a second. Roughly how many requests fail?"
+	answer={1550}
+	unit="requests"
+	tolerance={0.05}
+	nudge="Find the window during which callers still send it traffic, then multiply by its share."
+	explanation="50 × 31 s ≈ 1,550 failed requests, about 2.5% of traffic for half a minute. Retrying on another instance turns them into successes."
+/>
 
 **Step 1, an instance crashes.** The process dies with no warning. The registry only notices after 3 missed heartbeats, so between 20 and 30 seconds later depending on where in the cycle it died; take the worst case, 30 seconds, plus 1 second for callers to update. For 31 seconds, 1 in 40 requests goes to a dead address. That is 50 × 31 ≈ **1,550 failed requests**, about 2.5% of traffic for half a minute.
 
@@ -196,19 +234,35 @@ The orders service runs **40 instances** behind client-side discovery and receiv
 
 ### What happens if the registry goes down?
 
+<FollowUpProbe>
+
 Existing traffic should carry on, because clients and sidecars keep the last list they received and instance addresses change slowly. New instances cannot register and dead ones are not removed until it returns, so the list drifts. That is why registries run as three- or five-node clusters and why clients are built to fail open.
+
+</FollowUpProbe>
 
 ### How do you avoid sending traffic to an instance that is starting up?
 
+<FollowUpProbe>
+
 Separate *alive* from *ready*. An instance registers or passes its readiness check only after it has warmed caches, opened its database pool and loaded config. Kubernetes models this with separate liveness and readiness probes: a failed readiness probe removes the pod from the Service without restarting it.
+
+</FollowUpProbe>
 
 ### Client-side or server-side discovery?
 
+<FollowUpProbe>
+
 Client-side when you control the clients, use few languages and want no extra hop or smarter routing (prefer instances in the caller's own availability zone to avoid cross-zone latency, and retry on another instance). Server-side or DNS when clients are varied or external. A service mesh is the middle ground most large Kubernetes users land on: client-side behaviour, implemented once in a proxy.
+
+</FollowUpProbe>
 
 ### How does discovery work across regions?
 
+<FollowUpProbe>
+
 Each region usually runs its own registry, and callers prefer local instances. Cross-region lookups are a fallback for when the local service is down, because a cross-region call adds tens of milliseconds. Consul federates datacentres this way, and meshes support locality-aware routing.
+
+</FollowUpProbe>
 
 ## Go deeper
 

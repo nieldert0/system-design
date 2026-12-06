@@ -1,0 +1,383 @@
+module: consensus-and-leader-election
+
+subskills:
+  - id: quorums-and-cluster-sizing
+    title: Majority quorums & odd cluster sizes
+    sectionAnchor: how-it-works
+    intro: 'Consensus prevents split-brain via strict majority quorums (`floor(N/2) + 1`): any two majorities overlap by at least 1 node. Always use odd sizes (`2f + 1`, typically 3 or 5) because even sizes add cost and split-vote risk without increasing fault tolerance.'
+  - id: raft-election-and-terms
+    title: Raft election, terms & log replication
+    sectionAnchor: how-it-works
+    intro: 'Raft uses monotonic Terms and randomized election timeouts (150-300 ms) to elect one leader whose log is at least as up to date as a majority. Writes commit once a majority persists them, and stale leaders seeing a higher term step down immediately.'
+  - id: distributed-locks-and-fencing
+    title: Distributed locks & fencing tokens
+    sectionAnchor: how-it-works
+    intro: 'A time-based lock lease alone cannot stop a client frozen in a GC pause from waking up and corrupting storage after its lease expired. True correctness requires monotonic fencing tokens issued by consensus and checked by the storage server.'
+  - id: control-plane-and-multiraft
+    title: Control-plane scope, reads & Multi-Raft
+    sectionAnchor: in-the-real-world
+    intro: 'Use proven consensus stores (etcd, ZooKeeper, Consul) for small control-plane metadata — never terabytes of user data. Linearizable reads need quorum confirmation (`ReadIndex`/lease), and Multi-Raft scales consensus writes horizontally across shard ranges.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [quorums-and-cluster-sizing]
+    prompt: 'How many simultaneous node failures can a 5-node Raft cluster tolerate while still committing writes?'
+    options:
+      - '1'
+      - '2'
+      - '3'
+      - '4'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [raft-election-and-terms]
+    prompt: "Why does Raft randomize each follower's election timeout instead of giving every follower the exact same 200 ms timeout?"
+    options:
+      - 'To save CPU cycles'
+      - 'To break symmetry so one follower starts an election first and wins cleanly instead of all followers starting simultaneously and splitting votes'
+      - 'To encrypt RPC packets'
+      - 'Because clocks are always synchronized'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [distributed-locks-and-fencing, control-plane-and-multiraft]
+    prompt: "Worker A holds a 10-second lock, pauses for 15 seconds in GC, and wakes up to write after Worker B acquired the lock at t = 10 s. What actually stops Worker A from corrupting Worker B's data?"
+    options:
+      - "A monotonic fencing token (A gets 33, B gets 34) checked by the storage server, which rejects A's stale token 33"
+      - 'Increasing the lock TTL to 15 seconds'
+      - 'Checking `lock.isValid()` right before calling `write()`'
+      - 'Using Redis `SET NX` without fencing'
+    correct: 0
+
+probes:
+  # --- quorums-and-cluster-sizing ---
+  - id: qc-1
+    subskill: quorums-and-cluster-sizing
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We upgraded our etcd cluster from 3 nodes to 4 nodes so it can now survive 2 simultaneous node crashes.'"
+    options:
+      - text: 'A strict majority of 4 nodes is 3, so a 4-node cluster still tolerates only 1 failure (the same as 3 nodes) while adding extra overhead — surviving 2 failures requires 5 nodes (`2f + 1`)'
+      - text: 'etcd only runs on 1 node'
+        misconceptionTag: etcd-single-node
+        followUp:
+          prompt: 'What is a strict majority (`floor(N/2) + 1`) of 4 nodes? If 2 of 4 nodes crash, how many remain?'
+          options:
+            - 'Quorum is 3; only 2 remain -> cluster stalls! You need 5 nodes to tolerate 2 failures'
+            - 'Quorum is 2; cluster keeps writing'
+          correct: 0
+      - text: '4-node clusters survive 3 failures'
+        misconceptionTag: four-survives-three
+        followUp:
+          prompt: 'If 3 of 4 nodes fail, only 1 node is alive — can 1 node form a majority of 4?'
+          options:
+            - 'No — 4 nodes tolerate only 1 failure; 5 nodes tolerate 2'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If 5 nodes survive 2 failures and 7 nodes survive 3 failures, why don't most teams run 15-node etcd clusters for 'maximum reliability'?"
+      options:
+        - 'Every write must wait for 8-of-15 quorum acks and broadcast heartbeats across 15 nodes, degrading write throughput and latency while adding operational complexity for negligible real-world availability gain'
+        - 'Because Raft breaks mathematically above 5 nodes'
+      correct: 0
+      explanation: '5 nodes (tolerating 1 planned maintenance + 1 surprise crash) is the sweet spot; larger quorums slow commits.'
+    microExplanation: 'Majority quorum is `⌊N/2⌋ + 1`. Always pick odd sizes (`2f + 1`): 3 tolerates 1 failure, 5 tolerates 2.'
+    referenceAnchor: how-it-works
+
+  - id: qc-2
+    subskill: quorums-and-cluster-sizing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'You need a Raft cluster that continues committing writes even if 1 node is down for planned OS patching AND 1 additional node crashes unexpectedly at the same time. What is the minimum number of nodes N?'
+    answer: 5
+    unit: 'nodes'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'To tolerate `f = 2` simultaneous failures, plug into `N = 2f + 1`.'
+      options:
+        - '5 nodes (quorum 3)'
+        - '4 nodes (quorum 3)'
+        - '3 nodes (quorum 2)'
+      correct: 0
+    microExplanation: 'Tolerating `f` simultaneous failures requires `2f + 1` nodes, so `f = 2` requires 5 nodes.'
+    referenceAnchor: worked-example
+
+  # --- raft-election-and-terms ---
+  - id: re-1
+    subskill: raft-election-and-terms
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A 5-node Raft cluster splits 2 vs. 3 during a network partition. Node 1 (the Term 1 leader) is on the 2-node side. The 3-node side elects Node 3 as Term 2 leader and commits new writes. When the partition heals, Node 1 sends a Term 1 heartbeat to Node 3. What happens?'
+    options:
+      - text: 'Node 3 rejects the stale Term 1 RPC and replies with Term 2; Node 1 immediately steps down to Follower, discards uncommitted Term 1 entries, and catches up from Node 3'
+      - text: 'Both Node 1 and Node 3 stay leaders permanently (split-brain)'
+        misconceptionTag: raft-split-brain
+        followUp:
+          prompt: "Every Raft RPC includes the sender's Term number. When a Term 1 leader sees Term 2 from a peer, what does Raft's term rule force it to do?"
+          options:
+            - 'Step down immediately to Follower and sync with Term 2'
+            - 'Stay leader forever'
+          correct: 0
+      - text: 'Node 3 steps down because Node 1 was leader first'
+        misconceptionTag: older-leader-wins
+        followUp:
+          prompt: 'Which Term wins in Raft — the older Term 1 or the higher Term 2?'
+          options:
+            - 'Higher Term (Term 2) always supersedes older Terms'
+            - 'Older Term 1'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why does Raft forbid a Candidate with an older/incomplete log from winning an election even if it times out first?'
+      options:
+        - 'Because a newly elected leader must already possess every previously committed entry so committed writes are never lost or overwritten'
+        - 'Because Raft never replicates logs after an election'
+      correct: 0
+      explanation: 'The log-completeness vote restriction guarantees that any committed entry (present on a majority) is guaranteed to exist on the new leader.'
+    microExplanation: 'Monotonic Terms force stale leaders to step down automatically on heal, and log-completeness voting guarantees committed entries survive leader changes.'
+    referenceAnchor: worked-example
+
+  - id: re-2
+    subskill: raft-election-and-terms
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: "During that 2-vs-3 partition, why can't the old Term 1 leader on the 2-node minority side safely serve a **linearizable read** from its local state?"
+    options:
+      - text: "It doesn't know it is partitioned — the 3-node majority may have already elected a Term 2 leader and committed newer writes, so serving locally would return stale data; linearizable reads require quorum confirmation (`ReadIndex`/lease)"
+      - text: 'Leaders are not allowed to serve reads in Raft'
+        misconceptionTag: leader-no-reads
+        followUp:
+          prompt: 'Leaders DO serve reads normally — the catch is when the leader is isolated on a minority partition. How can it be sure no newer leader has committed writes?'
+          options:
+            - 'By confirming with a majority quorum (`ReadIndex` heartbeat or bounded lease) before replying'
+            - 'By guessing'
+          correct: 0
+      - text: 'Because Term 1 deletes all local memory on partition'
+        misconceptionTag: partition-wipes-ram
+        followUp:
+          prompt: 'Local memory is intact, just potentially STALE because a majority elsewhere moved on to Term 2. What must a leader verify before answering a linearizable read?'
+          options:
+            - 'That it is still recognized by a majority quorum'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    microExplanation: 'A partitioned old leader can return stale reads unless it confirms leadership with a majority quorum (`ReadIndex`) or bounded lease.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- distributed-locks-and-fencing ---
+  - id: lf-1
+    subskill: distributed-locks-and-fencing
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'To guarantee two workers never write to the same billing file concurrently, each worker acquires a 10-second Redis `SET lock NX PX 10000` lock and checks `lock.ttl() > 1000` right before writing to S3.'"
+    options:
+      - text: 'A GC pause or network delay can still happen AFTER the `ttl()` check and before S3 receives the write (plus async Redis failover can drop locks) — strict correctness needs consensus + monotonic fencing tokens verified by storage'
+      - text: 'Redis `SET NX` does not support milliseconds'
+        misconceptionTag: redis-no-px
+        followUp:
+          prompt: "Even if `lock.ttl()` returns 5,000 ms, what happens if the worker's JVM freezes for 12 seconds right before the HTTP `PUT` packet leaves the NIC?"
+          options:
+            - "The lock expires, Worker B writes, and Worker A's stale `PUT` overwrites Worker B — only a storage-checked fencing token prevents this"
+            - 'Nothing'
+          correct: 0
+      - text: 'S3 does not accept writes from workers'
+        misconceptionTag: s3-no-writes
+        followUp:
+          prompt: 'Why does checking lock expiry on the client side fail to guarantee mutual exclusion under pauses/delays?'
+          options:
+            - 'Because delays can happen between the check and the storage write; the storage tier must reject stale monotonic fencing tokens'
+            - 'Because S3 is read-only'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is Redis `SET NX PX` ever acceptable as a distributed lock?'
+      options:
+        - 'Yes — for **efficiency** locks (e.g. preventing 100 workers from recomputing the same expensive cache key simultaneously) where an occasional duplicate execution is harmless'
+        - 'No — it is useless in every situation'
+      correct: 0
+      explanation: "Match the lock's guarantee to the risk: Redis `SET NX` for best-effort efficiency, consensus + fencing tokens for strict correctness."
+    microExplanation: 'Time-based leases fail under GC pauses and network delays; strict correctness requires monotonic fencing tokens checked by the storage layer.'
+    referenceAnchor: how-it-works
+
+  - id: lf-2
+    subskill: distributed-locks-and-fencing
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: "Storage Server S tracks `highest_token = 34` (from Worker B's write). One second later, a delayed write arrives from paused Worker A carrying `fencing_token = 33`. What does Storage Server S do?"
+    options:
+      - text: "Rejects Worker A's write because `33 < 34`, preventing Worker A from overwriting Worker B's newer state"
+      - text: "Applies Worker A's write because 33 was issued earlier"
+        misconceptionTag: older-token-wins
+        followUp:
+          prompt: 'Worker B already holds the newer lock (token 34) and wrote newer state. Should storage accept or reject an older token 33?'
+          options:
+            - 'Reject `33 < 34` so stale paused leaders can never clobber newer writes'
+            - 'Accept it'
+          correct: 0
+      - text: 'Merges both files automatically'
+        misconceptionTag: auto-merge-fencing
+        followUp:
+          prompt: 'What simple comparison (`token < highest_token`) makes fencing tokens so bulletproof?'
+          options:
+            - 'Reject any write whose token is strictly less than the highest token already seen'
+            - 'Merge both'
+          correct: 0
+    correct: 0
+    microExplanation: 'Storage enforces `if token < highest_seen: reject`, turning asynchronous delays and GC pauses into harmless rejected writes.'
+    referenceAnchor: how-it-works
+
+  # --- control-plane-and-multiraft ---
+  - id: cm-1
+    subskill: control-plane-and-multiraft
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A teammate suggests storing 50 TB of user-uploaded photos and 80,000 clickstream writes/s inside your 5-node etcd cluster so everything has Raft consensus. Why is this a bad idea?'
+    options:
+      - text: 'Every Raft write serializes through 1 leader + quorum `fsync` + in-memory index; etcd is built for small control-plane metadata (MBs–a few GB), not 50 TB blobs or 80k/s streams'
+      - text: 'etcd cannot store binary bytes'
+        misconceptionTag: etcd-no-binary
+        followUp:
+          prompt: 'Single-group Raft serializes every write through ONE leader and keeps keys indexed in RAM (etcd caps DB size around ~8 GB). What belongs in etcd vs. S3/Kafka?'
+          options:
+            - 'Small control-plane metadata/leases in etcd; 50 TB blobs in S3 and 80k/s events in Kafka'
+            - 'Everything in etcd'
+          correct: 0
+      - text: 'Raft only works on 3 nodes'
+        misconceptionTag: raft-3-only
+        followUp:
+          prompt: 'Why does single-group Raft struggle with 80,000 writes/s and 50 TB of data?'
+          options:
+            - 'Single-leader write bottleneck + quorum `fsync` + small control-plane storage ceiling'
+            - 'Node count'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Then how do databases like Google Spanner and CockroachDB use Paxos/Raft to store petabytes at hundreds of thousands of writes/s?'
+      options:
+        - 'Multi-Raft / Multi-Paxos: they partition data into thousands of small ~64 MB ranges, each running its own independent Raft group with leaders spread across all nodes'
+        - 'They disable consensus quorums on writes'
+      correct: 0
+      explanation: 'Multi-Raft shards the consensus bottleneck across thousands of small ranges.'
+    microExplanation: 'Keep single-group consensus stores (etcd, ZooKeeper) strictly for small control-plane metadata; scale consensus data planes via Multi-Raft.'
+    referenceAnchor: in-the-real-world
+
+  - id: cm-2
+    subskill: control-plane-and-multiraft
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'How does **Kafka KRaft** (or **Kubernetes + etcd**) avoid implementing consensus inside every single application microservice?'
+    options:
+      - text: 'By centralizing leader election, partition ownership, and cluster metadata inside one small, proven consensus quorum so stateless workers simply watch leases and metadata'
+      - text: "By running a separate 5-node Paxos cluster inside every user's browser"
+        misconceptionTag: browser-paxos
+        followUp:
+          prompt: 'Where does consensus live in real production architectures — hand-rolled in every app service, or delegated to a dedicated coordination quorum (etcd/ZooKeeper/KRaft)?'
+          options:
+            - 'Delegated to a dedicated, battle-tested coordination quorum'
+            - 'Hand-rolled in every app service'
+          correct: 0
+      - text: 'By eliminating leader election completely'
+        misconceptionTag: no-leader-election
+        followUp:
+          prompt: 'Kafka partitions and Postgres primaries still need a single leader — what handles electing and tracking those leaders safely?'
+          options:
+            - 'A dedicated consensus quorum (KRaft / etcd / ZooKeeper)'
+            - 'Nothing'
+          correct: 0
+    correct: 0
+    microExplanation: 'Delegate coordination to battle-tested consensus quorums (etcd, ZooKeeper, Consul, KRaft) rather than hand-rolling Paxos/Raft.'
+    referenceAnchor: interview-tips
+
+teachIt:
+  quorums-and-cluster-sizing:
+    prompt: 'Explain why consensus uses majority quorums (`floor(N/2) + 1`) and why clusters are always odd-sized (3 or 5, never 4).'
+    rubric:
+      - 'Explains any two majorities overlap by at least 1 node, preventing dual-leader split-brain'
+      - 'Shows `2f + 1` sizing: 3 tolerates 1 failure, 5 tolerates 2 (planned maintenance + surprise crash)'
+      - 'Explains why 4 nodes gives no extra fault tolerance over 3 while adding overhead and 2-vs-2 deadlock risk'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Majority quorums overlap so two partitions cannot both elect a leader; use odd sizes `2f + 1` (usually 5) because 4 nodes still only tolerate 1 failure.'
+        - 'A 4-node Raft cluster tolerates 2 simultaneous node failures.'
+        - 'A 5-node Raft cluster requires all 5 nodes alive to commit writes.'
+      correct: 0
+      explanation: 'Quorum for 4 is 3 (1 failure max); quorum for 5 is 3 (2 failures max).'
+  raft-election-and-terms:
+    prompt: 'Walk through how Raft elects a new leader after a crash and prevents an old partitioned leader from causing split-brain.'
+    rubric:
+      - 'Explains randomized election timeouts prevent split votes when heartbeats stop'
+      - 'Notes the log-completeness vote rule ensures the new leader has every committed entry'
+      - 'Explains monotonic Terms force a waking old leader to step down immediately, and linearizable reads require quorum confirmation'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Randomized timeouts let one follower increment the Term, win a majority of votes (with an up-to-date log), and supersede any stale lower-Term leader on heal.'
+        - 'All followers share an identical 100 ms timeout so elections never split.'
+        - 'A partitioned old leader can serve strictly linearizable reads locally without checking its quorum.'
+      correct: 0
+      explanation: 'Randomized timeouts + log completeness + monotonic terms keep Raft safe and live.'
+  distributed-locks-and-fencing:
+    prompt: 'Explain why a distributed lock with a TTL lease still allows data corruption under GC pauses, and how fencing tokens fix it.'
+    rubric:
+      - 'Walks through the GC pause scenario (A acquires lock -> pauses past TTL -> B acquires & writes -> A wakes and overwrites)'
+      - 'Explains monotonic fencing tokens checked by the storage server (`reject if token < highest_seen`)'
+      - 'Distinguishes efficiency locks (Redis `SET NX` okay) from correctness locks (consensus + fencing required)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Leases alone fail when a client pauses past expiry; correctness locks require consensus-issued monotonic fencing tokens verified by the storage server.'
+        - 'Checking `lock.ttl() > 0` right before writing prevents all GC-pause races.'
+        - 'Redis `SET NX` is identical to etcd + fencing tokens for financial correctness.'
+      correct: 0
+      explanation: 'Only storage-enforced monotonic fencing tokens close the pause-before-write window.'
+  control-plane-and-multiraft:
+    prompt: 'Explain what workloads belong in single-group consensus stores (etcd/ZooKeeper) vs. how Multi-Raft scales data planes.'
+    rubric:
+      - 'Scopes single-group consensus (etcd/ZooKeeper) to small control-plane metadata, leases, and leader election'
+      - 'Explains single-leader + quorum `fsync` limits write throughput and storage size'
+      - 'Explains Multi-Raft partitions data into many small ranges, each with its own Raft group spread across servers'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use etcd/ZooKeeper for small control-plane metadata and leader leases; databases like Spanner/CockroachDB scale consensus horizontally using Multi-Raft/Multi-Paxos across many small shard ranges.'
+        - 'Store 50 TB of user videos inside a single 5-node etcd cluster.'
+        - 'Hand-roll Paxos inside every microservice for best results.'
+      correct: 0
+      explanation: 'Control-plane metadata fits single-group Raft; massive data planes use Multi-Raft.'
+
+capstone:
+  title: 'Designing a split-brain-proof database failover controller'
+  scenario: 'You are designing an automated failover controller and distributed lock service for a 5-AZ Postgres platform. It must survive 1 planned patching reboot + 1 unexpected AZ failure simultaneously, and guarantee a paused old primary can NEVER corrupt storage after failover.'
+  subskills:
+    [
+      quorums-and-cluster-sizing,
+      raft-election-and-terms,
+      distributed-locks-and-fencing,
+      control-plane-and-multiraft,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'What is the minimum number of etcd (Raft) nodes needed to survive 1 planned reboot + 1 unexpected AZ crash simultaneously?'
+      answer: 5
+      unit: 'nodes'
+      tolerance: 0.05
+      explanation: '`2 × 2 + 1 = 5` nodes across 5 AZs (quorum = 3).'
+    - type: choice
+      prompt: 'During a network blip, Old Primary A pauses for 20 seconds, etcd expires its lease, and New Primary B is promoted. What guarantees Old Primary A cannot write stale data when it wakes up?'
+      options:
+        - "Attach etcd's monotonic revision (`mod_revision`) as a fencing token checked by the storage/proxy layer (plus STONITH fencing), rejecting any write from A carrying an older token than B's"
+        - 'Ask Old Primary A to check its local wall clock before writing'
+        - 'Run a 4-node Redis cluster with `SET NX` and no fencing tokens'
+      correct: 0
+      explanation: 'Consensus-issued monotonic fencing tokens verified by the storage/proxy layer mathematically prevent a paused old leader from corrupting state.'

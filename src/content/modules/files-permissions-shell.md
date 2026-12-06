@@ -1,6 +1,7 @@
 ---
 slug: files-permissions-shell
 title: Files, permissions and the shell
+socratic: true
 section: linux
 readFirst:
   - processes-threads-memory
@@ -97,6 +98,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import FilePermissions from '#lib/diagrams/FilePermissions.svelte';
 	import PipeFlow from '#lib/diagrams/PipeFlow.svelte';
 </script>
@@ -135,6 +139,31 @@ On a directory the bits mean something slightly different: read lists the names,
 
 New files get their mode from what the program requests minus the **<Term id="umask">umask</Term>**. With the common umask of 022, a file requested as 666 is created as 644. A few special bits matter too: **setuid** on a program makes it run as the file's owner rather than the caller (that is how `passwd` edits a root-owned file), and the **sticky bit** on `/tmp` stops users deleting each other's files. Root bypasses ordinary permission checks entirely, which is why services should not run as root. Linux also splits root's power into **capabilities**, so a process can be granted just `CAP_NET_BIND_SERVICE` to bind port 80 without being root. This is <Term id="least-privilege">least privilege</Term> applied at the OS level; [security basics](/modules/security-basics) covers it across the stack.
 
+<SocraticStep
+label="Fix a permission error without opening the file to everyone"
+prompt="A deploy user creates /srv/app/config.yml with mode 600. The service runs as user app, in group app, and fails at start with Permission denied. What is the right fix?"
+options={[
+'Make the file owned by group app with mode 640, so the service can read it and nobody else can',
+'Make the file mode 666, so the service can read it, and remove write access later once it starts',
+'Run the service as root, so it can read the file, and drop to user app after it has finished booting'
+]}
+correct={0}
+nudge="Which single permission does user app need on this file, and which set of bits (owner, group or others) can grant it to app alone?"
+devilsAdvocate={{
+		prompt: 'The file holds a database password. Why not just chmod 644, since only staff log in to this box?',
+		options: [
+			'Any process on the box, including a compromised one, could then read the secret',
+			'A 644 file is world-writable, so anyone on the box could change the password'
+		],
+		correct: 0,
+		note: 'Others means every user and every process, not only people who log in. Secrets get 600 or 640 with a dedicated group.'
+	}}
+>
+
+Grant exactly the access that is missing, to exactly the user or group that needs it. A dedicated group plus mode 640 lets the service read its config while every other user and process is kept out. <Src id="wiki-perm" />
+
+</SocraticStep>
+
 ### The shell, redirection and pipes
 
 Programs read stdin and write stdout and stderr, and the shell decides where those go. `>` sends stdout to a file (overwriting), `>>` appends, `2>&1` sends stderr wherever stdout is going, and `< file` feeds a file into stdin. Keeping errors on stderr means a pipeline's data stays clean while errors still reach your terminal or the service's log. <Src id="wiki-pipe" />
@@ -157,6 +186,15 @@ When a server misbehaves, these are the first commands: `top` or `htop` (CPU and
 ## Worked example
 
 A reverse proxy runs as a systemd service on a host with the default limit of 1,024 descriptors. Each client connection uses one descriptor, and the proxy opens one upstream connection per client to the app servers, so each client costs two. Add 3 listening sockets, 4 log files and about 10 internal descriptors (epoll, pipes, timers).
+
+<Checkpoint
+	prompt="With a limit of 1,024 descriptors, 17 of them already used, and 2 per client, about how many concurrent clients can the proxy hold?"
+	answer={503}
+	unit="clients"
+	tolerance={0.02}
+	nudge="Subtract the fixed descriptors from the limit first, then remember each client costs two."
+	explanation="(1,024 − 17) ÷ 2 ≈ 503 clients, half of what the limit suggests."
+/>
 
 1. **Find the ceiling.** Usable descriptors: 1,024 - 17 = 1,007. At 2 per client the proxy tops out at about **503 concurrent clients**, not 1,024.
 2. **Watch it fail.** Traffic grows to 600 concurrent clients. The 504th `accept()` returns `EMFILE`. New clients see connection resets or timeouts, while CPU sits at 10%. `ls /proc/$(pidof proxy)/fd | wc -l` prints 1024.
@@ -195,19 +233,35 @@ A reverse proxy runs as a systemd service on a host with the default limit of 1,
 
 ### How many connections can one Linux server hold?
 
+<FollowUpProbe>
+
 The descriptor limit is the first wall, and it is a configuration choice; millions are possible. Past that, each connection costs kernel memory for socket buffers, and the client side runs out of *ephemeral ports* (the short-lived source ports the kernel hands out for outgoing connections, about 28,000 per destination address and port). Well-tuned event-loop servers hold a million idle connections on one box; the real ceiling is usually memory and the work each connection generates.
+
+</FollowUpProbe>
 
 ### What is the difference between a hard link and a symbolic link?
 
+<FollowUpProbe>
+
 A hard link is a second directory entry pointing at the same inode, so both names are equally real and the data lives until the last link and the last open descriptor go away. A symbolic link is a tiny file containing a path; it can cross filesystems and point at directories, but breaks if the target moves. Deploy tools often switch a `current` symlink between release directories to make a release atomic.
+
+</FollowUpProbe>
 
 ### How does a process bind port 80 without running as root?
 
+<FollowUpProbe>
+
 Ports below 1,024 traditionally need root. Options: start as root, bind the socket, then drop to an unprivileged user (what NGINX does); grant only the `CAP_NET_BIND_SERVICE` capability; or listen on a high port like 8080 behind a load balancer or [reverse proxy](/modules/reverse-proxies-api-gateways) that owns port 80. In containers and Kubernetes the last option is the norm (see [Kubernetes](/modules/kubernetes)).
+
+</FollowUpProbe>
 
 ### Why does `df` disagree with `du`?
 
+<FollowUpProbe>
+
 `du` walks directory entries and adds up file sizes, while `df` asks the filesystem how many blocks are in use. Files that are deleted but still open have no name, so `du` cannot see them but `df` still counts their blocks. Mounts hiding files underneath and reserved root blocks (5% by default on ext4) explain the smaller differences. <Src id="mke2fs-8" />
+
+</FollowUpProbe>
 
 ## Go deeper
 

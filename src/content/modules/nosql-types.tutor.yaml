@@ -1,0 +1,383 @@
+module: nosql-types
+
+subskills:
+  - id: matching-family-to-access-pattern
+    title: Matching the 4 NoSQL families to access patterns
+    sectionAnchor: how-it-works
+    intro: 'Each NoSQL family optimizes for a specific access pattern: key-value for O(1) point lookups, document for flexible nested aggregates, wide-column for massive write-heavy time/range slices, and graph for deep multi-hop relationship traversals.'
+  - id: wide-column-and-partition-keys
+    title: Wide-column modeling, LSM writes & partition keys
+    sectionAnchor: how-it-works
+    intro: 'Wide-column stores (Cassandra, ScyllaDB, Bigtable) use LSM-trees for massive sequential write throughput and sort rows by `(partition_key, clustering_key)`. Always query by partition key, bucket time-series partitions to cap size, and guard against hot partitions.'
+  - id: document-modeling-and-denormalization
+    title: Document embedding vs. referencing & denormalization
+    sectionAnchor: how-it-works
+    intro: 'In document stores, embed bounded 1-to-few aggregates read together (like order line items), and reference unbounded or independently updated collections (like viral post comments) to avoid document size caps and write amplification.'
+  - id: graph-and-sql-tradeoffs
+    title: Graph traversal, BASE vs. ACID & polyglot trade-offs
+    sectionAnchor: trade-offs
+    intro: 'Graph databases use index-free adjacency for O(1) per-hop traversals but are hard to shard. Default to relational SQL (with ACID and JSONB) for evolving schemas and strict integrity; add specialized NoSQL stores only when access patterns demand them.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [matching-family-to-access-pattern]
+    prompt: 'Which NoSQL database family is best suited for storing session tokens and rate-limit counters with sub-millisecond O(1) lookups by key?'
+    options:
+      - 'Graph database (Neo4j)'
+      - 'Key-value store (Redis / DynamoDB)'
+      - 'Wide-column store (HBase)'
+      - 'Full-text search engine'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [wide-column-and-partition-keys]
+    prompt: 'You store 50 billion chat messages in Cassandra and query "latest 50 messages in channel X." Which `PRIMARY KEY` avoids both cluster-wide scatter-gather scans and unbounded multi-gigabyte partitions?'
+    options:
+      - '`PRIMARY KEY (message_id)`'
+      - '`PRIMARY KEY ((channel_id, bucket_month), message_id)` with `CLUSTERING ORDER BY (message_id DESC)`'
+      - '`PRIMARY KEY (channel_id, message_id)` without time bucketing'
+      - '`PRIMARY KEY (sender_name)`'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [document-modeling-and-denormalization, graph-and-sql-tradeoffs]
+    prompt: 'A team wants to store both (A) a viral post with 500,000 comments embedded inside one MongoDB document and (B) 4-hop payment fraud rings queried via Cassandra `ALLOW FILTERING`. What fails in each case?'
+    options:
+      - 'Embedding 500,000 comments blows past MongoDB’s 16 MB document limit and causes heavy write amplification (reference a `comments` collection instead); Cassandra `ALLOW FILTERING` triggers cluster-wide scans (use a graph database with index-free adjacency for deep multi-hop traversals)'
+      - 'MongoDB cannot store arrays and Cassandra cannot store strings'
+      - 'Both designs work cleanly with zero latency impact'
+      - 'Switching both to Redis fixes multi-hop fraud queries automatically'
+    correct: 0
+
+probes:
+  # --- matching-family-to-access-pattern ---
+  - id: mf-1
+    subskill: matching-family-to-access-pattern
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'You are designing an e-commerce product catalog where every category has completely different attributes (laptops have RAM/CPU, shirts have size/fabric, books have ISBN/pages) and you fetch an entire product page in one read. Which NoSQL family fits best?'
+    options:
+      - text: 'Document store (e.g., MongoDB) — each product is a self-contained JSON/BSON document with flexible nested fields that can still be queried and indexed'
+      - text: 'Graph database (e.g., Neo4j)'
+        misconceptionTag: graph-for-catalog
+        followUp:
+          prompt: 'A product page is a self-contained nested object with varying attributes, not a deep multi-hop relationship traversal. Which NoSQL family stores flexible JSON/BSON aggregates?'
+          options:
+            - 'Document store (MongoDB / CouchDB / Firestore)'
+            - 'Graph database'
+          correct: 0
+      - text: 'Plain key-value cache with opaque blobs only'
+        misconceptionTag: kv-for-attribute-queries
+        followUp:
+          prompt: 'If shoppers also filter by nested attributes like `specs.ram_gb >= 16`, why is a document store better than an opaque key-value store?'
+          options:
+            - 'Document stores parse and index internal JSON/BSON fields, whereas opaque key-value stores only look up by primary key'
+            - 'Key-value stores cannot store strings'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Could you also build this flexible product catalog on PostgreSQL without adding a separate NoSQL database?'
+      options:
+        - 'Yes — PostgreSQL `JSONB` columns with GIN indexes handle variable product specs while keeping ACID transactions for inventory and orders'
+        - 'No — PostgreSQL only supports fixed integer columns'
+      correct: 0
+      explanation: 'Always check whether Postgres + `JSONB` already meets the need before introducing a new database engine.'
+    microExplanation: 'Document stores excel at self-contained, variable-schema aggregates whose nested fields must be queried and indexed.'
+    referenceAnchor: how-it-works
+
+  - id: mf-2
+    subskill: matching-family-to-access-pattern
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'A chat platform ingests 200,000 messages/second at peak, averaging 500 bytes per message. How many MB/s of raw message data arrive at peak (using 1 MB = 1,000,000 bytes)?'
+    answer: 100
+    unit: 'MB/s'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Multiply `200,000 messages/s × 500 bytes/message`, then divide by `1,000,000`.'
+      options:
+        - '100 MB/s (~8.64 TB/day)'
+        - '10 MB/s'
+        - '1,000 MB/s'
+      correct: 0
+    microExplanation: '200,000 × 500 B = 100 MB/s (~8.64 TB/day raw) — a classic write-heavy time-range workload suited to a wide-column store like Cassandra or ScyllaDB.'
+    referenceAnchor: worked-example
+
+  # --- wide-column-and-partition-keys ---
+  - id: wc-1
+    subskill: wide-column-and-partition-keys
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can a Cassandra or ScyllaDB cluster absorb 200,000+ writes/second far more easily than a single-primary B-tree relational database?'
+    options:
+      - text: 'LSM-trees turn random writes into sequential appends (commit log + in-memory memtable -> immutable SSTables), and consistent hashing distributes writes horizontally across all nodes with no single leader bottleneck'
+      - text: 'Cassandra never writes anything to disk'
+        misconceptionTag: cassandra-no-disk
+        followUp:
+          prompt: 'Cassandra IS durable — it appends every write to an on-disk commit log before acknowledging. Why is that append so much faster than a B+ tree update?'
+          options:
+            - 'Sequential appends avoid random disk seeks and in-place B-tree page splits, and writes shard across many nodes'
+            - 'Because disks ignore commit logs'
+          correct: 0
+      - text: 'Cassandra uses SQL joins to compress writes'
+        misconceptionTag: cassandra-joins
+        followUp:
+          prompt: 'Cassandra actually forbids server-side joins. What storage structure lets it turn random writes into fast sequential I/O?'
+          options:
+            - 'An LSM-tree (commit log + memtable + immutable SSTables)'
+            - 'A linked list in the browser'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What happens in Cassandra if you later need to query messages by `WHERE body LIKE "%invoice%"` without knowing the `channel_id` partition key?'
+      options:
+        - 'Cassandra would have to scatter-gather scan every partition on every node (`ALLOW FILTERING`), killing latency — stream messages asynchronously to a search engine like Elasticsearch/OpenSearch instead'
+        - 'Cassandra automatically builds a global B-tree join in 1 ms'
+      correct: 0
+      explanation: 'Wide-column stores optimize for known partition-key queries; offload ad hoc full-text search to a dedicated search index.'
+    microExplanation: 'LSM-tree sequential appends plus consistent-hashing sharding deliver massive horizontal write throughput, provided reads target the partition key.'
+    referenceAnchor: how-it-works
+
+  - id: wc-2
+    subskill: wide-column-and-partition-keys
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: "Spot the flaw: 'To store global IoT sensor readings in DynamoDB/Cassandra, we set the partition key to `event_date` (`YYYY-MM-DD`) so all of today’s readings live together.'"
+    options:
+      - text: 'Severe hot partition: 100% of today’s writes funnel onto a single shard/node, starving the rest of the cluster — partition by `(device_id, event_date)` (or add a write-sharding salt suffix) instead'
+      - text: 'Dates cannot be stored as strings in DynamoDB'
+        misconceptionTag: no-date-strings
+        followUp:
+          prompt: 'ISO dates work fine as strings. The problem is cardinality: if every single IoT device writes with `event_date = "2026-05-01"`, how many partitions receive 100% of today’s writes?'
+          options:
+            - 'Just ONE partition (a massive hot spot) — combine `device_id` with `event_date` (or salt the key) so writes spread across the entire cluster'
+            - 'All partitions equally'
+          correct: 0
+      - text: 'Partition keys must always be random floats'
+        misconceptionTag: pk-must-be-float
+        followUp:
+          prompt: 'A good partition key has high cardinality AND matches your read pattern. How do you fix `event_date` so writes spread evenly across nodes?'
+          options:
+            - 'Use `(device_id, event_date)` (or salted `event_date#0..N`) so writes distribute across many partitions'
+            - 'Remove the partition key completely'
+          correct: 0
+    correct: 0
+    microExplanation: 'Never use a low-cardinality or current-date-only partition key; combine entity ID + time bucket (or key salting) to distribute load evenly.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- document-modeling-and-denormalization ---
+  - id: dm-1
+    subskill: document-modeling-and-denormalization
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'In our MongoDB social app, we embedded every user’s `followers` array and every post’s `comments` array directly inside the parent document so we never have to do a second query.'"
+    options:
+      - text: 'Both arrays are unbounded (a celebrity can have millions of followers/comments), hitting MongoDB’s 16 MB document limit and rewriting multi-megabyte documents on every append — store unbounded collections separately and reference by parent ID'
+      - text: 'MongoDB does not support embedded arrays'
+        misconceptionTag: mongo-no-arrays
+        followUp:
+          prompt: 'MongoDB supports embedded arrays well for BOUNDED lists (like 5 order line items). What happens when an embedded array grows to 500,000 comments?'
+          options:
+            - 'It exceeds the 16 MB BSON limit and causes severe write amplification — reference a separate `comments` collection by `post_id` instead'
+            - 'It automatically shards the array into 100 documents'
+          correct: 0
+      - text: 'Embedding makes reads slower than joining 5 collections'
+        misconceptionTag: embed-slower-reads
+        followUp:
+          prompt: 'Embedding actually speeds up reads for small, bounded data — the failure here is UNBOUNDED growth. Which pattern handles 500,000 comments safely?'
+          options:
+            - 'A separate `comments` collection indexed on `(post_id, created_at DESC)`'
+            - 'Increasing the comment text length'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When IS embedding inside a document clearly better than referencing a separate collection?'
+      options:
+        - 'When the child items are strictly bounded (e.g., 3–10 line items on an order), always read with the parent, or represent a point-in-time snapshot like a shipping address'
+        - 'Whenever two entities have a many-to-many relationship with millions of edges'
+      correct: 0
+      explanation: 'Embed bounded 1-to-few aggregates and point-in-time snapshots; reference unbounded 1-to-many and many-to-many relationships.'
+    microExplanation: 'Embed bounded 1-to-few data read together; reference unbounded arrays in separate collections to avoid document limits and rewrite amplification.'
+    referenceAnchor: how-it-works
+
+  - id: dm-2
+    subskill: document-modeling-and-denormalization
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'To avoid joins in a NoSQL newsfeed, you denormalize `author_display_name` and `author_avatar_url` into every post a user ever wrote. A user with 2,000 posts changes their avatar. What trade-off did you just pay?'
+    options:
+      - text: 'Fast single-read feeds in exchange for write amplification (updating 2,000 denormalized post copies asynchronously) and brief eventual inconsistency while old posts still show the previous avatar'
+      - text: 'All 2,000 posts update atomically in 0.1 ms with zero extra writes'
+        misconceptionTag: denorm-free-updates
+        followUp:
+          prompt: 'Because `author_avatar_url` is duplicated across 2,000 separate post records, what must happen when the user updates their avatar?'
+          options:
+            - 'Background fan-out updates across all 2,000 copies (write amplification + temporary staleness)'
+            - 'Nothing; NoSQL updates duplicates automatically for free'
+          correct: 0
+      - text: 'Feed reads now require 2,000 joins'
+        misconceptionTag: denorm-causes-joins
+        followUp:
+          prompt: 'Denormalization ELIMINATED read joins — what did it make more expensive instead?'
+          options:
+            - 'Updates to the duplicated fields (write amplification + eventual consistency)'
+            - 'Single-post reads'
+          correct: 0
+    correct: 0
+    microExplanation: 'Denormalization trades update fan-out and temporary staleness for single-lookup read speed.'
+    referenceAnchor: trade-offs
+
+  # --- graph-and-sql-tradeoffs ---
+  - id: gs-1
+    subskill: graph-and-sql-tradeoffs
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why is a graph database (like Neo4j) dramatically faster than a relational SQL database for a 4-hop payment fraud-ring query ("accounts within 4 hops sharing a card, phone, or device")?'
+    options:
+      - text: 'Index-free adjacency stores direct pointers between connected nodes (O(1) per hop, proportional only to the local neighborhood), whereas SQL must execute 4 repeated O(log N) B-tree self-joins whose intermediate row counts explode'
+      - text: 'Graph databases store everything in a single CSV file'
+        misconceptionTag: graph-csv
+        followUp:
+          prompt: 'How does a graph engine move from Node A to its connected neighbors without searching a global B-tree index on every hop?'
+          options:
+            - 'Index-free adjacency: each node holds direct pointers to its adjacent edges/nodes'
+            - 'Full table scans'
+          correct: 0
+      - text: 'SQL databases cannot represent many-to-many relationships'
+        misconceptionTag: sql-no-m2m
+        followUp:
+          prompt: 'SQL CAN represent many-to-many relationships with join tables, so why does a 4-to-6-hop query get slow in SQL?'
+          options:
+            - 'Repeated B-tree index lookups and join fanout explosion, whereas graph index-free adjacency hops directly via pointers in O(1)'
+            - 'SQL forbids more than 2 tables'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If graph databases are so fast at traversals, why don’t teams store their entire petabyte-scale social network inside one horizontally sharded graph cluster?'
+      options:
+        - 'Graphs are notoriously hard to partition cleanly — almost any shard boundary cuts across edges, turning fast local pointer hops into slow cross-network RPCs'
+        - 'Because graph databases cannot store properties on nodes'
+      correct: 0
+      explanation: 'Cross-shard edge cuts destroy index-free adjacency locality, which is why massive graphs often fit in RAM on scale-up nodes or use specialized distributed graph partitions.'
+    microExplanation: 'Index-free adjacency makes deep multi-hop traversals O(1) per hop, but edge cuts across shards limit horizontal scale-out.'
+    referenceAnchor: how-it-works
+
+  - id: gs-2
+    subskill: graph-and-sql-tradeoffs
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A 5-engineer startup is launching a B2B SaaS app with 10,000 users, evolving feature requirements, and billing subscriptions. An engineer proposes starting with Cassandra + Neo4j + MongoDB "for future scale." What is the strongest architectural pushback?'
+    options:
+      - text: 'Start with PostgreSQL (ACID transactions, easy ad hoc queries as requirements evolve, `JSONB` for flexible fields) — premature polyglot NoSQL locks you into rigid query-first schemas and multiplies operational/sync complexity before you have a scale bottleneck'
+      - text: 'PostgreSQL cannot scale past 1,000 users'
+        misconceptionTag: pg-1000-limit
+        followUp:
+          prompt: 'A single well-indexed Postgres instance handles millions of users and thousands of QPS. What pain does adopting 3 NoSQL stores on day 1 create for a 5-person team?'
+          options:
+            - 'Rigid query-first schemas, cross-store sync bugs, missing ACID joins, and 3x on-call operational overhead'
+            - 'Too much free time'
+          correct: 0
+      - text: 'Use only Cassandra so billing stays eventually consistent'
+        misconceptionTag: cassandra-for-billing
+        followUp:
+          prompt: 'Billing subscriptions need strict ACID integrity and evolving ad hoc queries. Which store is the right default for a 10,000-user greenfield SaaS?'
+          options:
+            - 'PostgreSQL (and add specialized NoSQL stores later only when a proven access-pattern bottleneck appears)'
+            - 'Cassandra + Neo4j + MongoDB on day 1'
+          correct: 0
+    correct: 0
+    microExplanation: 'Default to relational SQL (with ACID and JSONB) for greenfield apps; introduce specialized NoSQL stores only when concrete access patterns justify the operational cost.'
+    referenceAnchor: common-follow-up-questions
+
+teachIt:
+  matching-family-to-access-pattern:
+    prompt: 'Name the four NoSQL database families, their core abstractions, and one ideal workload for each.'
+    rubric:
+      - 'Covers all four families: key-value (hash table -> sessions/cache), document (JSON/BSON -> catalogs/profiles), wide-column (nested sorted map -> chat/time-series), graph (nodes+edges -> fraud/social)'
+      - 'Explains that NoSQL models around known query access patterns rather than ad hoc joins'
+      - 'Notes BASE (Basically Available, Soft state, Eventual consistency) vs ACID'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Pick the exact NoSQL family for the access pattern: key-value for O(1) lookups, document for flexible nested aggregates, wide-column for massive write-heavy range slices, and graph for deep multi-hop traversals.'
+        - 'All four NoSQL families share the exact same storage engine and trade-offs.'
+        - 'Wide-column stores are ideal for arbitrary ad hoc multi-table joins.'
+      correct: 0
+      explanation: 'Each NoSQL family optimizes one specific access pattern at the expense of others.'
+  wide-column-and-partition-keys:
+    prompt: 'Explain how wide-column stores (Cassandra/ScyllaDB) achieve huge write throughput and how you design partition + clustering keys to avoid hot or unbounded partitions.'
+    rubric:
+      - 'Explains LSM-tree sequential write path (commit log + memtable -> immutable SSTables) + horizontal partitioning'
+      - 'Distinguishes partition key (which node) from clustering key (sort order on disk within partition)'
+      - 'Shows time bucketing (e.g., `(channel_id, bucket_month)`) to cap partition size and key salting/caching to mitigate hot partitions'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'LSM-trees turn random writes into sequential appends; combine entity ID + time bucket in the partition key to avoid both scatter-gather reads and unbounded/hot partitions.'
+        - 'Using `event_date` alone as a partition key spreads today’s writes evenly across all nodes.'
+        - 'Running `ALLOW FILTERING` in Cassandra is free because it uses a global B-tree.'
+      correct: 0
+      explanation: 'High-cardinality bucketed partition keys and LSM sequential appends are the core of wide-column design.'
+  document-modeling-and-denormalization:
+    prompt: 'Explain when to embed vs. reference in a document store, and what trade-off denormalization introduces.'
+    rubric:
+      - 'Embeds bounded 1-to-few aggregates read together or point-in-time snapshots (e.g., order line items)'
+      - 'References unbounded 1-to-many or concurrently updated lists (e.g., viral comments) to avoid 16 MB limits and rewrite amplification'
+      - 'Identifies denormalization’s trade-off: single-read speed vs. update fan-out and temporary eventual consistency'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Embed bounded 1-to-few data read together, reference unbounded collections by ID, and recognize that denormalization trades update fan-out for fast single reads.'
+        - 'Always embed every related record into one document, even if it grows to 500,000 items.'
+        - 'Denormalization eliminates both read joins and write amplification.'
+      correct: 0
+      explanation: 'Bounded locality favors embedding; unbounded growth requires referencing.'
+  graph-and-sql-tradeoffs:
+    prompt: 'Explain why graph databases crush deep multi-hop traversals, why they are hard to shard, and when to stay on relational SQL instead of NoSQL.'
+    rubric:
+      - 'Explains index-free adjacency (direct node-to-node pointers, O(1) per hop) vs. exploding SQL self-joins'
+      - 'Notes horizontal sharding cuts across edges, turning local pointer hops into network RPCs'
+      - 'Explains why relational SQL (with ACID + JSONB) is the safer greenfield default until a specific scale or traversal bottleneck arises'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Graph databases excel at multi-hop traversals via index-free adjacency (though hard to shard), while relational SQL remains the best default for ACID integrity and evolving query patterns.'
+        - 'Graph databases scale writes horizontally more easily than wide-column stores.'
+        - 'Greenfield startups should always deploy 3 NoSQL databases before writing their first table.'
+      correct: 0
+      explanation: 'Use graph stores for deep traversals and keep relational SQL as the versatile default.'
+
+capstone:
+  title: 'Architecting polyglot storage for a 50M-DAU chat & commerce platform'
+  scenario: 'You are designing storage for a social-commerce chat platform with 50M DAU. Peak chat ingestion is 300,000 messages/second (400 bytes/message), users need real-time online presence, billing requires strict ACID integrity, and risk teams detect 4-hop payment fraud rings.'
+  subskills:
+    [
+      matching-family-to-access-pattern,
+      wide-column-and-partition-keys,
+      document-modeling-and-denormalization,
+      graph-and-sql-tradeoffs,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'At 300,000 messages/second and 400 bytes/message, how many MB/s of raw message writes arrive at peak (1 MB = 1,000,000 bytes)?'
+      answer: 120
+      unit: 'MB/s'
+      tolerance: 0.05
+      explanation: '`300,000 × 400 = 120,000,000 bytes/s = 120 MB/s` (~10.4 TB/day raw).'
+    - type: choice
+      prompt: 'Which storage architecture matches each access pattern without creating unbounded partitions or sacrificing billing correctness?'
+      options:
+        - 'Wide-column (Cassandra/ScyllaDB) with `PRIMARY KEY ((channel_id, bucket_10d), message_id)` for chat history, Redis (key-value) for online presence, PostgreSQL (ACID) for billing, and a Graph DB (Neo4j/Neptune) for 4-hop fraud rings'
+        - 'Put everything (chat, billing, presence, and 4-hop fraud rings) into one MongoDB document per channel'
+        - 'Put everything into Cassandra partitioned only by `event_date` and query fraud rings with `ALLOW FILTERING`'
+      correct: 0
+      explanation: 'Polyglot persistence matches each workload to its ideal storage engine while keeping billing ACID and chat partitions bounded.'

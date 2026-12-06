@@ -1,0 +1,489 @@
+module: web-crawler
+
+subskills:
+  - id: crawl-loop
+    title: The crawl loop and its stores
+    sectionAnchor: high-level-design
+    intro: 'A fetcher takes a URL from the frontier, fetches and stores the page, a parser extracts and normalises links, and new links go back to the frontier. Pages go to object storage; URL and host state go to a key-value store.'
+  - id: politeness
+    title: Politeness and the frontier
+    sectionAnchor: deep-dives
+    intro: "Obey robots.txt and limit each host's request rate. Front queues order URLs by priority; back queues hold one host each, with a heap of next-allowed times. Throughput comes from crawling many hosts at once."
+  - id: seen-urls
+    title: Seen URLs and duplicate content
+    sectionAnchor: deep-dives
+    intro: 'A Bloom filter remembers billions of seen URLs in memory, at the cost of skipping a few new ones. Normalisation, exact hashes and SimHash catch the same page under different URLs.'
+  - id: freshness
+    title: Recrawl scheduling
+    sectionAnchor: deep-dives
+    intro: 'Recrawls spend the same budget as new pages. Shorten the interval for pages that change and lengthen it for ones that do not, weight by importance, and use conditional requests to make unchanged pages cheap.'
+  - id: crawl-scale
+    title: Capacity and scaling
+    sectionAnchor: capacity-estimates
+    intro: 'A billion pages a month is about 400 pages a second and 1.6 Gbit/s. Partition by host hash, cache DNS, guard against traps and slow servers, and checkpoint so crashed workers resume.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [crawl-loop]
+    prompt: 'A crawler fetches a page and finds 50 links. What happens to a link it has already seen?'
+    options:
+      - 'It is fetched again right away'
+      - 'It is dropped before the frontier'
+      - 'It is added twice to the frontier'
+      - 'Its host is blocked from the crawl'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [politeness]
+    prompt: 'A single FIFO frontier keeps overloading sites. Why?'
+    options:
+      - 'Links on a page mostly point to the same host'
+      - 'FIFO queues lose URLs when they grow large'
+      - 'DNS answers arrive in FIFO order too'
+      - 'robots.txt forbids FIFO crawling'
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [seen-urls]
+    prompt: 'A Bloom filter says a new URL is "probably seen". What is the cost if it is wrong?'
+    options:
+      - 'The page is fetched twice'
+      - 'The crawler crashes on it'
+      - 'A new page is skipped'
+      - 'The filter is corrupted'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [crawl-scale, politeness]
+    prompt: 'At 400 pages/s with one request per host every 4 s, how many hosts must be ready at minimum?'
+    options:
+      - '100'
+      - '400'
+      - '1,600'
+      - '4'
+    correct: 2
+
+probes:
+  # --- crawl-loop ---
+  - id: loop-1
+    subskill: crawl-loop
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does a queue sit between the fetchers and the parsers?'
+    options:
+      - text: 'Each side scales on its own: network-bound vs CPU-bound'
+      - text: 'Parsers must read pages in exactly the order fetched'
+        misconceptionTag: strict-order
+        followUp:
+          prompt: 'Does it matter which page is parsed first?'
+          options:
+            - 'No, order does not matter'
+            - 'Yes, strict order is needed'
+          correct: 0
+      - text: 'Queues compress the pages before they are stored'
+        misconceptionTag: queue-compresses
+        followUp:
+          prompt: "Is compression a queue's job, or buffering work?"
+          options:
+            - 'Buffering work'
+            - 'Compression'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not parse inside the fetcher and skip the queue?'
+      options:
+        - 'It works small, but you lose independent scaling'
+        - 'Fetchers are not allowed to run any parsing code'
+      correct: 0
+      explanation: 'A combined worker is fine at small scale. At scale, fetching waits on the network and parsing burns CPU, so separate pools sized for each work better.'
+    microExplanation: 'Fetchers mostly wait on the network; parsers mostly use CPU. A queue lets each pool grow, shrink and restart independently without losing pages.'
+    referenceAnchor: high-level-design
+
+  - id: loop-2
+    subskill: crawl-loop
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We store every fetched page''s HTML in a Postgres table, one row per fetch."'
+    options:
+      - text: 'Postgres cannot store text larger than 1 KB'
+        misconceptionTag: tiny-text-limit
+        followUp:
+          prompt: 'Is the problem a hard size limit, or the scale of hundreds of TB?'
+          options:
+            - 'The scale'
+            - 'A hard limit'
+          correct: 0
+      - text: 'Hundreds of TB a month belong in object storage'
+      - text: 'HTML must be parsed before it can be stored'
+        misconceptionTag: parse-first
+        followUp:
+          prompt: 'Could you store raw HTML and parse it later?'
+          options:
+            - 'Yes, raw HTML is fine'
+            - 'No, never'
+          correct: 0
+    correct: 1
+    microExplanation: 'At about 500 TB a month, a relational database is the wrong store. Put compressed pages in object storage and keep only keys and metadata in the URL table.'
+    referenceAnchor: data-model
+
+  # --- politeness ---
+  - id: polite-1
+    subskill: politeness
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'You need 400 pages/s and allow one request per host every 2 s. At minimum, how many hosts must be in rotation?'
+    answer: 800
+    unit: 'hosts'
+    tolerance: 0
+    misconceptions:
+      - min: 199
+        max: 201
+        tag: divided-rate
+        followUp:
+          prompt: 'One request every 2 s is how many pages per second per host?'
+          options:
+            - '0.5'
+            - '2'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Each host gives 0.5 pages/s. 400 ÷ 0.5 is what?'
+      options:
+        - '800'
+        - '200'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why not just fetch faster from a few big sites?'
+      options:
+        - 'They will throttle or block you; breadth is safer'
+        - 'Big sites never mind any amount of traffic'
+      correct: 0
+      explanation: 'Politeness is per host. Large sites may allow more, but throughput should come from many hosts, not from pushing one.'
+    microExplanation: '400 pages/s ÷ 0.5 pages per host per second = 800 hosts, and more in practice since some are slow or empty.'
+    referenceAnchor: deep-dives
+
+  - id: polite-2
+    subskill: politeness
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Why partition the frontier by a hash of the host rather than of the full URL?'
+    options:
+      - text: 'One worker owns each host, so it alone enforces the rate'
+      - text: 'Hashing full URLs is too slow for a crawler'
+        misconceptionTag: hash-speed
+        followUp:
+          prompt: "Is the concern hashing speed, or who enforces each host's limit?"
+          options:
+            - 'Who enforces the limit'
+            - 'Hashing speed'
+          correct: 0
+      - text: 'Full URL hashes would put each host on one worker'
+        misconceptionTag: reversed-effect
+        followUp:
+          prompt: "If you hash full URLs, do one host's pages spread out or stay together?"
+          options:
+            - 'They spread across workers'
+            - 'They stay on one worker'
+          correct: 0
+    correct: 0
+    microExplanation: 'Hashing by host keeps every URL of a site on one worker, which can rate-limit it locally. Hashing by URL scatters a site, so many workers would need to coordinate.'
+    referenceAnchor: how-it-works
+
+  # --- seen-urls ---
+  - id: seen-1
+    subskill: seen-urls
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A Bloom filter needs about 9.6 bits per URL at a 1% false-positive rate. How many GB for 10 billion URLs (1 GB = 8 billion bits)?'
+    answer: 12
+    unit: 'GB'
+    tolerance: 0
+    misconceptions:
+      - min: 95
+        max: 97
+        tag: bits-as-bytes
+        followUp:
+          prompt: '96 billion is a count of bits or bytes?'
+          options:
+            - 'Bits; divide by 8'
+            - 'Bytes already'
+          correct: 0
+    defaultFollowUp:
+      prompt: '10 billion × 9.6 = 96 billion bits. Divide by 8 billion. What is it?'
+      options:
+        - '12 GB'
+        - '96 GB'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'If 1% of new URLs are skipped, is the filter losing important pages?'
+      options:
+        - 'Rarely; important pages are linked from many places'
+        - 'Yes; every skipped URL is lost for good'
+      correct: 0
+      explanation: 'A skipped URL is likely rediscovered through other links or a later cycle. Lower the false-positive rate if coverage matters more than memory.'
+    microExplanation: '10 billion × 9.6 bits = 96 billion bits = 12 GB, against about 80 GB for exact 8-byte hashes.'
+    referenceAnchor: deep-dives
+
+  - id: seen-2
+    subskill: seen-urls
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We dedupe by exact URL string only, so `?utm_source=x` and `?utm_source=y` copies are separate pages."'
+    options:
+      - text: 'URLs should be deduplicated by title instead'
+        misconceptionTag: title-dedupe
+        followUp:
+          prompt: 'Do different pages ever share a title?'
+          options:
+            - 'Yes, often'
+            - 'No, never'
+          correct: 0
+      - text: 'Nothing; each URL really is a different page'
+        misconceptionTag: urls-unique
+        followUp:
+          prompt: "Does a tracking parameter change the article's content?"
+          options:
+            - 'No, the content is the same'
+            - 'Yes, every time'
+          correct: 0
+      - text: 'Normalise URLs and compare content hashes too'
+    correct: 2
+    microExplanation: 'Strip tracking parameters and fragments before checking, and compare content hashes or SimHash after fetching to catch the rest.'
+    referenceAnchor: deep-dives
+
+  # --- freshness ---
+  - id: fresh-1
+    subskill: freshness
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A page has not changed in its last five fetches. What should its next recrawl interval do?'
+    options:
+      - text: 'Grow, within a maximum such as six months'
+      - text: 'Shrink, in case it changes next time'
+        misconceptionTag: shrink-unchanged
+        followUp:
+          prompt: 'Does a page that never changes need checking more often?'
+          options:
+            - 'No, less often'
+            - 'Yes, more often'
+          correct: 0
+      - text: 'Stay fixed, since all pages share one interval'
+        misconceptionTag: fixed-interval
+        followUp:
+          prompt: 'Should a news homepage and an old blog post share one interval?'
+          options:
+            - 'No, they change at different rates'
+            - 'Yes, the same'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why not cap every interval at one day to be safe?'
+      options:
+        - 'It spends the budget on pages that never change'
+        - 'Daily recrawls cost nothing extra'
+      correct: 0
+      explanation: 'A billion pages a day is 30× the monthly budget. Adaptive intervals spend it where pages change.'
+    microExplanation: 'Lengthen intervals for pages that stay the same and shorten them for pages that change, so the fixed budget goes where freshness matters.'
+    referenceAnchor: deep-dives
+
+  - id: fresh-2
+    subskill: freshness
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'What does sending `If-None-Match` on a recrawl save?'
+    options:
+      - text: 'An unchanged page returns 304 with no body'
+      - text: "The DNS lookup for the page's host"
+        misconceptionTag: dns-skip
+        followUp:
+          prompt: 'Is If-None-Match a DNS feature or an HTTP header?'
+          options:
+            - 'An HTTP header'
+            - 'A DNS feature'
+          correct: 0
+      - text: 'The need to read robots.txt again'
+        misconceptionTag: robots-skip
+        followUp:
+          prompt: 'Does a page header change what robots.txt allows?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'A conditional request lets the server answer 304 Not Modified with no body, so unchanged pages cost almost no bandwidth.'
+    referenceAnchor: deep-dives
+
+  # --- crawl-scale ---
+  - id: scale-1
+    subskill: crawl-scale
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '400 pages/s at 500 KB each. How many MB/s of download is that?'
+    answer: 200
+    unit: 'MB/s'
+    tolerance: 0
+    misconceptions:
+      - min: 1599
+        max: 1601
+        tag: bits-confusion
+        followUp:
+          prompt: 'Is 1,600 the answer in megabits or megabytes per second?'
+          options:
+            - 'Megabits'
+            - 'Megabytes'
+          correct: 0
+    defaultFollowUp:
+      prompt: '400 × 500 KB = 200,000 KB/s. How many MB/s?'
+      options:
+        - '200 MB/s'
+        - '20 MB/s'
+      correct: 0
+    microExplanation: '400 × 500 KB = 200,000 KB/s = 200 MB/s, about 1.6 Gbit/s.'
+    referenceAnchor: capacity-estimates
+
+  - id: scale-2
+    subskill: crawl-scale
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Our crawler follows every link it finds, with no limit on depth or URLs per host."'
+    options:
+      - text: 'Crawlers should only follow links to the same host'
+        misconceptionTag: same-host-only
+        followUp:
+          prompt: 'Could you discover new sites if you never left the first one?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+      - text: 'A calendar or session-ID trap can eat the whole crawl'
+      - text: 'Following links breaks the robots.txt rules'
+        misconceptionTag: links-forbidden
+        followUp:
+          prompt: 'Does robots.txt forbid following links in general?'
+          options:
+            - 'No, only listed paths'
+            - 'Yes, all links'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Will a per-host cap miss pages on huge sites?'
+      options:
+        - 'Some, so raise caps for sites with real content'
+        - 'No; every site fits under one small cap'
+      correct: 0
+      explanation: 'Caps are a safety net. Adjust them per host by how much new content each crawl actually finds.'
+    microExplanation: 'Traps generate endless URLs. Cap depth, URL length and pages per host, and watch for hosts whose URLs grow without new content.'
+    referenceAnchor: bottlenecks-and-scaling
+
+teachIt:
+  crawl-loop:
+    prompt: 'Explain the crawl loop and where each kind of data is stored.'
+    rubric:
+      - 'Frontier → fetch → store → parse → dedupe → frontier'
+      - 'Pages in object storage'
+      - 'URL and host state in a key-value or wide-column store'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Every link found is added to the frontier, even ones already crawled."'
+        - '"Links are normalised and checked against the seen set before entering the frontier."'
+      correct: 0
+      explanation: "Without a seen check the crawler loops through the web's cycles forever."
+  politeness:
+    prompt: 'Explain how a crawler stays polite while still fetching hundreds of pages a second.'
+    rubric:
+      - 'Obey robots.txt, cached per host'
+      - 'One back queue per host with a next-allowed time'
+      - 'Throughput comes from many hosts at once'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Reach 400 pages a second by fetching faster from a few big sites."'
+        - '"Reach 400 pages a second by crawling hundreds of hosts at once."'
+      correct: 0
+      explanation: 'Per-host limits cap each site, so throughput needs breadth.'
+  seen-urls:
+    prompt: 'Explain how a crawler avoids refetching URLs and duplicate content at web scale.'
+    rubric:
+      - 'Bloom filter for seen URLs, held in memory'
+      - 'False positives skip a few new URLs; no false negatives'
+      - 'Normalisation, exact hashes and SimHash for content'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A Bloom filter can say a seen URL is new, so some pages are fetched twice."'
+        - '"A Bloom filter can say a new URL is seen, so some pages are skipped."'
+      correct: 0
+      explanation: 'Bloom filters have false positives, never false negatives.'
+  freshness:
+    prompt: 'Explain how a crawler decides when to recrawl a page.'
+    rubric:
+      - 'Recrawls share the fetch budget with new pages'
+      - 'Interval adapts to how often the page changes and how important it is'
+      - 'Conditional requests make unchanged pages cheap'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Recrawl every page daily, since recrawling is free."'
+        - '"Recrawl pages by how often they change, within the budget."'
+      correct: 0
+      explanation: 'Every recrawl spends fetch capacity that could find new pages.'
+  crawl-scale:
+    prompt: 'Explain the capacity numbers for a billion-page monthly crawl and the main scaling problems.'
+    rubric:
+      - 'About 400 pages/s and 1.6 Gbit/s'
+      - 'Partition by host hash; cache DNS'
+      - 'Guard against traps and slow servers; checkpoint for failures'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Use public DNS for every fetch; lookups are free and instant."'
+        - '"Run caching resolvers, since every fetch needs a lookup."'
+      correct: 0
+      explanation: 'Hundreds of lookups a second get throttled and add latency without a cache.'
+
+capstone:
+  title: 'Build a crawler for a news search engine'
+  scenario: 'You must crawl 300 million pages a month from about 50,000 news sites, keep homepages fresh within minutes, and never get blocked.'
+  subskills: [crawl-scale, politeness, seen-urls, freshness]
+  stages:
+    - type: numeric
+      prompt: 'Using 2.6 million seconds a month, about how many pages per second is 300 million a month (nearest whole number)?'
+      answer: 115
+      unit: 'pages/s'
+      tolerance: 0.05
+      explanation: '300,000,000 ÷ 2,600,000 ≈ 115 pages per second.'
+    - type: choice
+      prompt: "How do you stop one site's links from flooding it with requests?"
+      options:
+        - 'Per-host back queues with a next-allowed time'
+        - 'One global FIFO queue for every URL'
+        - 'Random sleeps in each fetcher thread'
+      correct: 0
+      explanation: "Per-host queues and a ready-time heap enforce each site's rate exactly."
+    - type: choice
+      prompt: 'The same article appears under many tracking URLs. What catches it?'
+      options:
+        - 'URL normalisation plus content hashes'
+        - 'Comparing HTTP status codes'
+        - 'A larger Bloom filter alone'
+      correct: 0
+      explanation: 'Normalisation removes the URL noise; content hashes catch what is left.'
+    - type: choice
+      prompt: 'Homepages change every few minutes; old articles almost never. How do you schedule recrawls?'
+      options:
+        - 'Adaptive intervals, short for homepages'
+        - 'One fixed weekly interval for all'
+        - 'Recrawl everything every few minutes'
+      correct: 0
+      explanation: 'Adaptive intervals keep homepages fresh without wasting the budget on static pages.'

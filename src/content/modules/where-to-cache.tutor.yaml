@@ -1,0 +1,383 @@
+module: where-to-cache
+
+subskills:
+  - id: five-cache-layers
+    title: The 5 caching layers & proximity trade-off
+    sectionAnchor: how-it-works
+    intro: 'Caching spans 5 layers from user to disk: browser/OS -> CDN -> reverse proxy (Varnish/Nginx) -> app cache (in-process L1 / Redis L2) -> DB buffer pool. The closer to the user, the faster the hit and the harder it is to invalidate.'
+  - id: query-vs-object-caching
+    title: Query-level vs object-level caching
+    sectionAnchor: how-it-works
+    intro: 'Query-level caching hashes SQL strings and fails on invalidation (one row change affects dozens of cached queries). Object-level caching caches domain entities by stable key (`product:42`), so one delete invalidates cleanly everywhere.'
+  - id: l1-vs-l2-and-stateless
+    title: In-process L1 vs distributed L2
+    sectionAnchor: how-it-works
+    intro: 'Distributed L2 caches (Redis/Memcached) share RAM across all stateless app servers (~1 ms). Tiny in-process L1 caches absorb extreme hot keys locally (~100 ns, short TTL), while local file-based caches break stateless auto-scaling.'
+  - id: when-not-to-cache
+    title: What to cache (and what NOT to cache)
+    sectionAnchor: worked-example
+    intro: 'Cache read-heavy, power-law (Zipf) workloads with bounded staleness tolerance. Do NOT cache private user data on shared CDNs, write-heavy unrepeated data, or strict linearizable money/inventory deductions.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [five-cache-layers]
+    prompt: 'As you move a cache layer CLOSER to the user (from DB buffer pool -> Redis -> CDN -> browser), what is the core trade-off?'
+    options:
+      - 'Hits get faster and cut more backend load, but invalidating stale data early gets harder'
+      - 'Hits get slower and invalidation gets easier'
+      - 'Both latency and invalidation cost drop to zero'
+      - 'Browser caches are invalidated synchronously by Postgres'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [query-vs-object-caching]
+    prompt: 'Why do most teams prefer object-level caching (`product:42`) over hashing raw SQL queries?'
+    options:
+      - 'A single changed row can appear in dozens of overlapping cached SQL query hashes, making query-level invalidation brittle'
+      - 'Redis cannot store query strings'
+      - 'Object-level caches never need TTLs'
+      - 'Query-level caching only works with NoSQL'
+    correct: 0
+  - id: diag-3
+    difficulty: hard
+    subskills: [l1-vs-l2-and-stateless, when-not-to-cache]
+    prompt: 'On an e-commerce product page, where should (A) static images, (B) personalized user cart badge, and (C) final checkout stock deduction live?'
+    options:
+      - '(A) Browser + CDN, (B) Distributed Redis (`private, no-store` on HTTP), (C) Uncached Postgres primary ACID transaction'
+      - 'All three cached publicly on the CDN for 1 hour'
+      - 'All three stored in local files on each app server'
+      - '(A) Postgres, (B) CDN public cache, (C) Browser localStorage'
+    correct: 0
+
+probes:
+  # --- five-cache-layers ---
+  - id: cl-1
+    subskill: five-cache-layers
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: "You ship a broken price banner in an HTML response with `Cache-Control: public, max-age=86400` (24 hours) cached directly in users' browsers. You purge your CDN and Redis immediately. Why do returning users STILL see the broken banner?"
+    options:
+      - text: "Browser caches sit on the user's own device — purging CDN or Redis cannot reach into a browser's local cache until its `max-age` expires"
+      - text: 'Purging Redis takes 24 hours'
+        misconceptionTag: redis-purge-slow
+        followUp:
+          prompt: 'Redis and CDNs are servers you control. Where does the browser cache live, and can your server send a purge command to it?'
+          options:
+            - "On the user's device — you have no push purge over browser caches"
+            - 'Inside your VPC'
+          correct: 0
+      - text: 'Browsers ignore `Cache-Control` headers'
+        misconceptionTag: browser-ignores-cc
+        followUp:
+          prompt: 'Browsers obey `max-age=86400` strictly. That is why closer-to-user caches are fastest AND hardest to invalidate. What happens to returning users?'
+          options:
+            - 'They keep seeing the locally cached copy until 24 hours pass (or URL changes)'
+            - 'They immediately re-fetch'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If the database already has an internal RAM buffer pool (`shared_buffers` / InnoDB), why do teams still put Redis in front of the database?'
+      options:
+        - 'Redis scales reads horizontally across many cheap RAM nodes, caches already-joined/serialized domain objects (saving DB CPU + query parsing), and absorbs hot-key spikes before they hit DB connections'
+        - 'Because database buffer pools store data on spinning HDDs'
+      correct: 0
+      explanation: 'DB buffer pools cache raw 8 KB disk pages on one host; Redis caches assembled objects horizontally across a separate tier.'
+    microExplanation: 'Each caching layer trades latency for invalidation control: browser (0 ms, no push purge) → CDN (10 ms, seconds to purge) → Redis (1 ms, instant delete) → DB buffer pool (always consistent with disk).'
+    referenceAnchor: how-it-works
+
+  - id: cl-2
+    subskill: five-cache-layers
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your product page takes 20,000 reads/s at peak. Your L1 + L2 cache achieves a combined 98% hit ratio. How many reads/s actually reach Postgres?'
+    answer: 400
+    unit: 'reads/s'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Postgres sees the 2% miss ratio (`1 - 0.98 = 0.02`). Multiply 20,000 by 0.02.'
+      options:
+        - '400 reads/s'
+        - '19,600 reads/s'
+        - '4,000 reads/s'
+      correct: 0
+    microExplanation: 'At a 98% hit ratio, only 2% of 20,000 reads/s (400/s) reach the database — absorbing power-law traffic spikes cleanly.'
+    referenceAnchor: worked-example
+
+  # --- query-vs-object-caching ---
+  - id: qo-1
+    subskill: query-vs-object-caching
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why did MySQL 8.0 completely remove its built-in SQL Query Cache?'
+    options:
+      - text: 'It hid behind a single global mutex and invalidated every cached query on a table whenever any single row changed — hurting throughput on multi-core write workloads'
+      - text: 'MySQL 8.0 stopped supporting `SELECT` statements'
+        misconceptionTag: mysql-no-select
+        followUp:
+          prompt: "When any single row in `products` gets updated, what did MySQL's query cache have to do to all cached `SELECT`s touching `products`?"
+          options:
+            - 'Invalidate all of them behind a global lock — crushing concurrency'
+            - 'Nothing'
+          correct: 0
+      - text: 'Because RAM became slower than disk'
+        misconceptionTag: ram-slower-disk
+        followUp:
+          prompt: "InnoDB's page buffer pool still caches in RAM and is super fast. What made the SQL *query* cache fail?"
+          options:
+            - 'Coarse table-level invalidation and global mutex contention'
+            - 'Slow RAM'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Is there ANY case where caching a full query/computed view result (rather than just individual row objects) makes sense?'
+      options:
+        - "Yes — expensive, slowly changing aggregations (like 'top 10 trending products this hour' or rendered homepage HTML) cached under an explicit semantic key with a short TTL"
+        - 'No — you may only ever cache single primary-key rows'
+      correct: 0
+      explanation: 'Caching named computed views with explicit TTLs (e.g. `trending:homepage`) works great; caching arbitrary hashed SQL strings is what breaks.'
+    microExplanation: 'Cache domain objects (`product:42`) or explicit computed views (`trending:home`) — avoid generic SQL-string query caches that break on invalidation.'
+    referenceAnchor: in-the-real-world
+
+  - id: qo-2
+    subskill: query-vs-object-caching
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'We cache user profiles as local JSON files under `/tmp/cache/` on each EC2 app server to save money on Redis.'"
+    options:
+      - text: 'Local file caching breaks stateless auto-scaling (each new server starts cold), duplicates data per host, and makes invalidation across servers unreliable'
+      - text: 'Linux cannot read JSON files from `/tmp`'
+        misconceptionTag: linux-no-json
+        followUp:
+          prompt: 'If User 42 updates their profile on Server A, what happens to the local file `/tmp/cache/user_42.json` sitting on Servers B, C, and D?'
+          options:
+            - 'Servers B, C, and D keep serving stale files, and auto-scaled servers start empty — use shared Redis instead'
+            - 'Linux syncs `/tmp` across all EC2 instances automatically'
+          correct: 0
+      - text: 'Redis stores files on client browsers'
+        misconceptionTag: redis-browser
+        followUp:
+          prompt: 'Why does a shared distributed cache (Redis/Memcached) beat local disk files on app servers?'
+          options:
+            - 'Keeps app servers stateless, shares warm cache across all hosts, and invalidates globally in one place'
+            - 'It runs in browsers'
+          correct: 0
+    correct: 0
+    microExplanation: 'Avoid local file-based caching on app servers; keep app servers stateless and share cached objects in a distributed Redis/Memcached tier.'
+    referenceAnchor: how-it-works
+
+  # --- l1-vs-l2-and-stateless ---
+  - id: l12-1
+    subskill: l1-vs-l2-and-stateless
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'One celebrity product key (`product:42`) gets 50,000 reads/s, saturating the single Redis node that owns it. How does adding a tiny **in-process L1 cache** on each app server help, and how do you bound staleness?'
+    options:
+      - text: 'Each app server serves `product:42` from local RAM (~100 ns, 0 network hops), spreading load across all app servers; bound staleness with a short 10-30 s TTL (plus optional Redis Pub/Sub invalidation)'
+      - text: 'Set a 7-day TTL in local RAM on every app server so it never expires'
+        misconceptionTag: l1-long-ttl
+        followUp:
+          prompt: 'If 50 app servers cache `product:42` locally for 7 days, what happens when the price changes?'
+          options:
+            - 'Stale prices for a week — L1 needs a very short TTL (e.g. 10-30 s) or Pub/Sub invalidation'
+            - 'All 50 servers update automatically'
+          correct: 0
+      - text: "Move the entire 500 GB database into every app server's local RAM"
+        misconceptionTag: l1-whole-db
+        followUp:
+          prompt: 'L1 only needs to hold the tiny hot set (e.g. top 500 keys), while Redis (L2) holds the broad working set. Why?'
+          options:
+            - 'Because app server RAM is limited and duplicated across every host'
+            - 'Because L1 is slower than L2'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "If Redis Pub/Sub broadcasts invalidations to all 50 app servers' L1 caches, why should you STILL keep a short TTL on L1?"
+      options:
+        - 'Because Redis Pub/Sub is fire-and-forget (at-most-once) — if an app server briefly disconnects and misses an invalidation message, the short TTL acts as a safety net'
+        - 'Because Redis Pub/Sub deletes keys from Postgres'
+      correct: 0
+      explanation: 'Fire-and-forget pub/sub can drop messages during reconnects; a short L1 TTL bounds worst-case drift.'
+    microExplanation: 'Pairing a tiny short-TTL in-process L1 cache with a shared Redis L2 cluster absorbs extreme hot-key traffic while keeping memory and staleness bounded.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: l12-2
+    subskill: l1-vs-l2-and-stateless
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'When choosing between Memcached and Redis for your distributed L2 cache, what is the main reason teams pick Redis?'
+    options:
+      - text: 'Redis provides rich data structures (sorted sets, hashes, lists, streams, atomic scripts), optional replication/persistence, and pub/sub — whereas Memcached is a simpler multi-threaded plain KV cache'
+      - text: 'Memcached stores data only on spinning disks'
+        misconceptionTag: memcached-disk
+        followUp:
+          prompt: 'Both Redis and Memcached are in-memory RAM caches (~sub-ms). What extra capabilities make Redis the usual default?'
+          options:
+            - 'Rich data structures (sorted sets, hashes), replication, Lua scripts, and pub/sub'
+            - 'Using RAM instead of disk'
+          correct: 0
+      - text: 'Memcached does not support LRU eviction'
+        misconceptionTag: memcached-no-lru
+        followUp:
+          prompt: 'Memcached actually uses segmented slab LRU. What differentiates Redis from Memcached?'
+          options:
+            - "Rich data structures, replication/failover, and scripting vs. Memcached's simpler multi-threaded KV model"
+            - 'LRU support'
+          correct: 0
+    correct: 0
+    microExplanation: 'Both are fast in-memory caches; Redis wins when you want rich data structures, replication, or pub/sub, while Memcached shines for simple multi-threaded blob caching.'
+    referenceAnchor: common-follow-up-questions
+
+  # --- when-not-to-cache ---
+  - id: wnc-1
+    subskill: when-not-to-cache
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our telemetry ingestion API writes 50,000 unique sensor readings per second that are never read individually again — let's put Redis in front of the database to speed it up.'"
+    options:
+      - text: 'A cache only helps when the same data is READ repeatedly; caching unique write-only data yields ~0% hit ratio while adding extra network hops, RAM cost, and failure modes'
+      - text: 'Redis cannot handle 50,000 ops/s'
+        misconceptionTag: redis-slow
+        followUp:
+          prompt: 'Redis easily handles 100k ops/s — the problem is the workload itself: if sensor readings are written once and never read back individually, what will your cache hit ratio be?'
+          options:
+            - '0% — making a cache pure overhead (use a queue/batch writer instead)'
+            - '99%'
+          correct: 0
+      - text: 'Telemetry readings cannot be serialized'
+        misconceptionTag: telemetry-unserializable
+        followUp:
+          prompt: 'What workload property must exist for a read cache to pay off?'
+          options:
+            - 'Repeated reads of hot items (high read/write ratio and locality)'
+            - 'Write-once unique data'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: "Even on a read-heavy product page, why should you NOT cache the final 'decrement remaining stock from 1 to 0' check at checkout?"
+      options:
+        - 'Stale cached stock counts let two concurrent buyers purchase the last item; final inventory deduction must run atomically against the source-of-truth primary DB'
+        - 'Because integers cannot be stored in Redis'
+      correct: 0
+      explanation: 'Cache approximate display stock on product listings if you want, but always validate and decrement real stock atomically at checkout.'
+    microExplanation: 'Skip caching for write-heavy unrepeated data, tiny datasets already resident in DB RAM, or strict atomic operations like final inventory/payment deductions.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: wnc-2
+    subskill: when-not-to-cache
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'Which item below is the BEST candidate to cache in a distributed Redis tier?'
+    options:
+      - text: 'User session data and rendered product details (read 100x per write, tolerates short TTL)'
+      - text: 'Database write-ahead logs (WAL)'
+        misconceptionTag: cache-wal
+        followUp:
+          prompt: 'Are write-ahead logs read-heavy user lookups, or sequential durability logs?'
+          options:
+            - 'Durability logs — cache read-heavy objects like user sessions and product details instead'
+            - 'Read-heavy user lookups'
+          correct: 0
+      - text: 'One-time password reset tokens used exactly once and deleted'
+        misconceptionTag: cache-one-time-non-repeated
+        followUp:
+          prompt: 'Between a one-time reset token and product details read 100x per write, which gets the higher read hit ratio?'
+          options:
+            - 'Product details and user sessions (read repeatedly)'
+            - 'One-time tokens'
+          correct: 0
+    correct: 0
+    microExplanation: 'The highest-ROI cache targets are read-heavy, repeatedly accessed objects like user sessions, product details, activity feeds, and graph lookups.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  five-cache-layers:
+    prompt: 'Walk through the 5 caching layers from browser to database and explain the proximity-vs-invalidation trade-off.'
+    rubric:
+      - 'Names browser/OS, CDN, reverse proxy, app cache (L1/L2), and DB buffer pool in order'
+      - 'States the core trade-off: closer to user = lower latency and less origin load, but harder to invalidate'
+      - 'Gives one concrete example of what belongs at browser/CDN vs Redis'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Browser -> CDN -> reverse proxy -> app cache (L1/L2) -> DB buffer pool: moving closer to the user cuts latency and load, while making early invalidation harder.'
+        - "Purging Redis automatically clears every user's browser cache."
+        - 'Database buffer pools sit closer to users than CDNs.'
+      correct: 0
+      explanation: 'Proximity improves latency and offloads downstream tiers, at the cost of invalidation control.'
+  query-vs-object-caching:
+    prompt: 'Explain why object-level caching beats SQL query-level caching (and why MySQL removed its query cache).'
+    rubric:
+      - 'Explains query-level caching hashes SQL strings, so one row edit invalidates many overlapping queries'
+      - 'Notes MySQL 8.0 removed its query cache due to coarse table invalidation and global lock contention'
+      - 'Explains object-level caching (`product:42`) maps 1:1 to domain entities for clean invalidation and reuse'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Object-level caching (`product:42`) invalidates cleanly in one delete and reuses objects across endpoints, whereas SQL query-level caching breaks on overlapping invalidations.'
+        - 'MySQL 8.0 expanded its query cache as the preferred scaling pattern.'
+        - 'Local `/tmp` file caches on app servers scale statelessly.'
+      correct: 0
+      explanation: 'Object-level distributed caching scales cleanly and invalidates deterministically.'
+  l1-vs-l2-and-stateless:
+    prompt: 'Compare in-process L1 caches against distributed L2 caches (Redis/Memcached) and explain how to combine them safely.'
+    rubric:
+      - 'Contrasts L1 (local RAM, ~100 ns, hot keys only, per-host drift) with L2 (shared Redis/Memcached, ~1 ms, global invalidation)'
+      - 'Explains combining tiny short-TTL L1 + shared L2 absorbs celebrity hot keys that would saturate one Redis shard'
+      - 'Mentions short TTL (even with Redis Pub/Sub invalidation) to bound per-host staleness'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Use distributed Redis (L2) for the shared working set, and add a tiny short-TTL in-process L1 cache only for ultra-hot keys (optionally paired with Pub/Sub invalidation).'
+        - "Cache the entire 500 GB database inside every app server's local RAM with a 7-day TTL."
+        - 'Local file-based caching on EC2 instances makes auto-scaling easier.'
+      correct: 0
+      explanation: 'Short-TTL L1 + shared L2 handles hot keys without blowing app memory or letting hosts drift indefinitely.'
+  when-not-to-cache:
+    prompt: 'Explain three scenarios where you should NOT cache (or must restrict caching to specific layers).'
+    rubric:
+      - 'Calls out write-heavy / unrepeated data (~0% hit ratio)'
+      - 'Calls out strict atomic operations like final payment or inventory deduction'
+      - 'Calls out keeping private user data out of shared CDN/reverse-proxy caches (`private, no-store`)'
+    flawCheck:
+      prompt: 'Which rule is accurate?'
+      options:
+        - 'Skip caching for write-only unrepeated data and atomic stock/payment writes, and keep user-private responses out of shared CDNs via `private, no-store`.'
+        - 'Cache every endpoint publicly on the CDN for 1 hour, including checkout and `/api/me`.'
+        - 'Caching always improves performance even on 100%-write workloads.'
+      correct: 0
+      explanation: 'Caching only pays off on repeated reads with bounded staleness tolerance and safe privacy boundaries.'
+
+capstone:
+  title: 'Layering caches for a 20,000 QPS product page'
+  scenario: 'Your e-commerce product page handles 20,000 req/s at peak, combining: (1) static images/JS, (2) product details (including 10 flash-sale celebrity items), (3) personalized cart badge, and (4) final checkout stock deduction.'
+  subskills:
+    [
+      five-cache-layers,
+      query-vs-object-caching,
+      l1-vs-l2-and-stateless,
+      when-not-to-cache,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'With product details cached at a 98% hit ratio across L1+L2 at 20,000 req/s, how many reads/s reach Postgres?'
+      answer: 400
+      unit: 'reads/s'
+      tolerance: 0.05
+      explanation: '2% miss ratio × 20,000 req/s = 400 reads/s.'
+    - type: choice
+      prompt: 'Which layer assignment cleanly handles all four pieces without privacy leaks, hot-shard meltdowns, or overselling?'
+      options:
+        - 'Images/JS -> Browser + CDN (hashed immutable); Product details -> object-keyed Redis L2 (`product:id`) + 15 s in-process L1 for flash-sale hot keys; Cart badge -> Redis with HTTP `private, no-store`; Checkout stock -> uncached Postgres ACID primary'
+        - 'Cache all four as hashed SQL queries in a shared CDN for 1 hour'
+        - 'Store all four in `/tmp` JSON files on each app server'
+      correct: 0
+      explanation: "Matches each item's read pattern, privacy, hot-key risk, and consistency requirement to the exact right caching layer."

@@ -1,0 +1,391 @@
+module: real-time
+
+subskills:
+  - id: transport-selection
+    title: Choosing polling, long polling, SSE, or WebSockets
+    sectionAnchor: what-it-is
+    intro: 'Match the transport to direction, latency, and frequency: short polling when multi-second delay is fine, SSE over HTTP/2 for one-way server push, and WebSockets for high-frequency bidirectional or binary streams.'
+  - id: protocol-mechanics
+    title: HTTP upgrade, SSE Last-Event-ID & proxy pitfalls
+    sectionAnchor: how-it-works
+    intro: "SSE streams `text/event-stream` over plain HTTP with native `Last-Event-ID` resume (watch HTTP/1.1's 6-connection cap and proxy buffering). WebSockets upgrade an HTTP request (`101 Switching Protocols`) into a low-overhead full-duplex framed socket."
+  - id: stateful-fanout-scaling
+    title: Scaling stateful connections & pub/sub fan-out
+    sectionAnchor: worked-example
+    intro: "Open SSE/WebSocket sockets are pinned to one server's memory and file descriptors. Scale horizontally with dedicated connection gateways decoupled from app logic, bridged by a pub/sub backplane (Redis Pub/Sub, NATS, Kafka)."
+  - id: resilience-and-reconnects
+    title: Reconnect storms, heartbeats & missed-message catch-up
+    sectionAnchor: common-follow-up-questions
+    intro: 'Real-world sockets drop during deploys and mobile handoffs. Use ping/pong heartbeats for dead sockets, jittered exponential backoff + graceful draining to prevent reconnect storms, and durable cursor replay so clients never miss messages.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [transport-selection]
+    prompt: 'An AI chat interface streams generated tokens from server to browser; users send a new prompt every 30 seconds. Which transport is the cleanest fit?'
+    options:
+      - 'Short polling every 50 ms'
+      - 'Server-Sent Events (SSE) over HTTP/2 for the stream, paired with standard HTTP POST for user prompts'
+      - 'Raw UDP broadcasts'
+      - 'DNS TXT polling'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [protocol-mechanics]
+    prompt: 'Users report that opening a 7th browser tab of your HTTP/1.1 SSE dashboard hangs all new API requests. What is causing this?'
+    options:
+      - 'TLS certificates expire after 6 tabs'
+      - 'Browsers cap HTTP/1.1 at ~6 concurrent connections per origin, and each SSE tab holds one open; moving to HTTP/2 multiplexes streams over a single connection'
+      - 'EventSource cannot send JSON'
+      - 'TCP only supports 6 ports per machine'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [stateful-fanout-scaling, resilience-and-reconnects]
+    prompt: "Your 20-server WebSocket chat fleet uses Redis Pub/Sub for cross-server fan-out. Bob's phone loses signal for 12 seconds in a tunnel while Alice sends 3 messages. When Bob reconnects, how does he get those 3 messages?"
+    options:
+      - 'Redis Pub/Sub automatically buffers and replays the 3 messages for Bob'
+      - "Bob's client sends its last acknowledged sequence cursor on reconnect, and the server replays the missed messages from a durable store before resuming live pub/sub pushes"
+      - "TCP automatically holds the 3 messages on Alice's phone until Bob exits the tunnel"
+      - 'Sticky sessions guarantee Bob never loses messages'
+    correct: 1
+
+probes:
+  # --- transport-selection ---
+  - id: ts-1
+    subskill: transport-selection
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'Our order-tracking page only needs status updates every 30 seconds, so we should build a stateful WebSocket gateway fleet with Redis Pub/Sub to keep it modern.'"
+    options:
+      - text: 'Over-engineering: when a 30-second delay is acceptable, simple stateless short polling (or light long polling) avoids stateful connection management, draining, and pub/sub infrastructure entirely'
+      - text: 'WebSockets cannot send order status strings'
+        misconceptionTag: ws-no-strings
+        followUp:
+          prompt: 'WebSockets can certainly send text, so why are they the wrong tool for a 30-second status check?'
+          options:
+            - "Because stateful connections add operational complexity (sticky draining, pub/sub, memory) that isn't justified when 30 s latency is fine"
+            - 'Because WebSockets are slower than short polling'
+          correct: 0
+      - text: 'Redis Pub/Sub does not work with WebSockets'
+        misconceptionTag: redis-no-ws
+        followUp:
+          prompt: 'Redis Pub/Sub pairs very well with WebSockets — the real issue is whether the feature needs sub-second push at all. What is the simplest transport for 30-second updates?'
+          options:
+            - 'Stateless short polling on a 30-second timer'
+            - 'Raw TCP sockets'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When DOES a feature legitimately justify WebSockets over SSE + HTTP POST?'
+      options:
+        - 'High-frequency bidirectional or binary traffic — such as multiplayer games, collaborative cursors/whiteboards, or busy real-time chat — where per-message HTTP request overhead and lack of binary framing hurt'
+        - 'Whenever any page loads data from a database'
+      correct: 0
+      explanation: 'Pick the simplest rung on the ladder: polling -> SSE over HTTP/2 -> WebSockets.'
+    microExplanation: "Match protocol complexity to latency and direction needs; don't pay stateful WebSocket operational costs when polling or SSE suffices."
+    referenceAnchor: trade-offs
+
+  - id: ts-2
+    subskill: transport-selection
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You need to build a collaborative whiteboard where 50 users simultaneously drag shapes and send 20 cursor updates per second in compact binary payloads. Which transport fits best?'
+    options:
+      - text: 'WebSockets, because they provide a low-overhead full-duplex channel that natively carries binary frames in both directions'
+      - text: 'SSE, because EventSource natively sends binary frames from client to server'
+        misconceptionTag: sse-duplex-binary
+        followUp:
+          prompt: 'Which direction does SSE flow, and what payload format does it support?'
+          options:
+            - 'One-way (server to client) UTF-8 text only — bidirectional binary cursor streams need WebSockets'
+            - 'Two-way binary'
+          correct: 0
+      - text: 'Short polling every 50 ms'
+        misconceptionTag: short-poll-whiteboard
+        followUp:
+          prompt: 'At 20 updates/s across 50 users, what happens if every client polls every 50 ms?'
+          options:
+            - 'Massive HTTP header/request overhead and jittery latency; a persistent full-duplex WebSocket avoids repeated HTTP requests'
+            - 'Zero overhead'
+          correct: 0
+    correct: 0
+    microExplanation: 'High-frequency bidirectional and binary workloads are the textbook use case for WebSockets.'
+    referenceAnchor: what-it-is
+
+  # --- protocol-mechanics ---
+  - id: pm-1
+    subskill: protocol-mechanics
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'You deploy a new SSE live-log viewer behind NGINX. Locally it streams every line immediately, but in production nothing appears for 20 seconds and then 200 lines dump all at once. What is happening?'
+    options:
+      - text: 'NGINX is buffering the upstream HTTP response before flushing it to the client; setting `X-Accel-Buffering: no` (and sending periodic keep-alive comments) fixes it'
+      - text: 'SSE cannot stream more than 1 line per minute'
+        misconceptionTag: sse-rate-limit
+        followUp:
+          prompt: 'It worked locally without NGINX in front. What does a reverse proxy like NGINX do by default to upstream HTTP responses?'
+          options:
+            - 'It buffers response chunks until a buffer fills up unless buffering is disabled (`X-Accel-Buffering: no`)'
+            - 'It converts SSE into UDP'
+          correct: 0
+      - text: 'The browser is waiting for a `101 Switching Protocols` header'
+        misconceptionTag: sse-uses-101
+        followUp:
+          prompt: 'Which protocol uses `101 Switching Protocols` (WebSockets) vs. a plain `200 OK` `text/event-stream` response (SSE)?'
+          options:
+            - 'SSE uses `200 OK` `text/event-stream`, so reverse-proxy response buffering stalls events until disabled'
+            - 'SSE requires `101 Switching Protocols`'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Even after disabling proxy buffering, why do production SSE servers still send an empty comment line (`: keep-alive`) every 15–30 seconds?'
+      options:
+        - 'So intermediate NATs, load balancers, and corporate proxies see traffic and do not tear down the idle TCP connection'
+        - 'Because SSE connections automatically close after 5 seconds without comments'
+      correct: 0
+      explanation: 'Idle TCP connections get silently reaped by proxies and load balancers unless periodic keep-alive frames reset their idle timers.'
+    microExplanation: 'Disable reverse-proxy buffering (`X-Accel-Buffering: no`), use HTTP/2 to avoid the 6-tab limit, and send periodic keep-alive comments for SSE.'
+    referenceAnchor: how-it-works
+
+  - id: pm-2
+    subskill: protocol-mechanics
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does a WebSocket connection start over standard port 443, and why is its per-message overhead so much lower than long polling?'
+    options:
+      - text: 'It starts with an HTTP `Upgrade: websocket` handshake (`101 Switching Protocols`), then switches the same TCP/TLS socket to lightweight 2–14 byte binary/text frames without repeating HTTP headers'
+      - text: 'It opens a brand-new HTTP request with cookies for every message'
+        misconceptionTag: ws-per-message-http
+        followUp:
+          prompt: 'Opening a brand-new HTTP request per message describes long polling. After the `101 Switching Protocols` response, does WebSocket still send HTTP headers on every message?'
+          options:
+            - 'No — it sends tiny 2–14 byte WebSocket frames directly over the upgraded TCP socket'
+            - 'Yes, full HTTP headers every time'
+          correct: 0
+      - text: 'It bypasses TCP and sends raw IP packets directly from JavaScript'
+        misconceptionTag: ws-raw-ip
+        followUp:
+          prompt: 'WebSockets run over the exact same TCP + TLS connection established by the initial HTTP handshake. What changes after `101 Switching Protocols`?'
+          options:
+            - 'The framing protocol switches from HTTP request-response to full-duplex WebSocket frames'
+            - 'It switches to UDP'
+          correct: 0
+    correct: 0
+    microExplanation: 'WebSockets bootstrap via HTTP `101 Switching Protocols` on port 443, then send 2–14 byte full-duplex frames over that persistent TCP socket.'
+    referenceAnchor: how-it-works
+
+  # --- stateful-fanout-scaling ---
+  - id: sf-1
+    subskill: stateful-fanout-scaling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A live sports app expects 1,000,000 concurrent WebSocket users. Each connection gateway server is safely capped at 50,000 concurrent connections (for memory, CPU, and file-descriptor headroom). What is the minimum number of gateway servers needed at cap?'
+    answer: 20
+    unit: 'servers'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide total concurrent connections (`1,000,000`) by the per-server safe cap (`50,000`).'
+      options:
+        - '20 servers (and provision N+2/N+3 in production for deploys and failover)'
+        - '200 servers'
+        - '5 servers'
+      correct: 0
+    microExplanation: '1,000,000 / 50,000 = 20 gateway servers minimum (plus N+2 headroom for rolling deploys and AZ failures).'
+    referenceAnchor: worked-example
+
+  - id: sf-2
+    subskill: stateful-fanout-scaling
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Alice is connected to WebSocket Gateway 1 and Bob is connected to WebSocket Gateway 2. Alice posts a message to `room:42`. How does Gateway 2 know to push the message to Bob?'
+    options:
+      - text: "Gateway 1 persists the message and publishes an event to `room:42` on a pub/sub backplane (e.g. Redis Pub/Sub or NATS); Gateway 2 is subscribed to `room:42` and pushes it to Bob's socket"
+      - text: "Gateway 1 steals Bob's TCP socket directly from Gateway 2's OS kernel"
+        misconceptionTag: steal-tcp-socket
+        followUp:
+          prompt: "A live TCP socket belongs to one machine's kernel. What shared messaging tier lets Gateway 1 notify Gateway 2 about `room:42`?"
+          options:
+            - 'A pub/sub backplane (Redis Pub/Sub, NATS, or Kafka) that gateway servers subscribe to for their active rooms'
+            - 'DNS round-robin'
+          correct: 0
+      - text: "The load balancer copies Alice's WebSocket frame to every server automatically"
+        misconceptionTag: lb-broadcasts-ws
+        followUp:
+          prompt: "A load balancer routes Alice's socket to ONE backend server (Gateway 1). How does an event reach a different user pinned to Gateway 2?"
+          options:
+            - 'Through an internal pub/sub fan-out layer bridging all connection gateways'
+            - 'It cannot reach Gateway 2'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What happens if one user on a slow 3G connection stops reading frames from a busy `room:42` stream while Gateway 2 keeps pushing 100 messages/second?'
+      options:
+        - 'Unbounded per-socket send buffers will grow until Gateway 2 runs out of memory (OOM); you must enforce bounded send buffers (back pressure) and disconnect slow consumers so they catch up via cursor pagination'
+        - 'TCP automatically compresses unlimited messages into 0 bytes'
+      correct: 0
+      explanation: 'Slow-consumer back pressure is vital in stateful gateways: cap per-connection buffers and drop/resync laggards.'
+    microExplanation: 'Connection gateways stay horizontally scalable by bridging cross-server fan-out through a pub/sub backplane and enforcing slow-consumer back pressure.'
+    referenceAnchor: how-it-works
+
+  # --- resilience-and-reconnects ---
+  - id: rr-1
+    subskill: resilience-and-reconnects
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'During a rolling deploy, you kill Gateway 1 abruptly without draining. All 50,000 clients immediately run `onclose = () => reconnect()` with zero delay. What happens next?'
+    options:
+      - text: 'A reconnect thundering herd hammers TLS handshakes, load balancers, and the Auth service simultaneously, potentially cascading across the remaining healthy gateways'
+      - text: 'All 50,000 clients silently migrate to Gateway 2 with zero CPU spike'
+        misconceptionTag: silent-ws-migration
+        followUp:
+          prompt: 'Every dropped client must re-run TCP + TLS + HTTP Upgrade + auth checks. What happens when 50,000 clients do that in the same 50 ms window?'
+          options:
+            - 'A reconnect thundering herd that spikes CPU/auth load — prevented by graceful staggered draining and jittered exponential backoff'
+            - 'Nothing'
+          correct: 0
+      - text: 'TCP keeps the sockets alive on Gateway 2 automatically'
+        misconceptionTag: tcp-auto-failover
+        followUp:
+          prompt: "TCP connections are bound to the dead server's process. How should clients time their reconnects after a disconnect?"
+          options:
+            - 'Use exponential backoff with random jitter (plus staggered server draining during planned deploys)'
+            - 'Retry in a tight 0 ms loop'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Why is **random jitter** essential on top of plain exponential backoff (1 s, 2 s, 4 s, 8 s)?'
+      options:
+        - 'Without jitter, all 50,000 clients disconnected at the same instant still retry in synchronized waves at t=1 s, t=2 s, and t=4 s — jitter spreads them smoothly across time'
+        - 'Jitter encrypts the WebSocket frames'
+      correct: 0
+      explanation: 'Plain exponential backoff delays the herd; adding random jitter actually breaks the synchronization.'
+    microExplanation: 'Prevent deploy outages with graceful staggered connection draining and client-side exponential backoff with random jitter.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: rr-2
+    subskill: resilience-and-reconnects
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why do production WebSocket servers send periodic application-level **ping/pong heartbeats** even though TCP already has connection state?'
+    options:
+      - text: "If a mobile client loses signal abruptly without sending a TCP FIN/RST, the server's socket stays half-open indefinitely; missing pongs let the server detect and reap dead sockets quickly while keeping proxy idle timers alive"
+      - text: 'Because TCP does not check packet checksums'
+        misconceptionTag: tcp-no-checksum
+        followUp:
+          prompt: 'TCP checks packet integrity, but if a phone enters an elevator and stops transmitting silently, does the server immediately know the client is gone?'
+          options:
+            - 'No — the socket looks idle until a write or heartbeat times out, so ping/pong heartbeats detect half-open connections promptly'
+            - 'Yes, instantaneously'
+          correct: 0
+      - text: 'To double the bandwidth used by mobile apps'
+        misconceptionTag: heartbeat-wastes-bw
+        followUp:
+          prompt: 'A 2-byte WebSocket ping every 30 seconds costs negligible bandwidth. What two problems does it solve?'
+          options:
+            - 'Reaping silent half-open dead sockets and resetting intermediate proxy/NAT idle timeouts'
+            - 'Replacing TLS encryption'
+          correct: 0
+    correct: 0
+    microExplanation: 'Ping/pong heartbeats detect silent half-open sockets (reclaiming RAM/FDs) and prevent proxies from reaping healthy idle connections.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  transport-selection:
+    prompt: 'Explain when to choose short polling, long polling, SSE, and WebSockets in a system design interview.'
+    rubric:
+      - 'Picks short polling when multi-second delay is acceptable and stateless simplicity wins'
+      - 'Picks SSE over HTTP/2 for one-way server push (feeds, alerts, LLM streaming) paired with HTTP POST for occasional client writes'
+      - 'Reserves WebSockets for high-frequency bidirectional or binary streams (chat, games, collaborative editing)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Default to polling for multi-second delays, SSE over HTTP/2 for one-way server push, and WebSockets for high-frequency bidirectional or binary traffic.'
+        - 'Always use WebSockets for every real-time feature, even 30-second status checks.'
+        - 'SSE is full-duplex and supports raw binary frames natively.'
+      correct: 0
+      explanation: 'Match transport complexity to direction, frequency, and latency requirements.'
+  protocol-mechanics:
+    prompt: 'Compare how SSE and WebSockets work on the wire, including two production pitfalls with SSE.'
+    rubric:
+      - 'Explains SSE uses plain HTTP `text/event-stream` with automatic `EventSource` reconnect and `Last-Event-ID` resume'
+      - 'Identifies the HTTP/1.1 6-connection-per-origin limit (fixed by HTTP/2) and reverse-proxy response buffering (`X-Accel-Buffering: no`)'
+      - 'Explains WebSockets upgrade HTTP (`101 Switching Protocols`) into low-overhead full-duplex frames'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'SSE streams plain HTTP `text/event-stream` with `Last-Event-ID` resume (use HTTP/2 and disable proxy buffering); WebSockets upgrade via `101 Switching Protocols` to lightweight full-duplex frames.'
+        - 'SSE requires a non-HTTP port and cannot pass through reverse proxies.'
+        - 'WebSockets automatically replay missed messages using `Last-Event-ID` out of the box.'
+      correct: 0
+      explanation: "SSE's superpowers are plain HTTP and native `Last-Event-ID`; WebSockets' superpowers are full-duplex binary/text framing."
+  stateful-fanout-scaling:
+    prompt: 'Explain why WebSocket servers are stateful and how you scale them to 1,000,000 concurrent connections.'
+    rubric:
+      - "Explains each open socket is pinned to one server's RAM and file descriptors"
+      - 'Separates connection gateways from stateless app logic and bridges cross-server fan-out via pub/sub (Redis Pub/Sub, NATS, Kafka)'
+      - 'Mentions capping per-server connections with N+2 headroom and enforcing slow-consumer back pressure'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Open sockets are stateful and pinned per server, so scale out with connection gateways bridged by a pub/sub backplane and bounded per-socket buffers.'
+        - 'Adding sticky sessions to a load balancer eliminates the need for pub/sub between chat servers.'
+        - 'One server can hold unlimited sockets with zero memory or file-descriptor limits.'
+      correct: 0
+      explanation: 'Pub/sub bridges users connected to different gateway servers; bounded buffers protect servers from slow consumers.'
+  resilience-and-reconnects:
+    prompt: 'Explain how a real-time system handles server deploys, dead mobile sockets, and missed messages during brief disconnects.'
+    rubric:
+      - 'Uses ping/pong heartbeats to detect half-open sockets and keep proxy idle timers alive'
+      - 'Prevents reconnect thundering herds with graceful staggered draining and jittered exponential backoff'
+      - 'Guarantees no missed messages by persisting events with monotonic cursors/IDs and replaying from durable storage on reconnect'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Pair ping/pong heartbeats with graceful draining, jittered exponential backoff, and durable cursor replay on reconnect so brief drops never lose messages.'
+        - 'Redis Pub/Sub automatically replays missed messages after a 15-second tunnel disconnect.'
+        - 'Immediate 0 ms retries on disconnect give the fastest recovery during a server crash.'
+      correct: 0
+      explanation: 'Ephemeral pub/sub is the fast path; durable cursors + jittered backoff make real-time delivery resilient.'
+
+capstone:
+  title: 'Architecting a live match scoreboard and fan chat for 1M users'
+  scenario: 'You are designing the real-time tier for a global sports app during a final with 1,000,000 concurrent viewers. Viewers receive live score updates and post frequent chat messages in shared match rooms. Each gateway server is capped at 50,000 connections, and you must survive rolling deploys and brief mobile signal drops without losing messages.'
+  subskills:
+    [
+      transport-selection,
+      protocol-mechanics,
+      stateful-fanout-scaling,
+      resilience-and-reconnects,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Viewers both receive live updates and post frequent chat messages in real time. Which transport and multi-server routing architecture fits best?'
+      options:
+        - 'WebSockets terminated on dedicated stateful Connection Gateways, bridged by a pub/sub backplane (e.g. Redis Pub/Sub or NATS) for cross-server room fan-out'
+        - 'Short polling every 500 ms directly against the primary SQL database'
+        - 'SSE over HTTP/1.1 with no pub/sub layer between servers'
+      correct: 0
+      explanation: 'Bidirectional high-frequency chat justifies WebSockets, and a pub/sub backplane fans messages across whichever gateways hold room members.'
+    - type: numeric
+      prompt: 'With 1,000,000 concurrent WebSocket connections and a safe cap of 50,000 connections per gateway server, what is the minimum number of gateway servers needed at cap?'
+      answer: 20
+      unit: 'servers'
+      tolerance: 0.05
+      explanation: '`1,000,000 / 50,000 = 20` servers at cap (provision ~22–24 across AZs for N+2 rolling-deploy and failover headroom).'
+    - type: choice
+      prompt: 'During the match, you need to patch Gateway 1 (45,000 live users) without causing an auth outage or dropping messages for fans on trains. What combination keeps the rollout safe?'
+      options:
+        - "Gracefully drain Gateway 1 in staggered batches, have clients reconnect with jittered exponential backoff, and replay missed messages from the durable match log using each client's last sequence cursor"
+        - 'Kill Gateway 1 immediately and rely on Redis Pub/Sub to queue messages while clients reconnect in a tight 0 ms loop'
+        - 'Disable heartbeats and keep Gateway 1 running unpatched forever'
+      correct: 0
+      explanation: 'Staggered draining + jittered exponential backoff prevents reconnect storms, while durable cursor replay guarantees zero lost messages.'

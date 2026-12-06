@@ -1,0 +1,489 @@
+module: ci-cd-and-deployment
+
+subskills:
+  - id: pipeline
+    title: Pipeline and build once
+    sectionAnchor: how-it-works
+    intro: 'CI builds and tests every merge; delivery keeps main releasable; deployment ships each passing change. Build one artifact and promote that exact image through staging to production, keeping differences in configuration.'
+  - id: strategies
+    title: Deployment strategies
+    sectionAnchor: how-it-works
+    intro: 'Recreate is simple with downtime. Rolling replaces instances gradually. Blue-green switches between two environments with instant rollback but exposes everyone at once. Canary exposes a small slice first.'
+  - id: canary-analysis
+    title: Canary analysis and blast radius
+    sectionAnchor: worked-example
+    intro: 'A canary limits damage to its traffic share and compares the new version with the old one under the same traffic. It needs enough traffic for a signal, and only catches problems that show in metrics.'
+  - id: schema-compat
+    title: Backward-compatible schema changes
+    sectionAnchor: how-it-works
+    intro: 'Old and new code overlap during rollouts, so schema changes use expand and contract: add, dual-write, backfill, switch reads, and drop the old column only in a later release.'
+  - id: flags-and-rollback
+    title: Feature flags and rollback
+    sectionAnchor: how-it-works
+    intro: 'Flags separate deploying from releasing and act as kill switches. Rollback is not always possible after data changes or side effects, so keep steps small and reversible, or fix forward.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [pipeline]
+    prompt: 'Staging passed, but production runs an image rebuilt from the same commit. What is the risk?'
+    options:
+      - 'None; the same commit gives the same image'
+      - 'Production runs something nobody tested'
+      - 'The rebuild will always fail on production'
+      - 'Staging gets the newer dependencies instead'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [strategies]
+    prompt: 'Which strategy gives the fastest rollback?'
+    options:
+      - 'Rolling update, one instance at a time'
+      - 'Recreate, redeploying the old version'
+      - 'Blue-green, switching the router back'
+      - 'A canary held at 5% of traffic for a day'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [schema-compat]
+    prompt: 'A rolling deploy drops a column the old code still reads. When does it break?'
+    options:
+      - 'As soon as the migration runs mid-rollout'
+      - 'Only after every instance runs new code'
+      - 'Never; the database keeps a hidden copy'
+      - 'Only on the next deploy after this one'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [canary-analysis, flags-and-rollback]
+    prompt: 'A canary shows no extra errors, but the new code computes some invoice totals wrongly. What does that show?'
+    options:
+      - 'The canary percentage was set too low'
+      - 'Blue-green would have caught the error'
+      - 'Rolling updates are safer than canaries'
+      - 'Canaries only catch what metrics measure'
+    correct: 3
+
+probes:
+  # --- pipeline ---
+  - id: pipe-1
+    subskill: pipeline
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why should production config (database URLs, flags) live outside the image?'
+    options:
+      - text: 'So one tested image runs in every environment'
+      - text: 'So the image builds faster on each commit'
+        misconceptionTag: build-speed
+        followUp:
+          prompt: 'Is the main goal speed, or shipping exactly what was tested?'
+          options:
+            - 'Shipping what was tested'
+            - 'Build speed'
+          correct: 0
+      - text: 'Because images cannot contain any text files'
+        misconceptionTag: images-no-text
+        followUp:
+          prompt: 'Can an image contain config files?'
+          options:
+            - 'Yes, it can'
+            - 'No, it cannot'
+          correct: 0
+    correct: 0
+    microExplanation: 'If the image contains environment specifics, you must rebuild per environment and ship untested artifacts. Inject config at run time instead.'
+    referenceAnchor: how-it-works
+
+  - id: pipe-2
+    subskill: pipeline
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We batch two weeks of merges into one big Friday release to reduce deploy risk."'
+    options:
+      - text: 'Releases should happen on Mondays instead'
+        misconceptionTag: day-of-week
+        followUp:
+          prompt: 'Is the problem the day, or the size of the batch?'
+          options:
+            - 'The batch size'
+            - 'The day'
+          correct: 0
+      - text: 'Big batches are harder to debug and undo'
+      - text: 'Two weeks is too short between releases'
+        misconceptionTag: longer-better
+        followUp:
+          prompt: 'Would a bigger batch be easier or harder to debug?'
+          options:
+            - 'Harder'
+            - 'Easier'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: "Doesn't deploying ten times a day mean ten times as many chances to break things?"
+      options:
+        - 'Yes; failures rise with deploy count'
+        - 'No; small changes fail less and undo fast'
+      correct: 1
+      explanation: 'DORA research finds frequent deployers have lower change failure rates and faster recovery, because each change is small.'
+    microExplanation: 'Batching adds risk: many changes interact, and when something breaks you must find which of hundreds of commits caused it.'
+    referenceAnchor: what-it-is
+
+  # --- strategies ---
+  - id: strat-1
+    subskill: strategies
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A small internal tool can be down for a minute at night and runs on one instance. Which strategy fits?'
+    options:
+      - text: 'Blue-green, with a second full environment'
+        misconceptionTag: overkill-bg
+        followUp:
+          prompt: 'Is a second environment worth it to avoid one minute at night?'
+          options:
+            - 'Probably not'
+            - 'Always'
+          correct: 0
+      - text: 'A canary at 1%, widened over several hours'
+        misconceptionTag: overkill-canary
+        followUp:
+          prompt: 'Can one instance split off 1% of its traffic?'
+          options:
+            - 'Not meaningfully'
+            - 'Yes, easily'
+          correct: 0
+      - text: 'Recreate: stop the old, start the new'
+    correct: 2
+    microExplanation: 'Strategy should match the risk. When brief downtime is acceptable, recreate is the simplest option and needs no extra capacity.'
+    referenceAnchor: how-it-works
+
+  - id: strat-2
+    subskill: strategies
+    angle: predict
+    difficulty: standard
+    type: numeric
+    prompt: 'A Kubernetes Deployment has 20 replicas with the default 25% max surge. How many pods can exist at most during the rolling update?'
+    answer: 25
+    unit: 'pods'
+    tolerance: 0
+    misconceptions:
+      - min: 15
+        max: 15
+        tag: surge-subtracts
+        followUp:
+          prompt: 'Does surge allow extra pods above the desired count, or fewer?'
+          options:
+            - 'Extra pods'
+            - 'Fewer pods'
+          correct: 0
+    defaultFollowUp:
+      prompt: '25% of 20 is 5 extra pods. What is 20 + 5?'
+      options:
+        - '25'
+        - '20'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Why might a team set max unavailable to 0?'
+      options:
+        - 'To keep full capacity during the rollout'
+        - 'To make the rollout finish more quickly'
+      correct: 0
+      explanation: 'With no unavailable pods, new ones must be ready before old ones stop, which keeps capacity at the cost of a slower rollout.'
+    microExplanation: 'Max surge 25% of 20 is 5, so up to 25 pods exist while new ones start before old ones are removed.'
+    referenceAnchor: how-it-works
+
+  # --- canary-analysis ---
+  - id: can-1
+    subskill: canary-analysis
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A service handles 4,000 req/s. A buggy release fails 2% of requests and is caught after 5 minutes. How many requests fail if it ran as a 10% canary?'
+    answer: 2400
+    unit: 'requests'
+    tolerance: 0.05
+    misconceptions:
+      - min: 23000
+        max: 25000
+        tag: forgot-share
+        followUp:
+          prompt: 'What share of traffic reaches the canary?'
+          options:
+            - '10%'
+            - '100%'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The canary gets 400 req/s for 300 s. What is 2% of 400 × 300?'
+      options:
+        - '2,400'
+        - '24,000'
+      correct: 0
+    microExplanation: '400 req/s × 300 s = 120,000 requests; 2% of that is 2,400, a tenth of the all-at-once damage.'
+    referenceAnchor: worked-example
+
+  - id: can-2
+    subskill: canary-analysis
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: "Why compare the canary's error rate with the old version at the same time, rather than with a fixed threshold?"
+    options:
+      - text: 'A fixed threshold is too hard to configure'
+        misconceptionTag: config-hard
+        followUp:
+          prompt: 'Is the issue configuration, or telling causes apart?'
+          options:
+            - 'Telling causes apart'
+            - 'Configuration'
+          correct: 0
+      - text: 'It separates the release from outside noise'
+      - text: 'Old versions always have a higher error rate'
+        misconceptionTag: old-worse
+        followUp:
+          prompt: "Is the old version's rate a baseline, or always worse?"
+          options:
+            - 'A baseline'
+            - 'Always worse'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A service gets 3 requests per second. Is a 1% canary useful?'
+      options:
+        - 'Yes; any canary catches problems fast'
+        - 'No; it sees too little traffic for a signal'
+      correct: 1
+      explanation: 'At 0.03 req/s the canary needs hours to see enough requests. Use a larger share, a longer bake, or synthetic traffic.'
+    microExplanation: 'If a dependency fails, both versions suffer; only a difference between them points at the release.'
+    referenceAnchor: how-it-works
+
+  # --- schema-compat ---
+  - id: schema-1
+    subskill: schema-compat
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You want to make `orders.coupon` NOT NULL with a default. What is the safe order?'
+    options:
+      - text: 'Add the constraint, then deploy code that sets it'
+        misconceptionTag: constraint-first
+        followUp:
+          prompt: 'Will old code inserting rows without a coupon pass the new constraint?'
+          options:
+            - 'No, it will fail'
+            - 'Yes, it will pass'
+          correct: 0
+      - text: 'Deploy code that sets it, backfill, then constrain'
+      - text: 'Do both together in one deploy, all at once'
+        misconceptionTag: atomic-deploy
+        followUp:
+          prompt: 'During a rolling deploy, do old and new code run at the same time?'
+          options:
+            - 'Yes, they do'
+            - 'No, never'
+          correct: 0
+    correct: 1
+    microExplanation: 'First make all running code write the value, then backfill old rows, then add the constraint. Each step is compatible with the code running at that time.'
+    referenceAnchor: how-it-works
+
+  - id: schema-2
+    subskill: schema-compat
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "Release 12 switches reads to `display_name` and drops `fullname` in its migration."'
+    options:
+      - text: 'Release 12 cannot roll back to release 11'
+      - text: 'Columns can never be dropped once created'
+        misconceptionTag: never-drop
+        followUp:
+          prompt: 'Is dropping wrong, or dropping too early?'
+          options:
+            - 'Dropping too early'
+            - 'Dropping at all'
+          correct: 0
+      - text: 'Reads should switch before any writes do'
+        misconceptionTag: read-first
+        followUp:
+          prompt: 'Can you read a column nobody has written to yet?'
+          options:
+            - 'Not usefully'
+            - 'Yes, safely'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Expand and contract takes four releases. Is that worth it for a small table?'
+      options:
+        - 'Not if brief downtime is acceptable there'
+        - 'Always; downtime is never acceptable at all'
+      correct: 0
+      explanation: 'Match care to risk. If the service can take a maintenance window, a single migration may be fine; with zero-downtime rollouts it is not.'
+    microExplanation: 'Combining the switch and the drop removes the column release 11 needs, so you cannot roll back. Drop only in a later release.'
+    referenceAnchor: how-it-works
+
+  # --- flags-and-rollback ---
+  - id: flag-1
+    subskill: flags-and-rollback
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'A new recommendations widget starts showing wrong items an hour after launch. The rest of the release is fine. Fastest fix?'
+    options:
+      - text: 'Roll back the whole service to the previous version'
+        misconceptionTag: full-rollback
+        followUp:
+          prompt: 'Does the rest of the release need undoing?'
+          options:
+            - 'No, it is fine'
+            - 'Yes, all of it'
+          correct: 0
+      - text: 'Hotfix the widget and run the full pipeline again'
+        misconceptionTag: hotfix-first
+        followUp:
+          prompt: 'Is a full pipeline run faster than flipping a switch?'
+          options:
+            - 'No, slower'
+            - 'Yes, faster'
+          correct: 0
+      - text: "Turn off the widget's flag, then fix it calmly"
+    correct: 2
+    microExplanation: 'A flag is a kill switch for one feature: off in seconds, no deploy, and the healthy parts of the release stay live.'
+    referenceAnchor: how-it-works
+
+  - id: flag-2
+    subskill: flags-and-rollback
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: "A release sent 40,000 welcome emails with a wrong link. Why can't a rollback fix this?"
+    options:
+      - text: 'The emails are already sent; only a fix forward helps'
+      - text: 'Rollbacks only work with blue-green deployments'
+        misconceptionTag: rollback-bg-only
+        followUp:
+          prompt: 'Would any strategy unsend an email?'
+          options:
+            - 'No'
+            - 'Yes, blue-green'
+          correct: 0
+      - text: 'Email services do not support rollbacks yet'
+        misconceptionTag: provider-feature
+        followUp:
+          prompt: 'Is this a missing feature, or a side effect outside your system?'
+          options:
+            - 'A side effect outside'
+            - 'A missing feature'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'So should risky side effects ship behind a flag, on for a few users first?'
+      options:
+        - 'Yes; a small rollout caps the side effects'
+        - 'No; flags cannot control background jobs'
+      correct: 0
+      explanation: 'Flags work anywhere code checks them, including jobs. Ramping limits how many irreversible actions a bug can cause.'
+    microExplanation: 'Rollback reverts code, not effects already outside your system: sent messages, charged cards, migrated data. Those need a fix forward.'
+    referenceAnchor: in-the-real-world
+
+teachIt:
+  pipeline:
+    prompt: 'Explain CI, continuous delivery and build-once promotion in 2–3 sentences.'
+    rubric:
+      - 'CI builds and tests every small merge'
+      - 'Delivery keeps main releasable; deployment ships automatically'
+      - 'One artifact is promoted; config is injected per environment'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Rebuild for each environment so each image has its own settings baked in."'
+        - '"Build one image and inject each environment''s settings at run time."'
+      correct: 0
+      explanation: 'Rebuilding per environment ships images nobody tested.'
+  strategies:
+    prompt: 'Compare recreate, rolling, blue-green and canary.'
+    rubric:
+      - 'Recreate has downtime; rolling replaces gradually'
+      - 'Blue-green switches environments with instant rollback'
+      - 'Canary exposes a small share first'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Blue-green limits exposure to a small slice of users at first."'
+        - '"Blue-green switches everyone at once but rolls back instantly."'
+      correct: 0
+      explanation: 'Limiting exposure is what canaries do; blue-green moves everyone at the switch.'
+  canary-analysis:
+    prompt: 'Explain how a canary limits damage and how it decides to promote.'
+    rubric:
+      - 'Damage limited to the canary traffic share'
+      - 'Compared with the old version under the same traffic'
+      - 'Needs enough traffic; misses issues metrics cannot see'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A passing canary proves the release has no bugs at all."'
+        - '"A passing canary shows no regression in the metrics we watch."'
+      correct: 0
+      explanation: 'Canaries only see what metrics measure; silent data bugs pass.'
+  schema-compat:
+    prompt: 'Explain expand and contract for a column rename.'
+    rubric:
+      - 'Old and new code overlap during rollout'
+      - 'Add, dual-write and backfill, then switch reads'
+      - 'Drop the old column in a later release'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Rename the column in the same release as the code that uses the new name."'
+        - '"Add the new column first and drop the old one in a later release."'
+      correct: 0
+      explanation: 'Old instances still use the old name during the rollout.'
+  flags-and-rollback:
+    prompt: 'Explain what feature flags separate and when rollback is not enough.'
+    rubric:
+      - 'Flags separate deploy from release'
+      - 'They act as kill switches without a deploy'
+      - 'Side effects and data changes need a fix forward'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Any problem can be undone by rolling back to the previous version."'
+        - '"Rollback reverts code, not effects such as sent emails."'
+      correct: 0
+      explanation: 'Side effects outside your system stay done after a rollback.'
+
+capstone:
+  title: 'Ship a checkout redesign safely'
+  scenario: 'Checkout handles 6,000 req/s on Kubernetes. The redesign changes the UI, adds a `discount_code` column and renames `total` to `total_cents`.'
+  subskills: [pipeline, canary-analysis, schema-compat, flags-and-rollback]
+  stages:
+    - type: choice
+      prompt: 'How should the column rename ship?'
+      options:
+        - 'One release: rename and switch code together'
+        - 'Several releases: add, backfill, switch, drop'
+        - 'Downtime window: stop checkout and rename it'
+      correct: 1
+      explanation: 'Expand and contract keeps old and new code working throughout the rollout.'
+    - type: numeric
+      prompt: 'The new version runs as a 5% canary. If it fails 3% of requests for 4 minutes, how many requests fail?'
+      answer: 2160
+      unit: 'requests'
+      tolerance: 0.05
+      explanation: '5% of 6,000 = 300 req/s; × 240 s = 72,000 requests; 3% = 2,160.'
+    - type: choice
+      prompt: 'The new UI should reach 1% of users first, then grow, with an instant off switch. What do you use?'
+      options:
+        - 'A feature flag around the new UI'
+        - 'A separate image for the 1% of users'
+        - 'A second cluster for the new UI only'
+      correct: 0
+      explanation: 'Flags release to a percentage of users and turn off in seconds without a deploy.'
+    - type: choice
+      prompt: 'What makes the canary decide to roll back automatically?'
+      options:
+        - 'A fixed error threshold for the whole fleet'
+        - 'Its error and latency compared with the old version'
+        - 'CPU usage on the canary pods'
+      correct: 1
+      explanation: 'Comparing against the old version under the same traffic isolates the release from outside noise.'

@@ -1,6 +1,7 @@
 ---
 slug: reverse-proxies-api-gateways
 title: Reverse proxies and API gateways
+socratic: true
 section: edge
 readFirst:
   - load-balancers
@@ -92,6 +93,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import GatewayFlow from '#lib/diagrams/GatewayFlow.svelte';
 </script>
 
@@ -141,6 +145,31 @@ The gateway runs a chain of steps (often called filters, plugins, or policies) o
 
 The gateway also protects backends from each other's failures with timeouts, retries, and a <Term id="circuit-breaker">circuit breaker</Term> that stops calling a service that keeps failing, the mechanics [handling failure](/modules/handling-failure) covers.
 
+<SocraticStep
+label="Spot the god-gateway trap"
+prompt="Twelve services sit behind one shared API gateway. The checkout team wants to put discount math, inventory reservation and fraud scoring into gateway plugins, so the mobile app makes one call instead of five. Why is that a trap?"
+options={[
+'Business rules in the shared gateway tie every team to one deploy, add work at the edge, and let one checkout bug break every route',
+'Gateway plugins run in a sandbox with no outbound network access, so the inventory and fraud calls would fail at runtime',
+'Discount math needs database state, and a gateway must stay stateless, so the plugin would stop the gateway scaling out'
+]}
+correct={0}
+nudge="The gateway steps above apply the same way to every service. Who else has to deploy, and what else breaks, when checkout’s rules live in that one shared box?"
+devilsAdvocate={{
+		prompt: 'But the mobile team really does need one call instead of five round trips over a cellular network. Without the gateway, where does that aggregation go?',
+		options: [
+			'A backend-for-frontend: a small service the mobile team owns, behind the gateway, that makes the five calls and returns one response',
+			'The app calls all five services in parallel straight from the phone, since HTTP/2 makes the extra round trips nearly free'
+		],
+		correct: 0,
+		note: 'Keep the shared gateway to cross-cutting concerns; put client-specific aggregation in a backend-for-frontend that its own team owns and deploys.'
+	}}
+>
+
+Keep the shared gateway ignorant of business rules and smart about traffic: TLS, authentication, rate limits, routing and telemetry belong there; pricing, inventory and workflows stay in services, or in a backend-for-frontend when one client needs responses combined. <Src id="wiki-gw" />
+
+</SocraticStep>
+
 ## Worked example
 
 A shopping app gets **5,000 requests/s** at peak through a gateway to four services: users, catalog, cart, and orders. About 40% of traffic is catalog reads, and 30% of those are for the same few hundred popular product pages.
@@ -148,6 +177,15 @@ A shopping app gets **5,000 requests/s** at peak through a gateway to four servi
 **Step 1, authentication.** Every request carries a JWT. Option A: the gateway calls the auth service to check each token, adding about 2 ms and **5,000 calls/s** to auth, which now must be as available as the whole site. Option B: the gateway verifies the token's signature locally with the auth service's public key, which takes tens of microseconds and no network call. Option B wins on latency and removes a dependency, but a revoked token keeps working until it expires. With 15-minute token lifetimes, that is the longest a stolen token works; that is usually an acceptable trade.
 
 **Step 2, rate limiting.** Free-tier keys get 100 requests/minute. The gateway runs 4 instances, so a purely local counter would let a client get 400/minute by hitting all four. The fix is a shared counter in Redis (about 0.5 ms per check) or giving each instance a quarter of the quota, which is cheaper but less exact.
+
+<Checkpoint
+	prompt="Catalog gets 2,000 requests a second, and 600 a second of them are for a few hundred popular products. Cache those at the gateway for 30 s. Roughly how many requests a second still reach the catalog service?"
+	answer={1400}
+	unit="requests/s"
+	tolerance={0.05}
+	nudge="The popular-product requests are almost all answered from cache; only one refresh per product every 30 s gets through."
+	explanation="2,000 − 600 = 1,400 a second, plus a handful of refreshes: a 30% cut for one line of config."
+/>
 
 **Step 3, caching.** Catalog is 2,000 requests/s and 600/s of those are popular products. Caching those responses at the gateway for 30 s means the catalog service sees roughly 1,400 requests/s plus one refresh per product every 30 s, a 30% cut for one line of config. This only works because product pages are the same for every user; a response that depends on the user (the cart) must not be cached in a shared cache, or users see each other's data.
 
@@ -187,19 +225,35 @@ A shopping app gets **5,000 requests/s** at peak through a gateway to four servi
 
 ### Do services still need to check authentication if the gateway does?
 
+<FollowUpProbe>
+
 They should at least check that the request came from the gateway, for example with <Term id="mtls">mutual TLS</Term> inside the network, because anything that bypasses the gateway would otherwise be trusted. Authorization (can this user see this order?) usually stays in the service, since only it knows who owns the data. See [Authentication and authorization](/modules/authentication-and-authorization).
+
+</FollowUpProbe>
 
 ### API gateway or service mesh?
 
+<FollowUpProbe>
+
 A gateway handles *north-south* traffic: requests coming into your system from outside. A service mesh (Istio, Linkerd) puts a small proxy beside every service to handle *east-west* traffic between services, with mutual TLS, retries, and metrics. Many systems run both: a gateway at the edge, a mesh inside.
+
+</FollowUpProbe>
 
 ### How do you avoid the gateway becoming a bottleneck?
 
+<FollowUpProbe>
+
 Keep it stateless so you can run many instances behind a load balancer and autoscale them. Keep plugins cheap and avoid synchronous calls from the gateway to other services, verifying tokens locally and keeping rate-limit state in a fast shared store. Give different clients separate gateway deployments if one client's traffic pattern threatens the others.
+
+</FollowUpProbe>
 
 ### What should the gateway do when a backend is slow?
 
+<FollowUpProbe>
+
 Time out instead of waiting forever, retry only idempotent requests and only a limited number of times, and open a circuit breaker so a failing service gets a break instead of a flood of retries. Return a clear 503 or 504 so clients can back off.
+
+</FollowUpProbe>
 
 ## Go deeper
 

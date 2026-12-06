@@ -1,0 +1,383 @@
+module: authentication-and-authorization
+
+subskills:
+  - id: authn-vs-authz-and-sessions
+    title: Authn vs. authz & hardened sessions
+    sectionAnchor: what-it-is
+    intro: 'Authentication (authn) proves identity; authorization (authz) checks permissions on every action and specific object. Classic web apps often use Redis-backed server-side sessions in `Secure`, `HttpOnly`, `SameSite` cookies for instant revocation and XSS/CSRF protection.'
+  - id: jwts-and-revocation
+    title: Stateless JWTs, asymmetric signing & revocation
+    sectionAnchor: how-it-works
+    intro: 'JWTs are signed (not encrypted) tokens verifiable locally via cached public keys (RS256/ES256 JWKS). Because they stay valid until `exp`, production systems pair short-lived access tokens (5–15 min) with revocable rotating refresh tokens.'
+  - id: oauth-pkce-and-oidc
+    title: OAuth 2.0, PKCE & OpenID Connect
+    sectionAnchor: how-it-works
+    intro: 'OAuth 2.0 delegates scoped API access without sharing passwords; public clients (SPAs/mobile) add PKCE so an intercepted authorization code cannot be redeemed. OpenID Connect (OIDC) layers an ID token on top of OAuth 2.0 for login/SSO.'
+  - id: authorization-models-and-bola
+    title: RBAC, ABAC, ReBAC & preventing BOLA
+    sectionAnchor: how-it-works
+    intro: 'RBAC assigns permissions via roles, ABAC evaluates dynamic attributes, and ReBAC models object-permission graphs (like Zanzibar). Always enforce object-level ownership checks in the service layer to prevent BOLA/IDOR and return 401 vs. 403 accurately.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [authn-vs-authz-and-sessions]
+    prompt: 'A user sends a valid, unexpired JWT to `DELETE /api/projects/99`, where they only have the `viewer` role. Which HTTP status code should the API return?'
+    options:
+      - '401 Unauthorized'
+      - '403 Forbidden'
+      - '200 OK with an empty body'
+      - '301 Moved Permanently'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [jwts-and-revocation]
+    prompt: 'Why should a microservices fleet verify JWTs with asymmetric keys (RS256/ES256) instead of sharing one symmetric HS256 secret across all 20 services?'
+    options:
+      - 'Because HS256 cannot carry an expiration claim'
+      - 'Because with HS256, any compromised service can forge valid admin tokens for the entire platform, whereas asymmetric public keys only verify signatures'
+      - 'Because asymmetric keys encrypt the JWT payload automatically'
+      - 'Because browsers block HS256 headers'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [oauth-pkce-and-oidc, authorization-models-and-bola]
+    prompt: "A mobile app implements OAuth 2.0 login. What two protections are essential: (1) stopping malware from redeeming an intercepted redirect code, and (2) stopping an authenticated user from viewing another user's invoice by changing `/invoices/10` to `/invoices/11`?"
+    options:
+      - 'PKCE (`code_challenge` / `code_verifier`) for the redirect code, and server-side object-level ownership checks (`WHERE id = $1 AND owner_id = $2`) for invoices'
+      - 'Embedding a static `client_secret` in the mobile binary, and checking only `role == customer`'
+      - 'Using the legacy Implicit flow, and switching invoice IDs to Base64'
+      - 'Storing the password in `localStorage` and returning 401 on every error'
+    correct: 0
+
+probes:
+  # --- authn-vs-authz-and-sessions ---
+  - id: as-1
+    subskill: authn-vs-authz-and-sessions
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: "Spot the flaw: 'To make our browser app secure against XSS token theft, we store the user's JWT in `localStorage` instead of a cookie.'"
+    options:
+      - text: '`localStorage` is directly readable by any JavaScript on the page, so a single XSS bug steals the token immediately — an `HttpOnly`, `Secure`, `SameSite` cookie (session or BFF) hides credentials from JS'
+      - text: '`localStorage` is deleted every 5 seconds by the browser'
+        misconceptionTag: localstorage-ephemeral
+        followUp:
+          prompt: 'If an attacker injects malicious JavaScript (XSS) into your page, which storage location can that script read: `localStorage` or an `HttpOnly` cookie?'
+          options:
+            - 'JavaScript can read `localStorage` freely, but the browser blocks JS from reading `HttpOnly` cookies'
+            - 'JavaScript can read `HttpOnly` cookies but not `localStorage`'
+          correct: 0
+      - text: 'Cookies cannot be sent over HTTPS'
+        misconceptionTag: cookies-no-https
+        followUp:
+          prompt: 'What cookie flags ensure a session cookie is sent only over HTTPS, hidden from JavaScript, and protected from cross-site CSRF?'
+          options:
+            - '`Secure`, `HttpOnly`, and `SameSite=Lax` (or `Strict`)'
+            - '`Public` and `Readable`'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If a single-page app (SPA) needs to call third-party or microservices APIs with OAuth tokens, how can it avoid storing tokens in `localStorage`?'
+      options:
+        - 'Use the Backend-for-Frontend (BFF) pattern: the browser holds only a hardened `HttpOnly` session cookie to the BFF, and the BFF stores OAuth/JWT tokens server-side'
+        - 'Put the OAuth access token inside the URL query string'
+      correct: 0
+      explanation: 'The BFF pattern keeps browser auth in hardened `HttpOnly` cookies while still speaking OAuth/JWT to downstream APIs.'
+    microExplanation: 'Never store sensitive tokens in `localStorage` when XSS is a threat; use `Secure`, `HttpOnly`, `SameSite` cookies via sessions or a BFF.'
+    referenceAnchor: how-it-works
+
+  - id: as-2
+    subskill: authn-vs-authz-and-sessions
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'When an API rejects a request, when must it return **401 Unauthorized** vs. **403 Forbidden**?'
+    options:
+      - text: '**401** when authentication failed (missing, malformed, or expired token/session); **403** when the caller is authenticated, but lacks permission for the requested action or resource'
+      - text: '**401** for authorization failures and **403** for missing passwords'
+        misconceptionTag: swapped-401-403
+        followUp:
+          prompt: 'Despite its historical name ("Unauthorized"), HTTP 401 actually means _unauthenticated_. Which code tells the client "we know who you are, and you are NOT allowed to do this"?'
+          options:
+            - '403 Forbidden'
+            - '401 Unauthorized'
+          correct: 0
+      - text: 'Both codes mean the server crashed'
+        misconceptionTag: 4xx-is-5xx
+        followUp:
+          prompt: '401 and 403 are client auth errors: which one triggers a re-login/token refresh, and which one means access is denied even when logged in?'
+          options:
+            - '401 triggers re-login/refresh (unauthenticated); 403 means authenticated but forbidden'
+            - '403 triggers re-login'
+          correct: 0
+    correct: 0
+    microExplanation: '401 = unauthenticated (missing/expired credential); 403 = authenticated, but not authorized for this action/resource.'
+    referenceAnchor: how-it-works
+
+  # --- jwts-and-revocation ---
+  - id: jr-1
+    subskill: jwts-and-revocation
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'An API issues stateless JWT access tokens valid for 14 days so users stay logged in. An employee is fired and their account is disabled in Postgres. They still have their JWT from yesterday. What happens when they call `GET /api/customers`?'
+    options:
+      - text: 'The API verifies the valid signature and unexpired `exp` locally and returns customer data for up to 14 days unless you use short-lived access tokens (5–15 min) + revocable refresh tokens or a deny-list'
+      - text: 'The JWT automatically invalidates itself because the Postgres row was updated'
+        misconceptionTag: jwt-auto-revokes
+        followUp:
+          prompt: 'Remember: stateless JWT verification does NOT query Postgres! If the signature is valid and `exp` is 13 days in the future, what does the API do?'
+          options:
+            - 'It accepts the token! That is why access JWTs must be short-lived (5–15 min) paired with revocable refresh tokens'
+            - 'It queries Postgres automatically'
+          correct: 0
+      - text: 'The API rejects the token because JWTs only last 60 seconds by specification'
+        misconceptionTag: jwt-fixed-60s
+        followUp:
+          prompt: 'The `exp` claim is whatever the issuer sets (here, 14 days). How do production systems get both local verification AND timely revocation?'
+          options:
+            - 'Short-lived access JWTs (5–15 min) + server-stored revocable refresh tokens (and optional short-TTL deny-list for critical endpoints)'
+            - 'Wait 14 days'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A teammate suggests putting the user''s credit card last-4 and internal risk score inside the JWT payload because "the JWT is signed with RS256 so nobody can read it." What is wrong with that?'
+      options:
+        - 'Signing guarantees integrity (tamper detection), NOT confidentiality — anyone can Base64URL-decode a JWT payload in one second without the key'
+        - 'RS256 cannot sign JSON strings'
+      correct: 0
+      explanation: 'JWS (standard signed JWT) is Base64-encoded plaintext; never put secrets or sensitive PII in its claims.'
+    microExplanation: 'JWTs are signed (not encrypted) and valid until `exp`; pair 5–15 min access tokens with revocable rotating refresh tokens.'
+    referenceAnchor: how-it-works
+
+  - id: jr-2
+    subskill: jwts-and-revocation
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your platform has 900,000 concurrent active users during peak hour. Access JWTs expire every 15 minutes (900 seconds), so each active user calls `/token/refresh` once every 900 seconds uniformly. What is the average request rate (in RPS) hitting `/token/refresh`?'
+    answer: 1000
+    unit: 'RPS'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'Divide the number of concurrent active users (900,000) by the token lifetime in seconds (900 s).'
+      options:
+        - '1,000 RPS (`900,000 / 900`)'
+        - '60,000 RPS (`900,000 / 15`)'
+        - '900,000 RPS'
+      correct: 0
+    microExplanation: '`900,000 users / 900 s = 1,000 RPS` — orders of magnitude smaller than total API traffic, making server-side refresh rotation cheap and scalable.'
+    referenceAnchor: worked-example
+
+  # --- oauth-pkce-and-oidc ---
+  - id: oo-1
+    subskill: oauth-pkce-and-oidc
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why must a mobile app or single-page web app (SPA) use **PKCE** with the OAuth 2.0 Authorization Code flow?'
+    options:
+      - text: 'Public clients cannot safely hide a static `client_secret`, so PKCE binds each login to a fresh `code_verifier` / `code_challenge` pair — making an intercepted authorization code useless to an attacker'
+      - text: 'PKCE replaces HTTPS so tokens can travel over plain HTTP'
+        misconceptionTag: pkce-replaces-tls
+        followUp:
+          prompt: 'OAuth 2.0 always requires HTTPS/TLS. What specific attack on a public client (mobile app / SPA) does PKCE prevent?'
+          options:
+            - 'Authorization code interception: malware that captures the redirect code cannot swap it for a token without the original `code_verifier`'
+            - 'SQL injection'
+          correct: 0
+      - text: "PKCE encrypts the user's password on the device"
+        misconceptionTag: pkce-encrypts-password
+        followUp:
+          prompt: "In OAuth 2.0, the app never sees the user's password at all! What does PKCE protect during the code-for-token exchange?"
+          options:
+            - 'It proves the same client that started the redirect is the one exchanging the authorization code for tokens'
+            - 'It hashes the user password'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'What is the difference between using **OAuth 2.0** alone vs. **OpenID Connect (OIDC)** when building a "Sign in with Google" button?'
+      options:
+        - 'OAuth 2.0 only delegates scoped API access (access token); OIDC layers authentication on top by returning a standardized signed **ID token** (JWT) proving who the user is'
+        - 'OAuth 2.0 is only for mobile apps and OIDC is only for databases'
+      correct: 0
+      explanation: 'Use OAuth 2.0 for "access my data" and OIDC for "sign me in".'
+    microExplanation: 'PKCE protects public clients from authorization-code interception; OIDC adds a signed ID token on top of OAuth 2.0 for authentication.'
+    referenceAnchor: how-it-works
+
+  - id: oo-2
+    subskill: oauth-pkce-and-oidc
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'In the OAuth 2.0 Authorization Code flow, why does the authorization server redirect the browser with a short-lived **code** instead of putting the **access token** directly in the redirect URL?'
+    options:
+      - text: 'Redirect URLs leak into browser history, proxy logs, and Referer headers; exchanging a single-use code over a direct back-channel TLS call (authenticated with `client_secret` or PKCE) keeps the access token off the browser URL'
+      - text: 'Because browsers cannot handle redirects longer than 16 bytes'
+        misconceptionTag: url-16-byte-limit
+        followUp:
+          prompt: "Where do URL parameters end up on a user's machine and corporate network proxies?"
+          options:
+            - 'In browser history, server/proxy logs, and Referer headers — keeping the actual access token on the back-channel exchange protects it from leaking'
+            - 'Nowhere, URLs are encrypted end-to-end'
+          correct: 0
+      - text: 'Because the API accepts authorization codes directly'
+        misconceptionTag: api-takes-auth-code
+        followUp:
+          prompt: 'The API requires an access token, NOT an authorization code. Why add the two-step code-to-token swap?'
+          options:
+            - 'To keep the sensitive access token off the front-channel browser redirect and authenticate the client during the back-channel exchange'
+            - 'To make login slower'
+          correct: 0
+    correct: 0
+    microExplanation: 'The two-step code exchange keeps access tokens out of browser history and logs while authenticating the client on the back channel.'
+    referenceAnchor: how-it-works
+
+  # --- authorization-models-and-bola ---
+  - id: ab-1
+    subskill: authorization-models-and-bola
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'Our API gateway verifies the JWT and checks `role == customer`, and our invoice IDs are random UUIDs, so `GET /api/invoices/:id` safely runs `SELECT * FROM invoices WHERE id = $1`.'"
+    options:
+      - text: "This is Broken Object Level Authorization (BOLA / IDOR): UUIDs do not replace ownership checks — if a UUID leaks in logs or shared links, any customer can read another customer's invoice unless the query enforces `AND owner_id = $2`"
+      - text: 'The API gateway should not verify JWT signatures'
+        misconceptionTag: gateway-no-jwt
+        followUp:
+          prompt: 'Verifying the JWT at the gateway is great for authn! What check is missing inside the invoice service for the specific requested invoice ID?'
+          options:
+            - 'An object-level ownership/tenant check (`WHERE id = $1 AND owner_id = $2`) verifying this caller owns that specific invoice'
+            - 'Changing `SELECT *` to `SELECT id`'
+          correct: 0
+      - text: 'Random UUIDs are mathematically impossible to leak'
+        misconceptionTag: uuids-replace-authz
+        followUp:
+          prompt: "UUIDs appear in browser history, Referer headers, support tickets, and logs. What happens if Alice sees Bob's invoice UUID and calls `GET /api/invoices/<bob-uuid>`?"
+          options:
+            - "Without an explicit server-side ownership check, the API returns Bob's invoice (BOLA/IDOR)"
+            - 'The database rejects it automatically'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When does simple RBAC (`viewer`, `editor`, `admin`) stop being enough, pushing teams toward ABAC or ReBAC (Google Zanzibar)?'
+      options:
+        - 'When permissions depend on dynamic attributes (department, IP, time, approval status -> ABAC) or nested per-object sharing graphs (Google Docs folders, GitHub teams -> ReBAC)'
+        - 'As soon as an app has more than 3 users'
+      correct: 0
+      explanation: 'Start with RBAC + object ownership checks; graduate to ABAC or ReBAC when contextual policies or complex sharing graphs emerge.'
+    microExplanation: 'Enforce object-level authorization on every request in the service layer — obscure IDs (UUIDs) are defense-in-depth, never a substitute for authz.'
+    referenceAnchor: how-it-works
+
+  - id: ab-2
+    subskill: authorization-models-and-bola
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'You are designing a collaborative document editor like Google Docs where users can share individual folders and documents with specific teammates or groups, with permissions inherited down nested folders. Which authorization model fits best?'
+    options:
+      - text: 'Relationship-Based Access Control (ReBAC, e.g., Google Zanzibar / SpiceDB / OpenFGA), storing permission tuples (`doc:123#viewer@user:alice`, `doc:123#parent@folder:Q4`) as a graph'
+      - text: 'A single global `is_admin` boolean column on the `users` table'
+        misconceptionTag: global-admin-flag
+        followUp:
+          prompt: 'Can a global `is_admin` flag express "Alice can edit Folder Q4 and all docs inside it, while Bob can only view Doc 9"?'
+          options:
+            - 'No — nested per-resource sharing graphs call for ReBAC (Zanzibar-style tuples)'
+            - 'Yes'
+          correct: 0
+      - text: 'Embedding every document ID Alice can access inside her JWT claims'
+        misconceptionTag: all-docs-in-jwt
+        followUp:
+          prompt: 'If Alice has access to 50,000 documents and someone revokes her access to one doc, what happens if you put all 50,000 doc IDs in a JWT?'
+          options:
+            - 'HTTP headers explode in size and revocations are stale — use a server-side ReBAC graph (Zanzibar/OpenFGA) checked per request'
+            - 'JWTs handle 50,000 doc IDs effortlessly'
+          correct: 0
+    correct: 0
+    microExplanation: 'Use ReBAC (Zanzibar/SpiceDB/OpenFGA) for nested per-object sharing graphs; never stuff unbounded resource lists into JWTs.'
+    referenceAnchor: in-the-real-world
+
+teachIt:
+  authn-vs-authz-and-sessions:
+    prompt: 'Explain the difference between authentication and authorization, how server-side sessions work with hardened cookies, and when to return 401 vs. 403.'
+    rubric:
+      - 'Clearly separates authn (who you are) from authz (what you may do on this specific resource)'
+      - 'Explains server-side sessions (opaque random ID in `Secure`, `HttpOnly`, `SameSite` cookie + Redis store + instant revocation)'
+      - 'Correctly distinguishes 401 (unauthenticated) from 403 (authenticated but forbidden)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Authn proves identity and authz checks per-object permissions; store session IDs in `Secure`, `HttpOnly`, `SameSite` cookies (not `localStorage`), returning 401 for missing/expired credentials and 403 for denied permissions.'
+        - 'Storing JWTs in `localStorage` is safer than `HttpOnly` cookies against XSS.'
+        - 'HTTP 401 means the user is logged in but lacks permission.'
+      correct: 0
+      explanation: 'Hardened `HttpOnly` cookies protect against XSS/CSRF, and 401 vs. 403 keeps authn and authz errors distinct.'
+  jwts-and-revocation:
+    prompt: 'Explain how asymmetric JWT verification works across microservices, why signed does not mean encrypted, and how to handle token revocation safely.'
+    rubric:
+      - 'Explains `header.payload.signature`, asymmetric signing (RS256/ES256 private key at auth server, public JWKS cached at services)'
+      - 'Warns that JWT payloads are Base64-encoded plaintext, not encrypted'
+      - 'Explains short-lived access tokens (5–15 min) + server-side revocable rotating refresh tokens (plus optional short-TTL deny-list)'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Sign JWTs asymmetrically (RS256/ES256), keep secrets out of the payload, and pair 5–15 minute access tokens with revocable rotating refresh tokens.'
+        - 'Share one HS256 secret across all 20 microservices and issue 30-day access tokens.'
+        - 'Signing a JWT with RS256 encrypts its payload so clients cannot decode it.'
+      correct: 0
+      explanation: 'Asymmetric verification + short-lived access tokens + rotating refresh tokens give scalability without 30-day revocation holes.'
+  oauth-pkce-and-oidc:
+    prompt: 'Explain the difference between OAuth 2.0 and OpenID Connect, and why public clients (SPAs/mobile) need PKCE in the Authorization Code flow.'
+    rubric:
+      - 'Distinguishes OAuth 2.0 (delegated scoped authorization via access token) from OIDC (identity layer adding a signed ID token)'
+      - 'Explains why the authorization code is exchanged on the back channel instead of putting access tokens in redirect URLs'
+      - 'Explains PKCE (`code_verifier` / `code_challenge`) prevents intercepted codes from being redeemed by malware on public clients'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'OAuth 2.0 delegates scoped API access and OIDC adds an ID token for login; public clients use Authorization Code + PKCE so an intercepted redirect code cannot be redeemed.'
+        - 'OAuth 2.0 alone is an authentication protocol and mobile apps should embed a static `client_secret`.'
+        - 'Returning the access token directly in the browser URL is safer than exchanging an authorization code.'
+      correct: 0
+      explanation: 'OAuth = delegated authz, OIDC = authn on top, PKCE = code-interception defense for public clients.'
+  authorization-models-and-bola:
+    prompt: 'Compare RBAC, ABAC, and ReBAC, and explain how to prevent Broken Object Level Authorization (BOLA/IDOR).'
+    rubric:
+      - 'Contrasts RBAC (roles), ABAC (attribute policies), and ReBAC (object-relationship graphs like Zanzibar)'
+      - 'Explains BOLA/IDOR occurs when an API checks coarse authn/role but skips per-object ownership/tenant verification'
+      - 'Notes UUIDs are defense-in-depth, never a substitute for server-side ownership checks'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Enforce object-level authorization (`owner_id`/`tenant_id` or ReBAC graph check) on every service endpoint; use RBAC for coarse roles, ABAC for attribute rules, and ReBAC for nested sharing.'
+        - 'Checking `role == customer` at the API gateway plus using UUIDs completely prevents BOLA.'
+        - "Store all 50,000 accessible document IDs inside the user's JWT."
+      correct: 0
+      explanation: 'Server-side per-object authorization in each service is the only real defense against BOLA.'
+
+capstone:
+  title: 'Architecting auth for a multi-tenant B2B SaaS platform'
+  scenario: 'You are designing auth for a B2B SaaS app with a React SPA, iOS/Android mobile apps, and 10 backend microservices handling 40,000 API RPS across 600,000 peak concurrent users. Enterprise customers require "Sign in with Okta/Google", instant logout of compromised accounts within minutes, and strict tenant isolation so User A can never access Tenant B''s records.'
+  subskills:
+    [
+      authn-vs-authz-and-sessions,
+      jwts-and-revocation,
+      oauth-pkce-and-oidc,
+      authorization-models-and-bola,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Which end-to-end authentication architecture best satisfies enterprise SSO, SPA/mobile security, local microservice verification, and fast revocation?'
+      options:
+        - 'Use OIDC (with Authorization Code + PKCE) for Okta/Google SSO; issue 10-minute ES256-signed access JWTs (verified locally via JWKS) + rotating server-stored refresh tokens; use a BFF with `Secure`/`HttpOnly`/`SameSite` cookies for the SPA, and enforce `tenant_id` object-level authorization inside every microservice'
+        - 'Use OAuth 2.0 Implicit flow without PKCE, store 30-day HS256 JWTs in `localStorage`, and check only `role == user` at the API gateway'
+        - 'Share user passwords with every microservice and skip object-level tenant checks because IDs are UUIDs'
+      correct: 0
+      explanation: 'OIDC + PKCE handles SSO safely, BFF protects SPA cookies from XSS, short-lived ES256 JWTs + rotating refresh tokens scale cleanly, and per-service tenant checks prevent BOLA.'
+    - type: numeric
+      prompt: 'With 600,000 peak concurrent users refreshing a 10-minute (600-second) access token uniformly, what is the average RPS hitting `/token/refresh`?'
+      answer: 1000
+      unit: 'RPS'
+      tolerance: 0.05
+      explanation: '`600,000 / 600 s = 1,000 RPS` — easily handled by the auth service while bounding stale-token risk to at most 10 minutes.'

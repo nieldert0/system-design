@@ -1,0 +1,378 @@
+module: dns
+
+subskills:
+  - id: resolution-and-caching
+    title: Hierarchy & resolver caching
+    sectionAnchor: how-it-works
+    intro: 'DNS resolves names through a cache hierarchy (browser -> OS -> recursive resolver). Only a cold miss walks root -> TLD -> authoritative nameserver, caching the result for its TTL.'
+  - id: record-types
+    title: Record types & apex rules
+    sectionAnchor: how-it-works
+    intro: 'A/AAAA records map names to IPv4/IPv6 addresses; CNAME aliases one name to another; NS delegates authority; MX routes mail. RFC rules forbid a CNAME at the root apex (`example.com`), solved via ALIAS / CNAME flattening.'
+  - id: ttl-and-migrations
+    title: TTL trade-offs & zero-downtime migrations
+    sectionAnchor: worked-example
+    intro: 'DNS has no push invalidation — cached IPs live until their TTL expires. Before migrating IPs, lower the TTL to ~60 s at least one full old-TTL window in advance, then ramp traffic safely.'
+  - id: routing-vs-load-balancers
+    title: DNS routing vs load balancers
+    sectionAnchor: trade-offs
+    intro: 'Managed DNS routes users globally via latency, geolocation, or weighted policies, but stale caches make it slow to fail over per host. Pair DNS for coarse global routing with a load balancer behind it for instant health checks.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [resolution-and-caching]
+    prompt: 'On a completely cold cache, in what order does a recursive resolver walk the DNS hierarchy?'
+    options:
+      - 'Authoritative -> TLD -> Root'
+      - 'Root -> TLD (.com) -> Authoritative nameserver'
+      - 'Browser -> Load Balancer -> Database'
+      - 'TLD -> Root -> Browser'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [record-types]
+    prompt: 'Why do Route 53 and Cloudflare offer ALIAS / CNAME flattening for root domains like `example.com`?'
+    options:
+      - 'Because `A` records do not work on root domains'
+      - 'Because DNS RFC rules forbid putting a `CNAME` at the zone apex alongside `NS`/`SOA` records'
+      - 'Because CNAMEs only work over TCP'
+      - 'To disable HTTPS'
+    correct: 1
+  - id: diag-3
+    difficulty: hard
+    subskills: [ttl-and-migrations, routing-vs-load-balancers]
+    prompt: 'Your `A` record has a 24-hour TTL. You want to migrate to a new load balancer IP tomorrow with minimal downtime. What must you do first?'
+    options:
+      - 'Swap the IP immediately — DNS propagates globally in 5 seconds'
+      - 'Lower the TTL to 60 s at least 24 hours before the cutover so existing 24-hour caches expire first'
+      - 'Delete the NS records'
+      - 'Switch the A record to an MX record'
+    correct: 1
+
+probes:
+  # --- resolution-and-caching ---
+  - id: res-1
+    subskill: resolution-and-caching
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does DNS primarily use UDP port 53 instead of TCP for standard lookups?'
+    options:
+      - text: "Queries and answers fit in one small packet, so UDP avoids TCP's 3-way handshake latency and connection state on busy resolvers (falling back to TCP for large responses)"
+      - text: 'TCP cannot carry domain names'
+        misconceptionTag: tcp-cant-carry-dns
+        followUp:
+          prompt: 'DNS actually falls back to TCP when responses exceed 512 bytes (e.g. DNSSEC). So why prefer UDP for normal tiny lookups?'
+          options:
+            - 'Lower latency (no 3-way handshake) and less connection state on resolvers'
+            - 'Because TCP is forbidden'
+          correct: 0
+      - text: 'UDP guarantees encrypted delivery'
+        misconceptionTag: udp-encrypted
+        followUp:
+          prompt: 'Is standard UDP DNS encrypted, or does encryption require DoH / DoT?'
+          options:
+            - 'Plaintext — encryption requires DoH/DoT'
+            - 'Encrypted by default'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If DNS caching makes lookups fast, how can a DDoS attack against an authoritative DNS provider (like the 2016 Dyn outage) still take major websites offline?'
+      options:
+        - 'As soon as cached TTLs expire across resolvers (often 60-300 s), every new lookup must reach the authoritative server and times out — even though the origin web servers are healthy'
+        - 'Authoritative DNS servers sit in the HTTP data path for every single packet'
+      correct: 0
+      explanation: 'Caching only buys time equal to the TTL; once entries expire, an unreachable authoritative provider makes the domain unresolvable.'
+    microExplanation: 'UDP keeps single-packet DNS lookups fast and stateless (with TCP fallback for large replies). Caching shields authoritative servers until TTLs expire.'
+    referenceAnchor: how-it-works
+
+  - id: res-2
+    subskill: resolution-and-caching
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'You visit `www.example.com` for the first time, then immediately refresh the page 2 seconds later. Why is the second DNS lookup ~0 ms?'
+    options:
+      - text: 'The browser and OS stub resolver cached the resolved IP locally for its TTL, so no packet even leaves the machine'
+      - text: 'Root servers push updates directly to browsers'
+        misconceptionTag: root-push
+        followUp:
+          prompt: 'Where is the cached IP stored 2 seconds after your first visit?'
+          options:
+            - 'Locally in the browser / OS cache until TTL expires'
+            - 'Only on root servers'
+          correct: 0
+      - text: 'HTTPS skips DNS on refreshes'
+        misconceptionTag: https-skips-dns
+        followUp:
+          prompt: 'What actually stored the name -> IP mapping so the refresh skipped the network?'
+          options:
+            - 'The local browser/OS DNS cache (plus HTTP keep-alive)'
+            - 'HTTPS certificates'
+          correct: 0
+    correct: 0
+    microExplanation: 'DNS caches at browser, OS, and recursive resolver layers; repeat lookups within TTL hit local memory in microseconds.'
+    referenceAnchor: how-it-works
+
+  # --- record-types ---
+  - id: rec-1
+    subskill: record-types
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We pointed our root domain `shop.com` to our CloudFront hostname using a standard CNAME record.'"
+    options:
+      - text: 'DNS RFC rules forbid a CNAME at the zone apex because it conflicts with required `NS` and `SOA` records — use an `ALIAS`/`ANAME` or CNAME flattening instead'
+      - text: 'CloudFront only accepts MX records'
+        misconceptionTag: mx-for-cdn
+        followUp:
+          prompt: 'What are `MX` records for, vs. pointing a root domain to a CDN hostname?'
+          options:
+            - '`MX` is for email; root domains pointing to CDNs need `ALIAS` / CNAME flattening'
+            - '`MX` is for CDNs'
+          correct: 0
+      - text: 'CNAMEs cannot point to hostnames'
+        misconceptionTag: cname-definition
+        followUp:
+          prompt: 'A CNAME literally maps a name to another hostname — so why does it fail specifically on `shop.com` (the zone apex)?'
+          options:
+            - "Because a CNAME cannot coexist with the apex's required `NS` and `SOA` records"
+            - "Because hostnames aren't allowed"
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'When you have a subdomain `www.shop.com` pointing via CNAME to `d123.cloudfront.net`, what extra cost does a CNAME chain introduce?'
+      options:
+        - 'The resolver may have to perform an additional resolution pass to turn the target hostname into an `A`/`AAAA` IP (keep chains short)'
+        - 'CNAMEs double the size of every HTTP body'
+      correct: 0
+      explanation: 'CNAMEs add resolution hops when crossing zones, though resolvers cache the resolved chain.'
+    microExplanation: 'Use `A`/`AAAA` for IPs, `CNAME` for subdomain aliases, and `ALIAS`/CNAME flattening at the zone apex where RFC rules forbid `CNAME`.'
+    referenceAnchor: how-it-works
+
+  - id: rec-2
+    subskill: record-types
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'Which record tells the internet which authoritative DNS servers answer queries for your domain `example.com`?'
+    options:
+      - text: 'NS record'
+      - text: 'MX record'
+        misconceptionTag: ns-vs-mx
+        followUp:
+          prompt: '`MX` stands for Mail Exchange (email servers). Which record specifies Name Servers?'
+          options:
+            - 'NS record'
+            - 'A record'
+          correct: 0
+      - text: 'TXT record'
+        misconceptionTag: ns-vs-txt
+        followUp:
+          prompt: '`TXT` holds verification/SPF text. Which record delegates authoritative Name Servers?'
+          options:
+            - 'NS record'
+            - 'TXT record'
+          correct: 0
+    correct: 0
+    microExplanation: '`NS` records delegate a domain/subdomain to its authoritative nameservers; `A`/`AAAA` map to IPs; `MX` routes email.'
+    referenceAnchor: how-it-works
+
+  # --- ttl-and-migrations ---
+  - id: ttl-1
+    subskill: ttl-and-migrations
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Your `A` record currently has a 12-hour TTL (43,200 s). You lower the TTL to 60 s today at noon. How many hours must you wait before you can assume all well-behaved resolvers have picked up the 60 s TTL?'
+    answer: 12
+    unit: 'hours'
+    tolerance: 0.05
+    defaultFollowUp:
+      prompt: 'A resolver that cached the record at 11:59 holds a 12-hour timer. How many hours until that timer expires?'
+      options:
+        - '12 hours (one full old-TTL window)'
+        - '1 minute (60 seconds)'
+        - '24 hours'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'After waiting 12 hours and switching the IP at 100%, can you immediately terminate the old servers 61 seconds later?'
+      options:
+        - 'No — keep the old servers running for hours to drain stubborn ISPs, corporate proxies, and runtimes that ignore short TTLs'
+        - 'Yes — every computer on earth obeys a 60-second TTL strictly'
+      correct: 0
+      explanation: 'Non-compliant resolvers and language runtimes often pin IPs past a 60 s TTL; watch real traffic hit zero before decommissioning.'
+    microExplanation: 'Pre-lower TTLs at least one full old-TTL window before migration, ramp via weighted DNS, and drain the old IP until live traffic drops to zero.'
+    referenceAnchor: worked-example
+
+  - id: ttl-2
+    subskill: ttl-and-migrations
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: "Why don't teams set a 1-second TTL on all production DNS records to get instant failover?"
+    options:
+      - text: 'It destroys resolver caching — adding DNS latency to every request, multiplying authoritative query bills/load, and still failing against resolvers that clamp minimum TTLs'
+      - text: '1-second TTLs break TLS certificates'
+        misconceptionTag: ttl-breaks-tls
+        followUp:
+          prompt: 'What actually breaks or degrades when every DNS answer expires every 1 second?'
+          options:
+            - 'Cache hit ratio collapses -> higher lookup latency and massive query volume on authoritative DNS'
+            - 'TLS certificates expire'
+          correct: 0
+      - text: 'DNS TTLs are measured in days, not seconds'
+        misconceptionTag: ttl-units
+        followUp:
+          prompt: 'DNS TTLs are in seconds, so 1 s is valid syntax — why is it a bad operational default?'
+          options:
+            - 'It eliminates caching benefits and spikes query load/latency'
+            - 'It is invalid syntax'
+          correct: 0
+    correct: 0
+    microExplanation: 'Ultra-short TTLs sacrifice caching for little real gain because stubborn resolvers clamp minimum TTLs anyway. Use 60–300 s + load balancers/Anycast.'
+    referenceAnchor: trade-offs
+
+  # --- routing-vs-load-balancers ---
+  - id: rlb-1
+    subskill: routing-vs-load-balancers
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: "Spot the flaw: 'We don't need a load balancer — we put all 10 web server IPs into DNS round robin, so if Server 3 crashes, traffic stops hitting it immediately.'"
+    options:
+      - text: "DNS round robin has no real-time health checks and clients cache Server 3's IP until TTL expires, so users keep hitting the dead server"
+      - text: 'DNS cannot return multiple A records'
+        misconceptionTag: dns-multi-a
+        followUp:
+          prompt: "DNS CAN return multiple `A` records. The problem is: when Server 3 crashes, how long do clients keep sending packets to Server 3's cached IP?"
+          options:
+            - 'Until their DNS cache TTL expires — unlike a load balancer that removes dead hosts in seconds'
+            - '0 milliseconds'
+          correct: 0
+      - text: 'DNS round robin only works for email'
+        misconceptionTag: dns-rr-email
+        followUp:
+          prompt: 'Why does a load balancer beat DNS round robin for per-host failover?'
+          options:
+            - 'Active sub-second health checks in the live request path, with no client cache lag'
+            - 'DNS round robin is only for MX records'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If a user in Germany uses Google Public DNS or a US corporate VPN resolver, how can GeoDNS still route them to the EU region instead of the US?'
+      options:
+        - "EDNS Client Subnet (ECS) lets the recursive resolver pass the user's truncated IP prefix (e.g. `/24`) to the authoritative server"
+        - "GeoDNS reads the browser's GPS coordinates"
+      correct: 0
+      explanation: 'ECS solves the resolver-vs-user location mismatch while preserving privacy via prefix truncation.'
+    microExplanation: 'Use DNS for coarse regional routing and weighted migrations; put a load balancer (or Anycast edge) behind it for instant per-host failover.'
+    referenceAnchor: common-follow-up-questions
+
+  - id: rlb-2
+    subskill: routing-vs-load-balancers
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'You want 5% of global traffic to test a new canary cluster in AWS while keeping 95% on the current cluster, and also route EU users to Frankfurt and US users to Virginia. Which two DNS policies combine for this?'
+    options:
+      - text: 'Latency-based (or geolocation) routing for regional steering, paired with weighted routing within each region for the 95/5 canary split'
+      - text: 'MX records paired with TXT records'
+        misconceptionTag: wrong-record-routing
+        followUp:
+          prompt: 'Which managed DNS routing policies handle regional steering and percentage splits?'
+          options:
+            - 'Latency/geolocation routing + weighted routing'
+            - 'MX + TXT'
+          correct: 0
+      - text: 'Single static A record with a 24-hour TTL'
+        misconceptionTag: static-a-canary
+        followUp:
+          prompt: 'Can one static `A` record send EU users to Frankfurt and split 5% to a canary?'
+          options:
+            - 'No — that requires managed geolocation/latency + weighted DNS policies'
+            - 'Yes'
+          correct: 0
+    correct: 0
+    microExplanation: 'Managed DNS composes latency/geolocation policies (nearest region) with weighted policies (canary/drain splits), backed by regional load balancers.'
+    referenceAnchor: how-it-works
+
+teachIt:
+  resolution-and-caching:
+    prompt: 'Walk through what happens on a cold DNS lookup vs. a warm cached lookup, including why UDP is the default.'
+    rubric:
+      - 'Traces browser -> OS -> recursive resolver -> root -> TLD -> authoritative on a cold miss'
+      - 'Explains caching at every layer governed by TTL'
+      - 'Notes UDP port 53 avoids TCP handshake overhead for small single-packet lookups (with TCP fallback)'
+    flawCheck:
+      prompt: 'Which explanation is accurate?'
+      options:
+        - 'Lookups check browser, OS, and recursive caches first; a miss walks root -> TLD -> authoritative over UDP (falling back to TCP for large replies) and caches the result for its TTL.'
+        - 'Every HTTP request walks root -> TLD -> authoritative over TCP.'
+        - 'DNS pushes invalidations to browsers whenever an IP changes.'
+      correct: 0
+      explanation: 'DNS is pull-cached by TTL across layers, using UDP for low-latency single-packet queries.'
+  record-types:
+    prompt: 'Explain the difference between A, AAAA, CNAME, NS, and MX records, and why root domains need ALIAS / CNAME flattening.'
+    rubric:
+      - 'Accurately defines A/AAAA (IP), CNAME (hostname alias), NS (nameservers), MX (mail)'
+      - 'Explains RFC rules forbid CNAME at the zone apex alongside NS/SOA'
+      - 'Explains ALIAS / CNAME flattening resolves server-side and returns an A record'
+    flawCheck:
+      prompt: 'Which statement is accurate?'
+      options:
+        - 'Use A/AAAA for IPs, CNAME for subdomain aliases, and ALIAS/flattening at the zone apex where RFC rules disallow CNAME.'
+        - 'Put a CNAME at the root domain `example.com` to point to a CDN.'
+        - 'NS records map domain names to IPv4 addresses.'
+      correct: 0
+      explanation: 'Apex domains require ALIAS/flattening or A records, never raw CNAMEs.'
+  ttl-and-migrations:
+    prompt: 'Explain how to execute a zero-downtime IP migration when the current DNS TTL is 24 hours.'
+    rubric:
+      - 'Lowers TTL (e.g. to 60 s) at least one full old-TTL window (24 h) beforehand'
+      - 'Performs a gradual weighted cutover while monitoring errors/latency'
+      - 'Keeps old servers alive past cutover to drain resolvers that ignore short TTLs, then raises TTL back'
+    flawCheck:
+      prompt: 'Which migration sequence is safe?'
+      options:
+        - 'Lower TTL to 60 s at least 24 hours ahead, shift traffic via weighted DNS, drain old IPs until live traffic hits zero, then restore TTL.'
+        - 'Swap the A record immediately and shut down the old cluster 1 minute later.'
+        - 'Keep a 1-second TTL permanently on every domain.'
+      correct: 0
+      explanation: 'Waiting one full old-TTL window guarantees caches refresh to the shorter TTL before cutover.'
+  routing-vs-load-balancers:
+    prompt: 'Explain what DNS routing does well and why you still need a load balancer behind it.'
+    rubric:
+      - 'Credits DNS for coarse global routing (latency/geo/weighted) before TCP connects'
+      - 'Explains DNS cannot do instant per-host failover due to client/resolver caching'
+      - 'Places load balancers behind DNS for active sub-second health checks and traffic distribution'
+    flawCheck:
+      prompt: 'Which design is accurate?'
+      options:
+        - 'Use managed DNS for global region routing and weighted migrations, backed by regional load balancers for fast health checks and instant host failover.'
+        - 'DNS round robin replaces load balancers completely.'
+        - "Load balancers replace DNS so clients don't need domain resolution."
+      correct: 0
+      explanation: 'DNS and load balancers complement each other at different timescales.'
+
+capstone:
+  title: 'Zero-downtime global DNS migration'
+  scenario: 'Your API `api.shop.com` has a 24-hour TTL pointing to a single US load balancer. You are launching an EU region and migrating US to a new load balancer IP with zero downtime.'
+  subskills:
+    [resolution-and-caching, ttl-and-migrations, routing-vs-load-balancers]
+  stages:
+    - type: numeric
+      prompt: 'You lower the TTL from 86,400 s (24 hours) to 60 s on Monday at 10:00. How many hours must you wait before starting the IP cutover?'
+      answer: 24
+      unit: 'hours'
+      tolerance: 0.05
+      explanation: 'Wait one full old-TTL window (24 hours) so every cached 24-hour record expires.'
+    - type: choice
+      prompt: 'After the 24-hour wait, how should you route global users and handle single-server failures inside each region?'
+      options:
+        - 'Use latency-based DNS with weighted cutover to steer users to US/EU regional load balancers, letting each load balancer handle sub-second host health checks, while draining the old US IP until traffic hits zero'
+        - 'Put all 40 US and EU web-server IPs directly into DNS round robin with a 24-hour TTL and delete the old load balancer immediately'
+        - 'Use a single MX record pointing to EU'
+      correct: 0
+      explanation: 'Managed latency/weighted DNS handles global steering and safe ramp-up; regional load balancers handle instant host-level failover.'
