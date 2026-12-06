@@ -29,18 +29,18 @@ sources:
 quiz:
   - prompt: What is the first thing to split off a single server as traffic grows?
     options:
-      - The DNS record
-      - The database, onto its own (managed) instance
-      - The load balancer
-      - The logs
+      - The DNS records, onto a managed provider
+      - The database, onto its own managed instance
+      - A load balancer, in front of the one server
+      - The logs, onto a separate logging service
     correct: 1
     explanation: Web and database then scale independently, and the database gets managed backups and failover.
   - prompt: Why must web servers be stateless before adding a load balancer?
     options:
-      - Any server can then handle any request, so servers can be added or removed freely
-      - Stateless servers use less CPU
-      - Load balancers only accept stateless servers by law
-      - It removes the need for a database
+      - Any server can then handle any request
+      - Stateless servers use much less CPU and memory
+      - Load balancers reject servers that keep sessions
+      - It removes the need for a shared database
     correct: 0
     explanation: Sessions and uploads move to a shared cache or object store so traffic can land on any healthy instance.
   - prompt: What do read replicas take off the primary database?
@@ -53,26 +53,26 @@ quiz:
     explanation: The primary handles writes; replicas serve the read-heavy traffic.
   - prompt: Why serve static files from object storage behind a CDN?
     options:
-      - It encrypts them
-      - Databases cannot store images
-      - It is required by HTTPS
-      - Web servers stop spending capacity on them, and users get them from a nearby edge
+      - It encrypts the files at rest by default
+      - Databases cannot store binary image data
+      - HTTPS requires static files on a separate domain
+      - It frees web servers and serves users from nearby
     correct: 3
     explanation: Moving static assets to S3 and CloudFront frees app-server bandwidth and lowers global latency.
   - prompt: What does autoscaling do?
     options:
-      - Adds or removes servers automatically based on load metrics such as CPU or request rate
-      - Makes one server bigger
-      - Shards the database
-      - Clears the cache
+      - Adds or removes servers based on load metrics
+      - Moves the server to a bigger instance type
+      - Splits the database across more instances
+      - Pre-warms the cache before traffic arrives
     correct: 0
     explanation: Capacity follows traffic, so you pay less at night and survive gradual or planned spikes.
   - prompt: Why can autoscaling a web tier from 10 to 80 servers suddenly break a healthy RDS database?
     options:
-      - Each new web server opens its own database connections, which can exhaust the database's `max_connections` limit unless you use a connection pooler like RDS Proxy
-      - RDS deletes tables when more than 50 servers connect
-      - Load balancers stop forwarding SQL traffic
-      - Read replicas refuse connections from autoscaled instances
+      - Each server's own pool adds up past `max_connections`
+      - The burst of new queries exhausts the disk IOPS budget
+      - Replicas fall behind and the primary stops accepting writes
+      - New instances skip the security group and get refused
     correct: 0
     explanation: Connection-pool exhaustion is a classic scaling cliff; a proxy pooler multiplexes thousands of app connections onto a bounded pool of DB connections.
 ---

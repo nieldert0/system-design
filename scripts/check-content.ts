@@ -12,6 +12,12 @@ import {
 } from '../src/lib/glossary.ts';
 import { studyPlan as siteStudyPlan } from '../src/lib/study-plan.ts';
 import type { TutorBank } from '../src/lib/tutor.ts';
+import {
+  checkAnswerLengths,
+  checkInlineStep,
+  INLINE_STEP_BASELINE,
+  LENGTH_TELL_BASELINE,
+} from './answer-quality.ts';
 
 export const REQUIRED_SECTIONS = [
   'What it is',
@@ -530,6 +536,27 @@ if (import.meta.main) {
         : []),
     ]),
   ];
+  // Answer-quality ratchet: modules in a baseline are skipped, and must leave it once fixed.
+  for (const mod of mods) {
+    const lengthErrs = [
+      ...checkAnswerLengths(mod.file, { quiz: mod.metadata.quiz }),
+      ...(banks[mod.slug]
+        ? checkAnswerLengths(`${mod.slug}.tutor.yaml`, banks[mod.slug])
+        : []),
+    ];
+    if (!LENGTH_TELL_BASELINE.has(mod.slug)) errors.push(...lengthErrs);
+    else if (!lengthErrs.length)
+      errors.push(
+        `${mod.slug}: passes the answer-length rule now; remove it from LENGTH_TELL_BASELINE in scripts/answer-quality.ts`
+      );
+    if (mod.metadata.socratic !== true) continue;
+    const stepErrs = checkInlineStep(mod.file, mod.body);
+    if (!INLINE_STEP_BASELINE.has(mod.slug)) errors.push(...stepErrs);
+    else if (!stepErrs.length)
+      errors.push(
+        `${mod.slug}: has an inline <SocraticStep> now; remove it from INLINE_STEP_BASELINE in scripts/answer-quality.ts`
+      );
+  }
   for (const [slug, bank] of Object.entries(banks)) {
     if (!mods.some((m) => m.slug === slug))
       errors.push(`${slug}.tutor.yaml: no matching module ${slug}.md`);
