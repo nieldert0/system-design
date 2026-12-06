@@ -111,7 +111,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'reverse-proxies-api-gateways',
   'search-and-inverted-indexes',
   'security-basics',
-  'service-discovery',
   'sql-vs-nosql',
   'tcp-and-udp',
   'twitter-timeline',
