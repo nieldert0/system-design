@@ -95,7 +95,6 @@ export const LENGTH_TELL_BASELINE = new Set([
   'monolith-vs-microservices',
   'nosql-types',
   'notification-system',
-  'object-storage',
   'payment-system',
   'performance-vs-scalability',
   'processes-threads-memory',
