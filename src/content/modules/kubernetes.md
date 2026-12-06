@@ -1,6 +1,7 @@
 ---
 slug: kubernetes
 title: Kubernetes
+socratic: true
 section: devops
 readFirst:
   - docker
@@ -133,6 +134,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import KubernetesHealFlow from '#lib/diagrams/KubernetesHealFlow.svelte';
 </script>
 
@@ -182,6 +186,32 @@ The kubelet runs two kinds of <Term id="health-check">health check</Term> agains
 - A **<Term id="liveness-probe">liveness probe</Term>** asks "is this process stuck?" If it fails several times in a row, the kubelet restarts the container.
 - A **<Term id="readiness-probe">readiness probe</Term>** asks "can this pod take traffic right now?" If it fails, the pod is taken out of its Service's load balancing but left running, for example while it warms a cache or while a dependency is down.
 
+<SocraticStep
+	label="Predict the outage"
+	prompt="Your API's liveness probe calls `/health`, which runs a query against the shared database. The database has a 40-second hiccup. What happens to your 30 API pods?"
+	options={[
+		'They keep running and serve errors until it is back',
+		'All fail liveness and restart together in a storm',
+		'Only the pods that were busy with queries restart'
+	]}
+	correct={1}
+	nudge="Every pod runs the same check against the same database. What does a failed liveness probe trigger?"
+	devilsAdvocate={{
+		prompt: 'Should the readiness probe check the database instead?',
+		options: [
+			'Usually not; all pods would leave the Service',
+			'Yes; that is exactly what readiness is for'
+		],
+		correct: 0,
+		note: 'A shared dependency failing makes every pod unready at once, leaving no endpoints. Check what the pod owns; handle dependency failures with timeouts and errors.'
+	}}
+>
+
+Restarting cannot fix a database outage, but it does throw away warm caches and connections, and 30 pods restarting at once hammer the database as it recovers. Liveness should only check that the process itself is responsive, such as a handler that returns without touching dependencies. Restart is the cure for a stuck process, not for a sick neighbour.
+ <Src id="k8s-pods" />
+
+</SocraticStep>
+
 ### Services and traffic
 
 A **Service** gives a set of pods one stable DNS name and virtual IP and spreads traffic across the ones that are *ready*, so callers never track pod IPs. This is [service discovery](/modules/service-discovery) built into the platform. A component on every node (kube-proxy, or an eBPF-based replacement such as Cilium, which programs the kernel's packet handling directly instead of writing iptables rules) programs the node so that connections to the Service's IP go to one of its pods. An **Ingress** or the newer **Gateway API** routes outside HTTP traffic to Services, much like a [reverse proxy](/modules/reverse-proxies-api-gateways). <Src id="k8s-service" />
@@ -199,6 +229,15 @@ CPU utilisation is measured against the pod's *request*, not the node. The **clu
 An API runs as a Deployment of **6 replicas**. Each pod requests **500m CPU** and 512Mi of memory, with a memory limit of 512Mi. The nodes have 4 cores and 16 GiB each, and system agents reserve about half a core, so each node fits **7 pods** by CPU request. The cluster has 3 nodes. The HPA targets **60% CPU**, with a minimum of 4 and a maximum of 30 replicas.
 
 **Step 1, normal load.** Each pod handles about 200 requests/s and uses about 300m CPU, which is 300/500 = 60% of its request. The HPA computes ceil(6 × 60/60) = 6. Nothing changes.
+
+<Checkpoint
+	prompt="Traffic triples. Each of the 6 pods now uses 180% of its CPU request, and the HPA targets 60%. How many replicas does the HPA ask for?"
+	answer={18}
+	unit="replicas"
+	tolerance={0.01}
+	nudge="The HPA scales replicas by the ratio of current to target utilisation, then rounds up."
+	explanation="ceil(6 × 180 / 60) = 18 replicas. Whether they all fit on the nodes is a separate question."
+/>
 
 **Step 2, a traffic spike.** Traffic triples to 3,600 requests/s. Each of the 6 pods now uses about 900m, which is **180%** of its request (pods can use more than their request when the node has spare CPU, up to their limit). The HPA computes ceil(6 × 180/60) = **18 replicas**.
 
@@ -240,23 +279,43 @@ An API runs as a Deployment of **6 replicas**. Each pod requests **500m CPU** an
 
 ### What happens, step by step, when you run kubectl apply on a Deployment?
 
+<FollowUpProbe>
+
 `kubectl` sends the manifest to the API server, which authenticates it, validates it and stores it in etcd. The Deployment controller notices the new object and creates a ReplicaSet, whose controller creates pod objects with no node assigned. The scheduler sees unassigned pods, picks a node for each by filtering on free resources and constraints and then scoring the candidates, and writes the choice back. The kubelet on each chosen node sees its new pod, pulls the image, starts the containers and reports status. Every step is a separate component watching the API server, not one central script.
+
+</FollowUpProbe>
 
 ### How does Kubernetes do a zero-downtime deploy?
 
+<FollowUpProbe>
+
 A rolling update starts new pods (up to `maxSurge`), waits until they pass readiness, adds them to the Service, and only then terminates old ones (keeping no more than `maxUnavailable` down). Terminating pods get a SIGTERM and a grace period (default 30 s) to finish in-flight requests. The app must handle SIGTERM and stop accepting new work, or users see errors during each rollout.
+
+</FollowUpProbe>
 
 ### How do you run a database on Kubernetes?
 
+<FollowUpProbe>
+
 With a StatefulSet, which gives each replica a stable identity and its own persistent volume that follows it if the pod moves, usually managed by an operator (a controller that knows how to do failover and backups for that database, such as CloudNativePG for PostgreSQL). It works, but you now own the database's failure modes; most teams use a managed database unless they have a strong reason not to.
+
+</FollowUpProbe>
 
 ### What is the difference between requests and limits, and what should you set?
 
+<FollowUpProbe>
+
 Requests are what the scheduler reserves and what the HPA measures against; limits are hard caps. Set requests from measured typical use (for example the p90 of real usage), set the memory limit equal to the memory request so the pod's memory is guaranteed and predictable, and be careful with CPU limits, because throttling adds latency even when the node has idle cores.
+
+</FollowUpProbe>
 
 ### What does etcd losing quorum do?
 
+<FollowUpProbe>
+
 With 3 etcd members, losing 2 means no majority, so etcd stops accepting writes. The API server can no longer change anything: no new pods, no scaling, no rollouts. Running pods keep running, because kubelets and the data path do not need the control plane moment to moment, but the cluster cannot heal or change until <Term id="quorum">quorum</Term> returns.
+
+</FollowUpProbe>
 
 ## Go deeper
 

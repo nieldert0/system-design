@@ -1,6 +1,7 @@
 ---
 slug: ci-cd-and-deployment
 title: CI/CD and deployment strategies
+socratic: true
 section: devops
 readFirst:
   - docker
@@ -133,6 +134,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import CiCdFlow from '#lib/diagrams/CiCdFlow.svelte';
 	import CanaryFlow from '#lib/diagrams/CanaryFlow.svelte';
 </script>
@@ -180,6 +184,39 @@ A **<Term id="feature-flag">feature flag</Term>** is a runtime switch in the cod
 
 During a rolling or canary deploy, old and new code run at the same time against one database. A schema change that the old code cannot handle breaks it mid-rollout, and a rollback to old code breaks again. So schema changes follow **<Term id="expand-contract">expand and contract</Term>**: first *expand* (add the new column or table in a way old code ignores), then deploy code that writes both, backfill old rows, switch reads to the new form, and only in a later release *contract* (drop what is no longer used). Each step is safe with the versions on either side of it.
 
+<SocraticStep
+	label="Plan the migration"
+	prompt="You want to rename `users.fullname` to `users.display_name`. The deploy is a rolling update across 30 instances that takes 15 minutes. If one release renames the column and switches the code together, what happens during those 15 minutes?"
+	options={[
+		'Old instances still query fullname and start failing',
+		'Nothing; the database renames columns atomically',
+		'New instances fail until the old ones have stopped'
+	]}
+	correct={0}
+	nudge="For 15 minutes, which column name does each of the two versions expect?"
+	devilsAdvocate={{
+		prompt: 'Why not just run the migration after every instance runs the new code?',
+		options: [
+			'New code then fails until the rename runs',
+			'That order is always safe for any schema change'
+		],
+		correct: 0,
+		note: 'Either order breaks one version. Only a schema that serves both, for the whole overlap, is safe.'
+	}}
+>
+
+The rename is atomic, but the fleet is not. Use **expand and contract** across several releases:
+
+1. **Expand:** add `display_name`, and have the code write to both columns.
+2. **Migrate:** backfill `display_name` from `fullname` for old rows.
+3. **Switch:** read from `display_name` only.
+4. **Contract:** in a later release, once no running code uses it, drop `fullname`.
+
+Each step works with both the version before it and the version after it, so any step can be rolled back.
+ <Src id="wiki-cdep" />
+
+</SocraticStep>
+
 ## Worked example
 
 A checkout service handles **5,000 requests/s** at a normal error rate of **0.1%**. Version 2.7 has a bug that fails **2% of requests** (for one card type). With the team's dashboards and alerts, it takes about **10 minutes** to notice a problem and decide to roll back.
@@ -189,6 +226,15 @@ A checkout service handles **5,000 requests/s** at a normal error rate of **0.1%
 **Option B, rolling update** across 20 pods with `maxSurge: 25%` (up to 5 extra pods exist during the rollout, so 25 pods replace 20) at about 1 minute per batch of 5 (time to pull the image, start the pods and have them pass readiness). New pods enter the load balancer only as they pass readiness, so the share of traffic on 2.7 climbs in steps and reaches 100% after 4 minutes. Failures ramp roughly linearly over those 4 minutes, so on average about half of the 100 requests/s the bug hits are on 2.7, and the ramp costs about 0.5 × 100 × 240 s ≈ 12,000 failures; the remaining 6 minutes at full 2% cost another 100 × 360 s = 36,000, so roughly 48,000 before the rollback, which is itself another 4-minute rolling update. Rolling avoids downtime; it does not limit blast radius much.
 
 **Option C, blue-green.** The switch is instant, so failures run at the full 2% for the 10 minutes, about 60,000, but rollback is a single switch back to blue, taking seconds. Blue-green makes recovery fast, not exposure small.
+
+<Checkpoint
+	prompt="Instead, send 5% of the 5,000 requests a second to 2.7. With 2% of its requests failing for the 10 minutes before rollback, how many checkouts fail?"
+	answer={3000}
+	unit="failures"
+	tolerance={0.05}
+	nudge="Canary traffic first, then the failure rate, then the 600 seconds."
+	explanation="250 × 0.02 × 600 = 3,000 failures, 20× fewer than releasing to everyone, and automated analysis could stop it sooner."
+/>
 
 **Option D, canary at 5%.** 250 requests/s go to 2.7. Over 10 minutes, 250 × 0.02 × 600 = **3,000 failures**, 20× fewer than Option A. Rollback is setting the canary weight to 0.
 
@@ -235,23 +281,43 @@ A checkout service handles **5,000 requests/s** at a normal error rate of **0.1%
 
 ### How do you roll back a release that already ran a database migration?
 
+<FollowUpProbe>
+
 You design so you never have to undo the migration. With expand and contract, the migration that shipped only added things, so the old code still works against the new schema and rollback is just deploying the old code. Destructive steps ship later, after the new code has been stable for a while. If you truly must reverse a change, you roll forward with a new migration instead of restoring a backup, which would lose every write since.
+
+</FollowUpProbe>
 
 ### Canary or blue-green?
 
+<FollowUpProbe>
+
 Canary when you want to limit how many users see a bad change and you have good per-version metrics; it is the default for large user-facing services. Blue-green when you need an instant, whole-fleet switch and rollback, such as for changes that cannot run mixed (a protocol change between two components), or when traffic is too low for a canary to give a statistically useful signal.
+
+</FollowUpProbe>
 
 ### How do you deploy a change that spans two services?
 
+<FollowUpProbe>
+
 Make each service tolerate both versions of the other. Ship the provider first with the new API added beside the old one, then ship the consumer that uses it, then remove the old API later. The same expand-and-contract idea applies to [APIs](/modules/api-design) and message formats as to schemas. Coordinated "deploy both at once" releases are fragile because a rollout or rollback of one is never truly simultaneous with the other.
+
+</FollowUpProbe>
 
 ### How do you keep a pipeline fast as the codebase grows?
 
+<FollowUpProbe>
+
 Run fast checks first and fail early, cache dependencies and build layers, run tests in parallel shards, and only run the tests affected by a change in a monorepo. Track pipeline time as a metric; once it passes 20 to 30 minutes, people batch changes to avoid waiting, and small, frequent integration stops happening.
+
+</FollowUpProbe>
 
 ### What should trigger an automatic rollback?
 
+<FollowUpProbe>
+
 Metrics users feel, compared with the current version: error rate, latency percentiles, and business signals such as checkout success. Set thresholds relative to the baseline (for example canary error rate more than 0.5 points above baseline for 2 minutes) rather than absolute ones, so normal daily variation does not cause false aborts.
+
+</FollowUpProbe>
 
 ## Go deeper
 

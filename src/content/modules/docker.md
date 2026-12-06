@@ -1,6 +1,7 @@
 ---
 slug: docker
 title: Docker
+socratic: true
 section: devops
 readFirst:
   - processes-threads-memory
@@ -117,6 +118,9 @@ quiz:
 <script>
 	import Src from '#lib/components/Src.svelte';
 	import Term from '#lib/components/Term.svelte';
+	import SocraticStep from '#lib/components/SocraticStep.svelte';
+	import Checkpoint from '#lib/components/Checkpoint.svelte';
+	import FollowUpProbe from '#lib/components/FollowUpProbe.svelte';
 	import DockerFlow from '#lib/diagrams/DockerFlow.svelte';
 </script>
 
@@ -144,6 +148,31 @@ That is why Dockerfiles copy the dependency list (`requirements.txt`, `package.j
 
 A **<Term id="multi-stage-build">multi-stage build</Term>** goes further: one stage has compilers and build tools and produces the binary or bundle, and a final, small stage copies in only that output. The compilers never ship.
 
+<SocraticStep
+label="Reason through image layers"
+prompt="A Dockerfile has `COPY . .` on line 3 and `RUN npm ci` on line 4. Every time someone edits a comment in `src/index.ts`, CI spends 4 minutes reinstalling all packages. Why, and what fixes it?"
+options={[
+'Any file change alters the `COPY . .` layer, which invalidates `npm ci` after it; copy `package*.json` and install first',
+'BuildKit skips caching `RUN` steps that touch the network, so `npm ci` reruns; turn on a cache mount for the npm store',
+'The CI runner starts with an empty layer cache each time, so every step reruns; push and pull a cache image instead'
+]}
+correct={0}
+nudge="Docker walks the file top-down. Once one instruction’s inputs change, can it trust the cached result of anything after it?"
+devilsAdvocate={{
+		prompt: 'A `RUN` downloads a 300 MB compiler and the next `RUN` deletes it. Does the pushed image shrink by 300 MB?',
+		options: [
+			'No: the bytes stay in the earlier layer, and the delete only hides them; clean up in the same `RUN` or use multi-stage',
+			'Yes: Docker squashes a deleted file out of the earlier layers when it compresses the image before pushing'
+		],
+		correct: 0,
+		note: 'Layers never shrink after the fact. Download, use and delete in one `RUN`, or leave build tools in a build stage.'
+	}}
+>
+
+Layers are immutable and identified by their content, so putting dependencies before volatile source keeps rebuilds fast, and multi-stage builds keep compilers and temporary files out of the shipped image. <Src id="docker-buildkit" />
+
+</SocraticStep>
+
 ### Shipping an image
 
 Images are named and tagged, as in `shop/api:1.4.2`, and stored in a **<Term id="container-registry">container registry</Term>** such as Docker Hub, Amazon ECR or GitHub Container Registry. Any machine with access can pull an image by name and run it. <Src id="k8s-images" />
@@ -164,6 +193,31 @@ Limits come from cgroups. `docker run --memory 512m --cpus 1.5` caps the contain
 
 Anything written to the writable layer is lost when the container is removed, and in production containers are removed all the time: on every deploy, on every crash, when a host is drained. So persistent data goes in a **volume** (a directory mounted from the host or from network storage) or, more commonly, in an external store such as a database or [object storage](/modules/object-storage). Configuration and secrets come in through environment variables or mounted files, so one image runs unchanged in staging and production. A container that keeps no state of its own is <Term id="stateless">stateless</Term>, and stateless containers can be replaced, copied and moved freely. <Src id="k8s-containers" />
 
+<SocraticStep
+label="Spot the persistence and privilege traps"
+prompt="A container runs as root and saves uploaded invoices to `/app/uploads` with no volume mounted. A deploy stops and removes the old container and starts a new one from the updated image. What happens to the invoices?"
+options={[
+'They are lost: they lived in the old container’s writable layer; put them in object storage or a volume',
+'They carry over: Docker copies the old writable layer into the new container when the image name matches',
+'They are kept until pruned: removed containers keep their layer on the host until `docker system prune` runs'
+]}
+correct={0}
+nudge="Where do writes land when no volume is mounted, and what happens to that layer when the container is removed?"
+devilsAdvocate={{
+		prompt: 'Why is running as root inside a container still dangerous, given its own namespaces?',
+		options: [
+			'Without user-namespace remapping, root inside is root on the host kernel, so any escape gives the attacker host root',
+			'Root in a container can bypass its memory limit, so one compromised container can starve the whole host'
+		],
+		correct: 0,
+		note: 'Run as a dedicated non-root user, keep the root filesystem read-only where possible, and drop unneeded capabilities.'
+	}}
+>
+
+Keep containers stateless, put uploads and data outside them, and run as an unprivileged user (<Term id="least-privilege">least privilege</Term>), so a restart is routine rather than a data-loss event. <Src id="k8s-containers" />
+
+</SocraticStep>
+
 ## Worked example
 
 A team runs a Node.js API on **50 servers**, each with a 1 Gbit/s network link (about 100 MB/s in practice). They deploy about **10 times a day**.
@@ -171,6 +225,15 @@ A team runs a Node.js API on **50 servers**, each with a 1 Gbit/s network link (
 **Step 1, the naive image.** The Dockerfile starts `FROM node:22` (about 1.1 GB, because it includes compilers and a full Debian userland), runs `COPY . .` and then `npm install`. The final image is **1.3 GB**. Because the source is copied before dependencies are installed, every code change invalidates the `npm install` layer, so every build reinstalls 200 MB of packages (about 90 s in CI) and produces new layers for both code and dependencies.
 
 On deploy, each server pulls the changed layers, about 210 MB, in roughly 2 s at full link speed, but 50 servers pulling at once means the registry serves 50 × 210 MB = **10.5 GB per deploy**, or about 105 GB a day. A brand-new server, added during a traffic spike, must pull the full 1.3 GB before it can serve: around 13 s of download, plus decompression, before the app even starts.
+
+<Checkpoint
+	prompt="Reorder the Dockerfile so dependencies install before the source is copied. A code-only change now rebuilds just a 6 MB layer. Across 50 servers, how many MB does one deploy move?"
+	answer={300}
+	unit="MB"
+	tolerance={0.05}
+	nudge="Each server pulls only the layers that changed."
+	explanation="50 × 6 MB = 300 MB per deploy instead of 10.5 GB: a 35× cut from moving two lines."
+/>
 
 **Step 2, reorder the layers.** Copy `package.json` and `package-lock.json` first, run `npm ci`, then copy the source. Now a code-only change rebuilds only the last layer, about **6 MB**. CI build time drops from about 90 s to about 10 s. Each deploy moves 50 × 6 MB = **300 MB** instead of 10.5 GB, a 35× cut.
 
@@ -219,23 +282,43 @@ Result: deploys are 35× lighter on the network, builds are 9× faster, and fail
 
 ### How is a container different from a virtual machine?
 
+<FollowUpProbe>
+
 A VM emulates hardware and runs its own kernel on a hypervisor, so it is strongly isolated but heavy: gigabytes of disk and tens of seconds to boot. A container is a process on the host kernel, fenced off with namespaces and cgroups, so it is light and starts in about the time the app takes, but every container shares one kernel and so one set of kernel bugs. In practice clouds run containers inside VMs: the VM separates customers, containers separate services.
+
+</FollowUpProbe>
 
 ### How do you make images small and builds fast?
 
+<FollowUpProbe>
+
 Use a slim or distroless base, a multi-stage build so build tools stay out of the final image, a `.dockerignore` so `node_modules`, `.git` and test data are not sent to the builder, and order the Dockerfile from least to most frequently changing. In CI, share the layer cache between runners (BuildKit can push it to the registry).
+
+</FollowUpProbe>
 
 ### How should a containerised app handle configuration and secrets?
 
+<FollowUpProbe>
+
 Build one image and inject the differences at run time: environment variables for plain settings, and secrets from a secret manager (AWS Secrets Manager, Vault, Kubernetes Secrets) mounted as files or variables. Never put them in the Dockerfile or the image, because image layers are readable by anyone who can pull the image.
+
+</FollowUpProbe>
 
 ### What happens when a container runs out of memory?
 
+<FollowUpProbe>
+
 If it exceeds its cgroup memory limit, the kernel kills the process and the container exits with code 137. An orchestrator restarts it, but if the cause is a leak or a heap sized for the whole machine, it will crash again. Fix it by sizing the runtime's heap to the limit (the JVM does this with `-XX:MaxRAMPercentage`) and leaving headroom for non-heap memory.
+
+</FollowUpProbe>
 
 ### Should a database run in a container?
 
+<FollowUpProbe>
+
 It can, with its data on a volume that outlives the container, and many teams do this for development and testing. In production, the hard parts of a database are replication, backups and failover, not packaging, so most teams use a managed database service and keep containers for stateless services.
+
+</FollowUpProbe>
 
 ## Go deeper
 
