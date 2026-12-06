@@ -732,6 +732,30 @@ export const glossary: GlossaryEntry[] = [
     },
   },
   {
+    id: 'geohash',
+    term: 'Geohash',
+    definition:
+      'A short base32 string that encodes a grid cell on the map; points that share a longer prefix share a smaller cell.',
+    module: 'geospatial-indexing',
+    source: {
+      title: 'Wikipedia, Geohash',
+      url: 'https://en.wikipedia.org/wiki/Geohash',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
+    id: 'quadtree',
+    term: 'Quadtree',
+    definition:
+      'A tree that splits a map region into four quadrants whenever it holds too many points, so cells shrink where data is dense.',
+    module: 'geospatial-indexing',
+    source: {
+      title: 'Wikipedia, Quadtree',
+      url: 'https://en.wikipedia.org/wiki/Quadtree',
+      license: 'CC BY-SA 4.0',
+    },
+  },
+  {
     id: 'url-frontier',
     term: 'URL frontier',
     definition:

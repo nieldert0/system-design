@@ -1,0 +1,489 @@
+module: geospatial-indexing
+
+subskills:
+  - id: why-special
+    title: Why proximity needs its own index
+    sectionAnchor: how-it-works
+    intro: 'A B-tree on latitude finds a band around the whole planet, then filters it. Geospatial indexes map two dimensions onto one with a space-filling curve or a tree, so nearby points stay close in the index.'
+  - id: geohash
+    title: Geohash cells and neighbours
+    sectionAnchor: how-it-works
+    intro: 'A geohash interleaves longitude and latitude bits into a base32 string; a shared prefix means a shared cell. Nearby points can straddle an edge, so search the cell plus its 8 neighbours.'
+  - id: adaptive
+    title: Quadtrees, S2, H3 and R-trees
+    sectionAnchor: how-it-works
+    intro: 'Quadtrees split dense cells so each leaf holds a similar count. S2 maps the sphere to cube faces and Hilbert-curve IDs; H3 uses hexagons with equal-distance neighbours; R-trees index shapes by bounding boxes.'
+  - id: query
+    title: Candidates and exact distance
+    sectionAnchor: how-it-works
+    intro: 'The index returns candidates from whole cells, which only approximate a circle. Compute great-circle (haversine) distances, drop those outside the radius, and sort.'
+  - id: cell-sizing
+    title: Choosing a cell size
+    sectionAnchor: worked-example
+    intro: 'Big cells mean few lookups but many wasted candidates; small cells mean many lookups but few wasted. Pick a cell size near the search radius, and estimate candidates as covered area × density.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [geohash]
+    prompt: 'Two points share the geohash prefix `9q8yy`. What does that tell you?'
+    options:
+      - 'They are in the same grid cell'
+      - 'They are exactly 5 km apart'
+      - 'They were added on the same day'
+      - 'They are in different countries'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [query]
+    prompt: 'The index returns 20,000 candidates for a 2 km search. What must happen before returning them?'
+    options:
+      - 'Return them all; the cells match the radius'
+      - 'Compute exact distances and drop the far ones'
+      - 'Query again with a coarser geohash precision'
+      - 'Sort them alphabetically by their names'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [adaptive]
+    prompt: 'Manhattan has 1,000× more places per km² than the countryside. Which index keeps per-query work even?'
+    options:
+      - 'A fixed geohash grid'
+      - 'A B-tree on latitude'
+      - 'A quadtree'
+      - 'A hash index on name'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [cell-sizing]
+    prompt: 'A 3 × 3 block of 5 km cells is searched at 50 places per km². About how many candidates?'
+    options:
+      - '11,250'
+      - '1,250'
+      - '450'
+      - '112,500'
+    correct: 0
+
+probes:
+  # --- why-special ---
+  - id: why-1
+    subskill: why-special
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does a B-tree index on `lat` alone make "within 2 km" queries slow?'
+    options:
+      - text: 'It returns a latitude band around the whole planet to filter'
+      - text: 'B-trees cannot index negative latitude values'
+        misconceptionTag: negative-values
+        followUp:
+          prompt: 'Can a B-tree sort negative numbers?'
+          options:
+            - 'Yes, like any number'
+            - 'No, never'
+          correct: 0
+      - text: 'Latitude must be stored as text to be indexed'
+        misconceptionTag: text-only
+        followUp:
+          prompt: 'Is the problem the data type, or that one axis is not enough?'
+          options:
+            - 'One axis is not enough'
+            - 'The data type'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Would a composite index on `(lat, lng)` fix it?'
+      options:
+        - 'Only partly; rows are sorted by latitude first'
+        - 'Fully; composite indexes handle 2D ranges well'
+      correct: 0
+      explanation: 'A composite index still scans the latitude band and checks longitude within it. It is better than nothing but not a spatial index.'
+    microExplanation: 'One-dimensional indexes narrow one axis. The latitude band spans every longitude, so most rows read are far away.'
+    referenceAnchor: how-it-works
+
+  - id: why-2
+    subskill: why-special
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'What does a space-filling curve do for geospatial indexing?'
+    options:
+      - text: 'Maps 2D positions to 1D so nearby points get nearby keys'
+      - text: 'Compresses coordinates so they take less disk space'
+        misconceptionTag: compression
+        followUp:
+          prompt: 'Is the goal smaller data, or an order an index can use?'
+          options:
+            - 'An order an index can use'
+            - 'Smaller data'
+          correct: 0
+      - text: 'Draws the route between two points on a road map'
+        misconceptionTag: routing
+        followUp:
+          prompt: 'Does a space-filling curve follow roads?'
+          options:
+            - 'No, it orders grid cells'
+            - 'Yes, it follows roads'
+          correct: 0
+    correct: 0
+    microExplanation: 'A space-filling curve such as Z-order or Hilbert visits every cell once, so each cell gets a 1D position, and nearby cells mostly get nearby positions that an ordinary index can range-scan.'
+    referenceAnchor: how-it-works
+
+  # --- geohash ---
+  - id: gh-1
+    subskill: geohash
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "To find nearby cafés we query only the user''s own 6-character geohash cell."'
+    options:
+      - text: 'Six characters is too short to be a valid geohash'
+        misconceptionTag: invalid-length
+        followUp:
+          prompt: 'Can a geohash have any number of characters?'
+          options:
+            - 'Yes, more means smaller'
+            - 'No, it must be 12'
+          correct: 0
+      - text: 'A café just across the cell edge is never found'
+      - text: 'Geohash only works for places on the equator'
+        misconceptionTag: equator-only
+        followUp:
+          prompt: 'Does geohash cover the whole globe?'
+          options:
+            - 'Yes, the whole globe'
+            - 'No, only the equator'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Are 9 cells always enough?'
+      options:
+        - 'Only if one cell is wider than the radius'
+        - 'Yes, for any radius at any precision'
+      correct: 0
+      explanation: 'If cells are smaller than the radius, the circle reaches past the first ring of neighbours, so you need more rings.'
+    microExplanation: 'Points metres apart can sit in different cells. Query the cell and its 8 neighbours, then filter by distance.'
+    referenceAnchor: how-it-works
+
+  - id: gh-2
+    subskill: geohash
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'Each extra geohash character makes a cell 32 times smaller in area. A 5-character cell is about 24 km². About how many km² is a 6-character cell?'
+    answer: 0.75
+    unit: 'km²'
+    tolerance: 0.1
+    misconceptions:
+      - min: 760
+        max: 780
+        tag: multiplied
+        followUp:
+          prompt: 'Does adding a character make the cell bigger or smaller?'
+          options:
+            - 'Smaller'
+            - 'Bigger'
+          correct: 0
+    defaultFollowUp:
+      prompt: '24 ÷ 32. What is it?'
+      options:
+        - '0.75'
+        - '7.5'
+      correct: 0
+    microExplanation: '24 km² ÷ 32 = 0.75 km², which matches about 1.2 km × 0.6 km.'
+    referenceAnchor: how-it-works
+
+  # --- adaptive ---
+  - id: ad-1
+    subskill: adaptive
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A quadtree splits any cell with more than 100 places. What happens over a dense city centre?'
+    options:
+      - text: 'It splits into many small cells of about 100 places each'
+      - text: 'It stays one big cell, since the city is one place'
+        misconceptionTag: no-split
+        followUp:
+          prompt: 'Does a cell holding 50,000 places stay under the limit of 100?'
+          options:
+            - 'No, so it splits'
+            - 'Yes, so it stays'
+          correct: 0
+      - text: 'It stops working, since cells cannot hold that many'
+        misconceptionTag: breaks
+        followUp:
+          prompt: 'What does the tree do when a cell gets too full?'
+          options:
+            - 'It splits the cell'
+            - 'It throws an error'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'If quadtrees adapt so well, why does anyone use fixed geohash cells?'
+      options:
+        - 'Geohash works in any database with a string index'
+        - 'Quadtrees cannot answer proximity queries at all'
+      correct: 0
+      explanation: 'A quadtree is usually a custom in-memory structure. Geohash strings fit any existing database or cache.'
+    microExplanation: 'Dense areas keep splitting until each leaf is under the limit, so leaves hold similar counts wherever they are.'
+    referenceAnchor: how-it-works
+
+  - id: ad-2
+    subskill: adaptive
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Delivery zones are drawn as polygons. Which index fits "which zone contains this address"?'
+    options:
+      - text: 'A geohash string column for each zone''s centre'
+        misconceptionTag: centroid-only
+        followUp:
+          prompt: 'Does a zone''s centre tell you whether a point is inside its shape?'
+          options:
+            - 'No, the shape matters'
+            - 'Yes, the centre is enough'
+          correct: 0
+      - text: 'An R-tree over the zones'' bounding boxes'
+      - text: 'A hash index on each zone''s name'
+        misconceptionTag: name-index
+        followUp:
+          prompt: 'Does a name index know anything about location?'
+          options:
+            - 'No'
+            - 'Yes'
+          correct: 0
+    correct: 1
+    microExplanation: 'R-trees index shapes by bounding boxes: find the boxes containing the point, then test the exact polygons.'
+    referenceAnchor: how-it-works
+
+  # --- query ---
+  - id: q-1
+    subskill: query
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We rank results by √((lat₁ − lat₂)² + (lng₁ − lng₂)²) in degrees."'
+    options:
+      - text: 'Square roots are too slow to compute per result'
+        misconceptionTag: speed-only
+        followUp:
+          prompt: 'Is the issue speed, or that degrees are not equal distances?'
+          options:
+            - 'Degrees are not equal distances'
+            - 'Speed'
+          correct: 0
+      - text: 'A longitude degree shrinks away from the equator'
+      - text: 'Latitude should be ignored in a distance check'
+        misconceptionTag: ignore-lat
+        followUp:
+          prompt: 'Does north-south distance count?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Is flat-plane distance ever good enough?'
+      options:
+        - 'Over a few km, with longitude scaled by latitude'
+        - 'Never, not even across a single city block'
+      correct: 0
+      explanation: 'For short distances a scaled flat approximation is close; haversine is the safe default and cheap enough.'
+    microExplanation: 'At 60° latitude, one degree of longitude is about half as wide as at the equator. Use haversine (great-circle) distance.'
+    referenceAnchor: how-it-works
+
+  - id: q-2
+    subskill: query
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why does a proximity query need an exact distance check after the index lookup?'
+    options:
+      - text: 'Cells are squares or hexagons, not circles'
+      - text: 'The index stores places in random order'
+        misconceptionTag: random-order
+        followUp:
+          prompt: 'Is the problem order, or the cells'' shape?'
+          options:
+            - 'The cells'' shape'
+            - 'The order'
+          correct: 0
+      - text: 'Indexes often return places that do not exist'
+        misconceptionTag: phantom-rows
+        followUp:
+          prompt: 'Are the candidates real places, just too far?'
+          options:
+            - 'Real, just too far'
+            - 'Not real'
+          correct: 0
+    correct: 0
+    microExplanation: 'Whole cells cover more than the circle, so some candidates are outside the radius and must be filtered.'
+    referenceAnchor: how-it-works
+
+  # --- cell-sizing ---
+  - id: size-1
+    subskill: cell-sizing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A 3 × 3 block of 4 km cells is searched at 200 places per km². How many candidates?'
+    answer: 28800
+    unit: 'places'
+    tolerance: 0.02
+    misconceptions:
+      - min: 3150
+        max: 3250
+        tag: one-cell
+        followUp:
+          prompt: 'Did you count one cell or all nine?'
+          options:
+            - 'All nine'
+            - 'One cell'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The block is 12 km × 12 km = 144 km². Times 200?'
+      options:
+        - '28,800'
+        - '2,880'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Would smaller cells always be better, then?'
+      options:
+        - 'No; you need more lookups to cover the radius'
+        - 'Yes; smaller cells cost nothing extra'
+      correct: 0
+      explanation: 'Smaller cells waste fewer candidates but need more cells, and so more lookups, to cover the same circle.'
+    microExplanation: '3 × 4 km = 12 km per side, 144 km² × 200 = 28,800 candidates.'
+    referenceAnchor: worked-example
+
+  - id: size-2
+    subskill: cell-sizing
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'You switch from 5-character to 6-character geohash cells for a 2 km search. What changes?'
+    options:
+      - text: 'More cell lookups, but far fewer wasted candidates'
+      - text: 'Fewer lookups and fewer candidates, so it is free'
+        misconceptionTag: free-lunch
+        followUp:
+          prompt: 'Do smaller cells need more or fewer of them to cover 2 km?'
+          options:
+            - 'More of them'
+            - 'Fewer of them'
+          correct: 0
+      - text: 'Nothing; precision does not affect the query'
+        misconceptionTag: no-effect
+        followUp:
+          prompt: 'Does cell size change how much area 9 cells cover?'
+          options:
+            - 'Yes'
+            - 'No'
+          correct: 0
+    correct: 0
+    microExplanation: 'In the worked example, 9 big cells return about 21,600 candidates; 45 small cells return about 3,300.'
+    referenceAnchor: worked-example
+
+teachIt:
+  why-special:
+    prompt: 'Explain why ordinary indexes struggle with proximity queries and what geospatial indexes do instead.'
+    rubric:
+      - 'A 1D index narrows only one axis'
+      - 'Map 2D to 1D with a curve or a tree'
+      - 'Nearby points stay close in the index'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Two B-tree indexes, one per axis, answer radius queries as well as a spatial index."'
+        - '"Spatial indexes keep nearby points close so a query reads only a few cells."'
+      correct: 0
+      explanation: 'Each one-axis index returns a planet-wide band; combining them still reads far too much.'
+  geohash:
+    prompt: 'Explain how a geohash proximity search works and its main pitfall.'
+    rubric:
+      - 'Shared prefix means a shared cell'
+      - 'Query the cell plus its 8 neighbours'
+      - 'Filter by exact distance'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Points within 20 m always share a long geohash prefix."'
+        - '"Points within 20 m can have different prefixes across an edge."'
+      correct: 0
+      explanation: 'A cell boundary can run between any two points, however close.'
+  adaptive:
+    prompt: 'Compare quadtrees, S2/H3 and R-trees with a fixed geohash grid.'
+    rubric:
+      - 'Quadtrees split dense areas so leaves hold similar counts'
+      - 'S2 and H3 cover the sphere evenly; H3 neighbours are equidistant'
+      - 'R-trees index shapes with bounding boxes'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Quadtree cells are the same size everywhere, like a geohash grid."'
+        - '"Quadtree cells shrink where places are dense."'
+      correct: 0
+      explanation: 'Quadtrees split only where cells overflow, so cell size follows density.'
+  query:
+    prompt: 'Explain the steps of a radius query after choosing the cells.'
+    rubric:
+      - 'Fetch candidates from the cells'
+      - 'Compute great-circle (haversine) distance'
+      - 'Drop those outside the radius and sort'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Degrees of latitude and longitude are equal distances, so plain Pythagoras is exact."'
+        - '"Longitude degrees shrink with latitude, so use haversine distance."'
+      correct: 0
+      explanation: 'Longitude lines converge towards the poles.'
+  cell-sizing:
+    prompt: 'Explain how to choose a cell size for a radius search.'
+    rubric:
+      - 'Candidates ≈ covered area × density'
+      - 'Bigger cells: fewer lookups, more waste'
+      - 'Pick a cell size near the radius'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Always use the largest cells, since fewer lookups is always faster."'
+        - '"Balance lookups against wasted candidates for the radius."'
+      correct: 0
+      explanation: 'Huge cells return far more candidates than the circle holds.'
+
+capstone:
+  title: 'Index restaurants for a "near me" search'
+  scenario: 'A food app has 50 million restaurants worldwide and serves "within 1 km" searches. Downtown areas have 500 restaurants per km²; rural areas almost none.'
+  subskills: [why-special, geohash, query, cell-sizing]
+  stages:
+    - type: choice
+      prompt: 'Which first design works in your existing database?'
+      options:
+        - 'A geohash column with a string index'
+        - 'A B-tree index on latitude only'
+        - 'A full table scan with a distance check'
+      correct: 0
+      explanation: 'Geohash turns proximity into prefix lookups on an ordinary index.'
+    - type: choice
+      prompt: 'A user sees a restaurant missing that is visibly next door. What fix do you make?'
+      options:
+        - 'Also query the 8 neighbouring cells'
+        - 'Switch to longer geohash strings'
+        - 'Cache results for longer'
+      correct: 0
+      explanation: 'The restaurant sits across a cell edge; neighbours fix that.'
+    - type: numeric
+      prompt: 'Nine cells of 1.2 km × 1.2 km downtown at 500 per km². About how many candidates?'
+      answer: 6480
+      unit: 'restaurants'
+      tolerance: 0.02
+      explanation: '3.6 km × 3.6 km = 12.96 km² × 500 ≈ 6,480 candidates.'
+    - type: choice
+      prompt: 'How do you turn candidates into results?'
+      options:
+        - 'Haversine distance, drop beyond 1 km, sort'
+        - 'Return all candidates sorted by name'
+        - 'Euclidean distance on raw degrees'
+      correct: 0
+      explanation: 'Exact great-circle distance filters the cells'' overshoot.'

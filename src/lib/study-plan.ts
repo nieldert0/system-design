@@ -57,6 +57,7 @@ const medium = [
   'nosql-types',
   'sql-vs-nosql',
   'search-and-inverted-indexes',
+  'geospatial-indexing',
   'where-to-cache',
   'cache-strategies-and-eviction',
   'api-design',
