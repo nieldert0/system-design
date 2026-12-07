@@ -104,7 +104,7 @@ That situation is a <Term id="network-partition">network partition</Term>, and t
 
 Networks do drop packets, switches do fail, and cloud zones do lose links, so a multi-machine system cannot opt out of partitions. That turns CAP into a narrower and more useful statement: **when a partition happens, you choose between consistency and availability**. When there is no partition, you can have both. <Src id="primer" />
 
-This module covers that choice and its cousin PACELC. [Consistency patterns](/modules/consistency-patterns) goes into the levels between "strongly consistent" and "anything goes", and [Availability patterns](/modules/availability-patterns) covers how systems stay up in the first place.
+This lesson covers that choice and its cousin PACELC. [Consistency patterns](/modules/consistency-patterns) goes into the levels between "strongly consistent" and "anything goes", and [Availability patterns](/modules/availability-patterns) covers how systems stay up in the first place.
 
 ## How it works
 

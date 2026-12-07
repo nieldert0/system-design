@@ -104,7 +104,7 @@ Databases work best when reads and writes are spread evenly across their partiti
 
 "Where to cache" is the question of placement. A copy can live in the user's browser, at a [CDN](/modules/cdn) edge, in a <Term id="reverse-proxy">reverse proxy</Term> in front of your servers, inside each application process, in a shared cache cluster such as Redis, or inside the database itself. Each step closer to the user makes a hit faster and cheaper, and makes the copy harder to update when the data changes. Choosing layers is choosing where you sit on that line for each kind of data. <Src id="primer" />
 
-This module is about placement. How data gets into a cache and what gets thrown out is covered in [Cache strategies and eviction](/modules/cache-strategies-and-eviction).
+This lesson is about placement. How data gets into a cache and what gets thrown out is covered in [Cache strategies and eviction](/modules/cache-strategies-and-eviction).
 
 ## How it works
 

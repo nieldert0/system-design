@@ -103,7 +103,7 @@ The three classic rungs are:
 - **<Term id="eventual-consistency">Eventual consistency</Term>**: after a write, reads may be stale for a while, but if writes stop, every copy converges to the same value.
 - **<Term id="strong-consistency">Strong consistency</Term>**: after a write is acknowledged, every read sees it.
 
-Between eventual and strong sit the **session guarantees**, which fix the glitches users actually notice at a fraction of the cost. They are the most useful part of this module in practice.
+Between eventual and strong sit the **session guarantees**, which fix the glitches users actually notice at a fraction of the cost. They are the most useful part of this lesson in practice.
 
 ## How it works
 

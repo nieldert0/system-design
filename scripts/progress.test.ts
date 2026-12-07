@@ -82,3 +82,22 @@ test('throwing or missing storage still works for the session', () => {
     assert.equal(p.getTier(), 'short');
   }
 });
+
+test('a lesson read to the end is remembered across loads', () => {
+  const store = memory();
+  const p = createProgress(store);
+  assert.equal(p.isRead('dns'), false);
+  p.markRead('dns');
+  p.markRead('dns');
+  assert.equal(createProgress(store).isRead('dns'), true);
+  assert.deepEqual(JSON.parse(store.getItem('sdn-progress')!).read, ['dns']);
+});
+
+test('a corrupt read list is ignored, scores survive', () => {
+  const store = memory({
+    'sdn-progress': JSON.stringify({ scores: { dns: 1 }, read: 'nope' }),
+  });
+  const p = createProgress(store);
+  assert.equal(p.isRead('dns'), false);
+  assert.equal(p.isPassed('dns'), true);
+});

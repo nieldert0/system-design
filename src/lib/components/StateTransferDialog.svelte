@@ -44,7 +44,7 @@
 		if (!pasted.trim()) return;
 		try {
 			const count = mastery.importState(pasted);
-			status = { ok: true, msg: `Restored progress for ${count} module${count === 1 ? '' : 's'}.` };
+			status = { ok: true, msg: `Restored progress for ${count} lesson${count === 1 ? '' : 's'}.` };
 			pasted = '';
 		} catch (e) {
 			status = { ok: false, msg: e instanceof Error ? e.message : 'Could not parse state block.' };

@@ -24,6 +24,12 @@ export function hydrateProgress() {
 
 export const progress = {
   isPassed: (slug: string) => get().isPassed(slug),
+  isRead: (slug: string) => get().isRead(slug),
+  markRead(slug: string) {
+    if ((real ?? noop).isRead(slug)) return;
+    (real ?? noop).markRead(slug);
+    version++;
+  },
   bestScore: (slug: string) => get().bestScore(slug),
   getTier: () => get().getTier(),
   nextUnfinished: (slugs: string[]) => get().nextUnfinished(slugs),

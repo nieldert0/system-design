@@ -16,7 +16,7 @@ export const load: PageLoad = async ({ params }) => {
     loadTutorBank(params.slug),
   ]);
   const mod = findModule(params.slug);
-  if (!doc || !mod) error(404, 'Module not found');
+  if (!doc || !mod) error(404, 'Lesson not found');
   return {
     slug: params.slug,
     sectionTitle: mod.sectionTitle,
