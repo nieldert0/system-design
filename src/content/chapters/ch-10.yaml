@@ -1,0 +1,245 @@
+id: ch-10
+title: AWS Storage and Database Services
+recap:
+  - title: S3 scales per prefix, not per bucket
+    summary: Each partitioned prefix sustains about 3,500 writes and 5,500 reads per second, and S3 is strongly read-after-write consistent, so key design and presigned URLs matter more than proxy fleets.
+  - title: Archive tiers bill for time and size you did not use
+    summary: Glacier classes carry minimum storage durations and per-object overhead, so millions of tiny or short-lived objects can cost more archived than left in Standard.
+  - title: Block, file and ephemeral storage fail differently
+    summary: gp3 decouples IOPS from size, io2 Block Express buys sub-millisecond durability, instance store is fastest but vanishes on stop, and EFS gives shared multi-AZ POSIX at higher latency.
+  - title: Standby, replica and Aurora storage solve different problems
+    summary: RDS Multi-AZ standby is synchronous and unreadable, read replicas are async and readable, and Aurora separates compute from a 6-copy, 3-AZ quorum storage layer.
+  - title: DynamoDB capacity is arithmetic plus key distribution
+    summary: Reads round up to 4 KB units and writes to 1 KB, eventual reads cost half, and a hot partition key or an under-provisioned GSI throttles the base table regardless of total capacity.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Upload API melts at peak
+    scenarioContext: >
+      A photo app proxies 2 GB video uploads through an EC2 fleet into S3. At peak the fleet saturates NIC bandwidth and p99 upload latency triples.
+    prompt: Which change removes the bottleneck with the least moving parts?
+    options:
+      - Move the fleet to network-optimized instances with ENA Express enabled
+      - Issue presigned multipart URLs so clients upload straight to S3
+      - Put CloudFront in front of the EC2 fleet to absorb upload connections
+      - Add an ALB with more targets and scale on NetworkIn per instance
+    correct: 1
+    explanation: >
+      Presigned multipart URLs move the data path off your fleet entirely, so EC2 only signs requests and S3 absorbs the bytes. Bigger instances or more targets still pay for every byte twice and only push the bandwidth ceiling further out.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: 503 SlowDown on one prefix
+    scenarioContext: >
+      An ingestion job writes 12,000 objects/s under keys like logs/2026-12-14/<uuid>. It receives 503 SlowDown errors even though the bucket is nearly empty.
+    prompt: What is the most direct fix?
+    options:
+      - Enable S3 Transfer Acceleration on the bucket for the ingestion job
+      - Request a bucket-level PUT quota increase through AWS Support first
+      - Switch the job to S3 Express One Zone to remove all request limits
+      - Spread writes across several hashed prefixes so S3 can partition them
+    correct: 3
+    explanation: >
+      About 3,500 PUT/s per partitioned prefix means a single date prefix caps out well below 12,000/s; hashed prefixes let S3 split the load across partitions. Transfer Acceleration speeds long-haul transfers but does nothing for per-prefix request rates.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: Since S3 became strongly consistent, which workaround can you safely delete?
+    options:
+      - Object Lock retention rules that guard against accidental overwrites
+      - Versioning, because overwritten objects now read back the latest data
+      - A DynamoDB index that tracks keys so LIST results are not stale after PUT
+      - Cross-Region Replication, since reads in all Regions now see new writes
+    correct: 2
+    explanation: >
+      Strong read-after-write consistency covers GET, PUT and LIST, so a side index built to paper over eventually consistent LIST (as EMRFS consistent view did) is now redundant. Versioning and CRR solve recovery and geography, not consistency, so they still matter.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Glacier bill went up, not down
+    scenarioContext: >
+      A team lifecycles 400 million 6 KB thumbnails into Glacier Flexible Retrieval and deletes most of them 30 days later when users purge albums.
+    prompt: Why did storage cost rise instead of fall?
+    options:
+      - Per-object metadata overhead plus a 90-day minimum duration charge
+      - Lifecycle transitions are free but retrievals are billed per request
+      - Glacier rounds every object up to 1 MB, so tiny files cost far more
+      - Flexible Retrieval requires a 180-day minimum that the deletes hit
+    correct: 0
+    explanation: >
+      Each archived object adds about 40 KB of billed overhead and Flexible Retrieval charges a 90-day minimum, so small, short-lived objects are pure loss; transition requests also cost per object. 180 days is Deep Archive's minimum, not Flexible Retrieval's.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Access patterns are unknown and objects are mostly over 128 KB. Which class fits?
+    options:
+      - S3 Standard-IA, since unpredictable access usually means rare access
+      - S3 Intelligent-Tiering with the optional archive tiers left disabled
+      - S3 Glacier Instant Retrieval, since it keeps millisecond read latency
+      - S3 One Zone-IA, as the cheapest class that still serves on demand
+    correct: 1
+    explanation: >
+      Intelligent-Tiering moves objects between tiers by observed access for a small monitoring fee with no retrieval charges. Standard-IA and Glacier IR penalize unpredictable hot reads with per-GB retrieval fees and minimum durations.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Data gone after maintenance stop
+    scenarioContext: >
+      A Kafka broker on i4i instances stores its log on NVMe instance store. Ops stops and starts the instance to apply a host patch.
+    prompt: What happens to the broker's log segments?
+    options:
+      - They survive because the host keeps NVMe data for a short grace window
+      - They survive only if an EBS snapshot policy is attached to the volume
+      - They are moved to a new host along with the instance's ENI and IP
+      - They are lost; instance store does not survive a stop/start cycle
+    correct: 3
+    explanation: >
+      Instance store is physically attached to the host and is wiped on stop, hibernate or host failure; only reboot preserves it. That is acceptable for Kafka only when replication factor covers the loss, since snapshot policies apply to EBS, not instance store.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: A gp2 volume of 500 GiB needs 12,000 IOPS steady. What is the cheapest correct move?
+    options:
+      - Resize gp2 to 4,000 GiB so baseline IOPS reach 12,000 at 3 IOPS/GiB
+      - Switch to io2 Block Express and provision exactly 12,000 IOPS
+      - Migrate to gp3 at 500 GiB and provision 12,000 IOPS separately
+      - Rely on gp2 burst credits and add CloudWatch alarms on BurstBalance
+    correct: 2
+    explanation: >
+      gp3 decouples IOPS and throughput from capacity, so you pay for 12,000 IOPS without buying 3.5 TB of unused space. io2 works but its per-IOPS price is several times higher, and burst credits drain under steady load.
+
+  - id: q08
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Shared uploads across AZs
+    scenarioContext: >
+      Twenty EC2 instances in three AZs need the same POSIX directory for user uploads. Writes are bursty; one team wants an EBS volume with Multi-Attach.
+    prompt: Why is EFS the better fit than EBS Multi-Attach?
+    options:
+      - Multi-Attach is single-AZ io2 only and needs a cluster-aware filesystem
+      - EFS is cheaper per GB than gp3 for workloads of this size
+      - EBS Multi-Attach supports at most 4 instances per volume in practice
+      - EFS gives lower per-operation latency than any EBS volume type
+    correct: 0
+    explanation: >
+      Multi-Attach works only on io1/io2 within one AZ, and ext4 or XFS will corrupt without a cluster-aware filesystem. EFS is NFS across AZs but costs more per GB and has higher latency than EBS, so it wins on topology, not price or speed.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Reports slow the primary of an RDS Multi-AZ instance. What should you point them at?
+    options:
+      - The Multi-AZ standby, since it is synchronous and always current
+      - A read replica, accepting asynchronous lag on the report results
+      - The primary through RDS Proxy so it pools the report connections
+      - A manual snapshot restored nightly into the same instance class
+    correct: 1
+    explanation: >
+      The classic Multi-AZ standby exists only for failover and accepts no connections; read replicas are readable but asynchronous. RDS Proxy pools connections but leaves the same query load on the primary.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Aurora loses an AZ plus a node
+    scenarioContext: >
+      An Aurora cluster loses an entire AZ and, during repair, one more storage node in a surviving AZ goes down.
+    prompt: What is the cluster's state?
+    options:
+      - Reads and writes both continue since four copies still remain
+      - Both reads and writes stop until the lost AZ is fully restored
+      - Writes continue in degraded mode while reads fail over to replicas
+      - Writes stop because three copies remain, but reads still succeed
+    correct: 3
+    explanation: >
+      Aurora keeps six copies across three AZs with a 4/6 write quorum and 3/6 read quorum. Losing an AZ leaves four copies, so writes survive; losing one more leaves three, enough to read and repair but not to write.
+
+  - id: q11
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Lambda storm exhausts Postgres
+    scenarioContext: >
+      A burst scales a Lambda function to 3,000 concurrent environments, each opening its own connection to Aurora PostgreSQL with max_connections set to 2,000.
+    prompt: Which fix addresses the root cause?
+    options:
+      - Raise max_connections and resize the writer to a larger instance
+      - Add Aurora replicas and point the Lambda reads at the reader endpoint
+      - Put RDS Proxy between Lambda and Aurora to multiplex connections
+      - Open the connection inside the handler and close it after each call
+    correct: 2
+    explanation: >
+      RDS Proxy pools and multiplexes many short-lived client connections onto a small set of database connections. Opening per invocation makes the storm worse with TLS handshakes, and a bigger writer only moves the ceiling.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Base table throttled by an index
+    scenarioContext: >
+      A DynamoDB table has ample write capacity, yet PutItem calls start throttling. Metrics show a GSI keyed on status with only three distinct values.
+    prompt: Why are base-table writes throttled?
+    options:
+      - The GSI's hot partition is throttled, which back-pressures base writes
+      - GSIs consume write capacity from the base table's own WCU budget
+      - The base table hit its 10 GB item collection limit for the GSI key
+      - Adaptive capacity is disabled whenever a table has more than one GSI
+    correct: 0
+    explanation: >
+      When a GSI cannot absorb propagated writes, DynamoDB throttles the base table so the index never falls permanently behind. The 10 GB item collection cap applies to LSIs, not GSIs; the fix is a higher-cardinality GSI key or more GSI capacity.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: Six months in, you need a new sort key for queries on an existing table. What works?
+    options:
+      - Add an LSI with the new sort key using an UpdateTable call
+      - Add a GSI that reuses the partition key with the new sort key
+      - Enable DAX with a custom query plan for the new attribute
+      - Use a Scan with a FilterExpression and a parallel segment count
+    correct: 1
+    explanation: >
+      LSIs can only be defined at table creation, but a GSI can be added later and can reuse the same partition key. A filtered Scan still reads and bills the whole table, and DAX caches results without adding access paths.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A table serves 600 strongly consistent reads/s of 9 KB items. How many RCUs are required?
+    answer: 1800
+    unit: RCU
+    tolerance: 0
+    explanation: >
+      Reads bill in 4 KB units rounded up: 9 KB needs ceil(9/4) = 3 units. Strong reads cost 1 RCU per unit, so 600 x 3 = 1,800 RCU; eventual reads would halve that to 900.
+
+  - id: q15
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A table ingests 400 writes/s of 2.5 KB items with one GSI that projects ALL attributes. How many WCUs are consumed in total (table plus GSI)?
+    answer: 2400
+    unit: WCU
+    tolerance: 0
+    explanation: >
+      Writes bill in 1 KB units rounded up: ceil(2.5) = 3 WCU per item, so 1,200 WCU on the table. A GSI projecting all attributes pays the same again, giving 2,400 WCU in total.
+
+  - id: q16
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: DAX returns stale balance
+    scenarioContext: >
+      A wallet service put DAX in front of DynamoDB. Users sometimes see an old balance right after a top-up even though reads use ConsistentRead=true.
+    prompt: What is happening?
+    options:
+      - DAX passes strong reads through, so the write path must be lagging
+      - DAX caches item reads, so the TTL must be lowered below one second
+      - Writes through DAX update the cache only after DynamoDB acknowledges
+      - Strong reads go straight to DynamoDB, so another hop is still cached
+    correct: 3
+    explanation: >
+      DAX serves only eventually consistent reads from cache; ConsistentRead requests pass through to DynamoDB, so the stale value must come from another cache layer or a read that skipped the flag. Lowering item TTL cannot fix reads DAX never cached.

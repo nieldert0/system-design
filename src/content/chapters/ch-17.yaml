@@ -1,0 +1,229 @@
+id: ch-17
+title: Designing a Real-Time Chat Application
+recap:
+  - title: Gateways are stateful, so plan for churn
+    summary: Each WebSocket gateway holds live connections in memory; deploys must drain gradually and clients must reconnect with jittered backoff to avoid a thundering herd.
+  - title: A session registry routes across nodes
+    summary: A user_id to gateway_node map (Redis or DynamoDB) plus Pub/Sub or a broker lets any node deliver to a recipient connected elsewhere.
+  - title: Order by server sequence, not client clocks
+    summary: Per-channel sequence numbers or Snowflake IDs assigned server-side give a stable order; client timestamps drift and cannot be trusted for ordering.
+  - title: Offline sync is a cursor catch-up
+    summary: Clients persist last_ack_seq and on reconnect query messages after it, while push notifications via SNS, APNs or FCM only wake the app.
+  - title: Presence needs TTL and debounce
+    summary: Heartbeats refresh a TTL key, and status changes are debounced so brief disconnects do not broadcast online/offline flaps to every contact.
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: hard
+    prompt: What actually caps concurrent WebSockets on one gateway host?
+    options:
+      - File descriptor limits and per-connection kernel and app memory
+      - The 64k ephemeral port range available on each server IP address
+      - The ALB limit of 65,535 open connections per registered target
+      - The TCP backlog queue length configured in net.core.somaxconn
+    correct: 0
+    explanation: |
+      Ephemeral ports limit outbound connections from one source IP; inbound sockets are distinguished by the client's address and port, so a server can hold millions. Real ceilings are ulimit -n, socket buffers and per-connection app state.
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Deploy causes reconnect storm
+    scenarioContext: |
+      A rolling ECS deploy kills a gateway task holding 200k connections. All clients reconnect within one second and auth plus registry writes overload.
+    prompt: What prevents this?
+    options:
+      - Scale the auth service to absorb the full reconnect surge on deploy
+      - Drain over minutes and have clients reconnect with jittered backoff
+      - Use sticky sessions on the ALB so clients rejoin the same gateway
+      - Deploy only at night when connected user counts are at their lowest
+    correct: 1
+    explanation: |
+      Gradually closing connections during a long deregistration delay, plus randomized exponential backoff on clients, spreads reconnects over time. Stickiness cannot help when the target is gone, and over-provisioning auth for a self-inflicted spike is waste.
+  - id: q03
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Message to user on another node
+    scenarioContext: |
+      Alice is on gateway-3 and Bob on gateway-17. Alice's message arrives at gateway-3, which has no socket for Bob.
+    prompt: How should gateway-3 deliver it?
+    options:
+      - Broadcast every message to all gateways and let each one filter it
+      - Force Bob to reconnect to gateway-3 via an ALB routing rule change
+      - Look up Bob's node in the registry and publish to that node's topic
+      - Write it to DynamoDB and let gateway-17 poll for new messages each second
+    correct: 2
+    explanation: |
+      A session registry maps user_id to gateway, and per-node channels (Redis Pub/Sub, Kafka) deliver only where needed. Broadcasting to every node scales cost with node count, and polling adds a second of latency per message.
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Messages out of order
+    scenarioContext: |
+      Messages are sorted by the client's sent_at timestamp. One user's phone clock is 3 minutes fast and their replies appear above the messages they answer.
+    prompt: What is the correct fix?
+    options:
+      - Sync client clocks with NTP before the app sends any chat message
+      - Sort by the arrival time recorded at the gateway that received it
+      - Reject client messages whose timestamp skews more than 30 seconds
+      - Assign a server-side per-channel sequence number on message accept
+    correct: 3
+    explanation: |
+      A sequence assigned by the server that owns the channel gives a single total order independent of clocks. Gateway arrival time still differs across gateways with their own clocks, and NTP on phones cannot be enforced.
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Which DynamoDB key design fits a message history table?
+    options:
+      - Partition key channel_id, sort key a time-ordered message_id value
+      - Partition key message_id, with channel_id held in a GSI for queries
+      - Partition key sender_id, sort key the channel_id plus a timestamp
+      - Partition key date bucket, sort key channel_id joined to message_id
+    correct: 0
+    explanation: |
+      History is read as "latest N in channel X" and paginated backwards, which a channel partition with a sortable ID serves in one Query. A date-bucket key creates a hot partition for today, and sender-keyed data cannot read a channel.
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Mega-channel hot partition
+    scenarioContext: |
+      A 500k-member announcement channel takes thousands of writes and reads per second, throttling its single DynamoDB partition key.
+    prompt: What is the best mitigation?
+    options:
+      - Turn on DynamoDB adaptive capacity and wait for it to rebalance
+      - Bucket the key as channel_id#time_window to spread hot traffic
+      - Increase the table's provisioned WCU by ten times for that table
+      - Move the channel's message history to an Aurora PostgreSQL table
+    correct: 1
+    explanation: |
+      Adding a time bucket (or shard suffix) splits one hot key across partitions while keeping range reads within a bucket. Adaptive capacity cannot exceed per-partition limits for a single key, and table-wide WCU does not reach that partition.
+  - id: q07
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Gap after airplane mode
+    scenarioContext: |
+      A user loses network for 40 minutes. On reconnect they see new messages but miss everything sent while offline.
+    prompt: What should reconnect do?
+    options:
+      - Replay all undelivered push notifications in the order they arrived
+      - Reload the latest 50 messages per channel and drop older history
+      - Query each channel for messages with seq above the client's last_ack
+      - Ask each sender's client to resend messages it never saw acknowledged
+    correct: 2
+    explanation: |
+      The client stores the last acknowledged sequence per channel and pulls the exact gap, which is cheap and complete. Push notifications are best-effort and collapsible, and a fixed latest-50 page silently loses anything beyond it.
+  - id: q08
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Presence flapping storm
+    scenarioContext: |
+      Mobile users on flaky networks toggle online and offline every few seconds, sending presence updates to every contact and spiking Pub/Sub traffic.
+    prompt: What design stops the flapping?
+    options:
+      - Send presence changes only through APNs and FCM pushes to contacts
+      - Disable presence for mobile clients and show only desktop status
+      - Batch all presence events into one global broadcast every minute
+      - Use heartbeat TTLs and delay offline events behind a grace period
+    correct: 3
+    explanation: |
+      A TTL refreshed by heartbeats plus a 30-60 second grace before emitting offline absorbs brief drops, and only real transitions fan out. A global batch still broadcasts to everyone, and push channels are the wrong transport for presence.
+  - id: q09
+    kind: mcq
+    difficulty: hard
+    prompt: Why switch large channels from per-recipient writes to a shared log?
+    options:
+      - Per-member inbox copies multiply storage and write cost by group size
+      - DynamoDB rejects batch writes when a group exceeds 1,000 members
+      - Shared logs avoid the need for per-member delivery receipt tracking
+      - Redis Pub/Sub cannot route messages to more than 10k subscribers
+    correct: 0
+    explanation: |
+      Small groups can afford inbox fan-out, but a 100k-member channel would write 100k copies per message. Storing once per channel and tracking each reader's cursor keeps writes O(1), though read receipts become per-member cursors rather than disappearing.
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Duplicate messages on retry
+    scenarioContext: |
+      Clients retry sends after a timeout. The server had persisted the first attempt, so recipients see the same message twice.
+    prompt: What is the standard fix?
+    options:
+      - Increase the client send timeout to 30 seconds to cut retries down
+      - Client-generated message ID with a conditional write on the server
+      - Deduplicate on the receiving client by comparing message body text
+      - Use SQS FIFO queues for sending, relying on 5-minute deduplication
+    correct: 1
+    explanation: |
+      A client UUID per message lets the server do an idempotent conditional put and return the existing sequence on a retry. Text comparison drops legitimate repeats like "ok", and longer timeouts reduce but never eliminate retries.
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: What role should APNs/FCM push play for an offline chat user?
+    options:
+      - The authoritative delivery channel that carries the full message body
+      - A backup store that holds messages until the client reconnects again
+      - A wake-up hint; the app then syncs from the server by cursor fetch
+      - An ordering service that sequences messages for offline devices
+    correct: 2
+    explanation: |
+      Push is best-effort, can be collapsed or dropped, and has payload limits, so it should only prompt the client to sync. The server's message store plus last_ack_seq remains the source of truth for what was delivered.
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Stale registry after crash
+    scenarioContext: |
+      A gateway crashes without cleanup. The registry still maps 150k users to the dead node, so their messages vanish into its Pub/Sub channel.
+    prompt: How should the registry be designed?
+    options:
+      - Make registry entries permanent and clean them up nightly by cron
+      - Have the ALB notify the registry when a target health check fails
+      - Store the registry inside each gateway's memory with no shared copy
+      - Give entries TTLs refreshed by heartbeats, then fall back to storage
+    correct: 3
+    explanation: |
+      TTL-backed entries expire soon after the node stops refreshing, and undeliverable messages remain in durable storage for catch-up on reconnect. ALB health hooks are not a delivery mechanism, and nightly cleanup leaves hours of black-holed messages.
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Picking the load balancer
+    scenarioContext: |
+      The team is putting WebSocket gateways on ECS behind AWS and wants TLS termination plus long-lived upgrades with 10-minute idle chats.
+    prompt: What setup works best?
+    options:
+      - ALB with a raised idle timeout and app-level ping frames every 30s
+      - Classic Load Balancer in TCP mode with proxy protocol switched on
+      - CloudFront in front of ECS tasks with WebSocket caching turned off
+      - Route 53 weighted records pointing straight at each ECS task's IP
+    correct: 0
+    explanation: |
+      ALB supports WebSocket upgrades natively; raising the idle timeout and sending pings keeps quiet sockets alive through NATs and proxies. Classic LB is legacy, and DNS to task IPs breaks on every task replacement.
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: |
+      Each WebSocket uses about 40 KB (kernel buffers plus session state). How many GB of RAM does a gateway need for 500,000 connections?
+    answer: 20
+    unit: GB
+    tolerance: 0.1
+    explanation: |
+      500,000 × 40 KB = 20,000,000 KB ≈ 20 GB. Memory, not ports, sets the per-node connection cap, so this sizes instance type and the fleet count before any headroom for deploy drains.
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: |
+      50M concurrent users send presence heartbeats every 30 seconds. How many heartbeat writes per second must the presence store absorb?
+    answer: 1666667
+    unit: writes/s
+    tolerance: 0.1
+    explanation: |
+      50,000,000 / 30 ≈ 1.67M writes per second. That load is why presence often lives in sharded in-memory stores with TTLs, and why lengthening the interval or piggybacking on gateway pings matters.
+  - id: q16
+    kind: mcq
+    difficulty: standard
+    prompt: Why is a Snowflake-style ID useful as a chat message sort key?
+    options:
+      - It guarantees strict gap-free ordering within every single channel
+      - It is globally unique and roughly time-ordered without coordination
+      - It encodes the channel ID so that DynamoDB can hash it more evenly
+      - It is shorter than a UUID, which makes encrypted payloads smaller
+    correct: 1
+    explanation: |
+      Timestamp plus worker plus sequence bits give unique, k-sorted IDs from any node. They are not gap-free or strictly ordered across workers, so channels needing exact order still use a per-channel sequence.

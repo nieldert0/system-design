@@ -1,0 +1,279 @@
+id: ch-02
+title: Storage Types and Relational Stores
+recap:
+  - title: Block, file, and object fit different access paths
+    summary: EBS gives one host low-latency block I/O, EFS gives many hosts a shared POSIX tree, and S3 gives whole-object HTTP access at near-unlimited scale. Choose by access pattern and sharing model, not by cost alone.
+  - title: Snapshot isolation is not serializable
+    summary: Snapshot isolation prevents dirty and non-repeatable reads but still allows write skew, where two transactions read overlapping data and write disjoint rows. Invariants across rows need SERIALIZABLE or explicit locks.
+  - title: Indexes follow the leftmost prefix
+    summary: A composite B-Tree index on (a, b, c) serves filters on a, a+b, or a+b+c, and a range on b stops c from being used for seeking. A covering index answers the query without touching the heap.
+  - title: Replication lag is a product decision
+    summary: Async replicas are cheap and fast but stale, semi-sync bounds loss to one acknowledged replica, and read-your-writes needs session pinning or LSN checks. Failover on async replication can lose acknowledged writes.
+  - title: Shard keys decide your hotspots forever
+    summary: Federation splits by function, sharding splits one table by key. A poor key creates hot shards and cross-shard joins, and resharding is costly, so pick high-cardinality keys aligned with the dominant query.
+
+questions:
+  - id: q01
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: On-call doctors all go off
+    scenarioContext: >
+      A hospital app on PostgreSQL REPEATABLE READ (snapshot isolation) lets a doctor go
+      off call if at least one other doctor is on call. Two doctors click at the same time.
+    prompt: Why did both transactions commit and leave zero doctors on call?
+    options:
+      - Write skew; both read one snapshot and updated different rows
+      - Lost update; the second commit overwrote the first doctor's row
+      - Phantom read; a new doctor row appeared between the read and write
+      - Dirty read; each saw the other's uncommitted off-call change first
+    correct: 0
+    explanation: >
+      Both transactions read the same two on-call rows and each updated a different row, so no
+      write-write conflict was detected. That is write skew, allowed by snapshot isolation;
+      SERIALIZABLE (SSI) or SELECT ... FOR UPDATE on the checked rows prevents it. It is not a lost
+      update because the rows written are disjoint.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: An index exists on (tenant_id, created_at, status). Which query cannot seek on it efficiently?
+    options:
+      - WHERE tenant_id = 7 AND created_at > now() - interval '1 day'
+      - WHERE status = 'open' AND created_at > now() - interval '1 day'
+      - WHERE tenant_id = 7 AND created_at = '2024-01-01' AND status = 'open'
+      - WHERE tenant_id = 7 ORDER BY created_at DESC LIMIT 20 for one tenant
+    correct: 1
+    explanation: >
+      Without the leading column tenant_id, the B-Tree has no ordered entry point, so the planner
+      must scan the whole index or table. The ORDER BY option still uses the index because the
+      equality on tenant_id leaves rows sorted by created_at.
+
+  - id: q03
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Table grows while rows don't
+    scenarioContext: >
+      A PostgreSQL jobs table holds a steady 200 K rows but its size grew from 2 GB to 60 GB.
+      An analytics session has held a transaction open for 3 days.
+    prompt: What is the root cause of the growth?
+    options:
+      - Autovacuum is disabled by default on tables under a million rows
+      - TOAST storage for the jobs payload column never gets compacted
+      - The open transaction pins xmin so vacuum can't reclaim rows
+      - B-Tree page splits on the primary key leave pages half empty
+    correct: 2
+    explanation: >
+      MVCC keeps old row versions until no transaction could still see them. A 3-day open
+      transaction holds back the xmin horizon, so dead tuples from constant updates pile up. Killing
+      it lets vacuum reclaim space; page splits cause modest bloat, not 30×.
+
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      An RDS PostgreSQL instance allows 5,000 connections. 120 Lambda-backed API
+      containers each open a 50-connection pool during a burst. How many connections over the limit are requested?
+    answer: 1000
+    unit: connections
+    tolerance: 0
+    explanation: >
+      120 × 50 = 6,000 requested, minus 5,000 allowed, leaves 1,000 refused. Each Postgres
+      connection is a process with its own memory, so the fix is RDS Proxy or PgBouncer multiplexing
+      many clients onto a small pool, not raising max_connections.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Why does an LSM-tree engine beat a B-Tree engine on a write-heavy ingest workload?
+    options:
+      - It updates pages in place, avoiding the cost of a write-ahead log
+      - It turns random writes into sequential appends and compactions
+      - It never rewrites data, so its write amplification is always 1×
+      - It keeps all keys in memory, so writes never reach the disk at all
+    correct: 1
+    explanation: >
+      LSM trees buffer writes in a memtable and flush sorted runs sequentially, which suits
+      write-heavy loads on disks and SSDs. Compaction still rewrites data, often 10× or more, so the
+      win is sequential batching, not zero write amplification.
+
+  - id: q06
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Orders lost on failover
+    scenarioContext: >
+      A self-managed MySQL primary with async replication crashed. The replica was promoted,
+      and customers with confirmation emails now have no order rows.
+    prompt: What explains the missing confirmed orders?
+    options:
+      - The binlog was in ROW format, which skips multi-statement transactions
+      - The replica applied transactions out of order and rolled some back
+      - The application cached order IDs and reused them after the promotion
+      - Commits were acknowledged before the replica received them, then lost
+    correct: 3
+    explanation: >
+      Async replication acknowledges commits on the primary alone, so writes still in flight are
+      lost if it dies. Semi-sync replication or Multi-AZ synchronous storage closes the window at the
+      cost of commit latency; ROW-format binlogs replicate transactions correctly.
+
+  - id: q07
+    kind: mcq
+    difficulty: hard
+    prompt: Which access pattern is the poorest fit for Amazon EFS compared with EBS gp3?
+    options:
+      - A single-host OLTP database doing small random synced writes
+      - A fleet of web servers reading shared templates and static config
+      - Many containers across AZs writing logs into separate directories
+      - A CI farm sharing a build cache that dozens of runners read at once
+    correct: 0
+    explanation: >
+      EFS is a network filesystem with per-operation latency higher than local block storage,
+      which hurts a database issuing many small fsyncs. EBS attaches to one instance with lower,
+      steadier latency; EFS shines when many hosts need the same POSIX tree.
+
+  - id: q08
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Celebrity hotspot shard
+    scenarioContext: >
+      A social app shards posts by user_id hash across 16 MySQL shards. One celebrity's
+      posts and likes saturate a single shard while the rest idle.
+    prompt: What is the most targeted mitigation?
+    options:
+      - Reshard from 16 to 64 shards using the same user_id hash function
+      - Switch to range sharding on user_id so neighbouring users co-locate
+      - Salt the hot key's writes with a suffix and cache its reads
+      - Move every like count into a separate federated database by feature
+    correct: 2
+    explanation: >
+      More shards with the same key still send one user_id to one shard, so the hotspot moves but
+      survives. Salting the hot key spreads its writes, and caching absorbs fan-in reads; range
+      sharding makes hot spots worse by clustering adjacent keys.
+
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A table has 500 M rows of 200 bytes each and grows 1 M rows/day. The team keeps one primary
+      and two replicas. How much raw storage do the row data use across all copies today, in GB?
+    answer: 300
+    unit: GB
+    tolerance: 0
+    explanation: >
+      500 M × 200 B = 100 GB per copy, times 3 copies = 300 GB, before indexes and MVCC overhead.
+      Indexes often add 30–100% more, which is why storage sizing starts from rows but budgets well
+      above them.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Read replica shows old balance
+    scenarioContext: >
+      A wallet app writes a transfer to Aurora's writer, then reads the balance from the reader
+      endpoint in the same HTTP request. Users sometimes see the old balance.
+    prompt: What is the best fix that keeps reads offloaded for most traffic?
+    options:
+      - Move to Aurora Global Database so every reader becomes synchronous
+      - Route that user's reads to the writer briefly after writes
+      - Raise the reader instance class so it applies the redo log faster
+      - Wrap the write and the replica read in one SERIALIZABLE transaction
+    correct: 1
+    explanation: >
+      Aurora replicas usually lag tens of milliseconds, enough to break read-your-writes in the same
+      request. Pinning only recent writers to the writer fixes the bug while other reads stay on
+      replicas; bigger readers shrink the lag but cannot remove it.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: When is a covering index the decisive optimisation?
+    options:
+      - When the table is write-heavy and each extra index slows inserts
+      - When the table is small enough to fit entirely in the buffer pool
+      - When the predicate column has very low cardinality like a boolean
+      - When a hot query reads few columns but scans many matching rows
+    correct: 3
+    explanation: >
+      A covering index includes every column the query needs, so the engine skips a heap lookup per
+      matching row. With many matches that saves thousands of random reads; on a write-heavy table
+      the extra index costs more than it saves.
+
+  - id: q12
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Cross-shard report times out
+    scenarioContext: >
+      After sharding orders by customer_id, a finance report joining orders to products by
+      product_id now times out, scanning all 32 shards.
+    prompt: What is the sound architectural fix?
+    options:
+      - Re-shard orders by product_id so the finance report becomes local
+      - Raise the statement timeout and parallelise the 32-shard scatter
+      - Add a global secondary index on product_id in every single shard
+      - Stream orders via CDC into a warehouse built for analytical joins
+    correct: 3
+    explanation: >
+      The shard key serves the OLTP access path; re-sharding for one report breaks customer-local
+      reads. Streaming changes into a columnar warehouse such as Redshift separates analytics from
+      OLTP, whereas a bigger timeout just hides an ever-growing scatter-gather.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: Which anomaly can still occur under READ COMMITTED but not REPEATABLE READ in PostgreSQL?
+    options:
+      - Reading a row twice in one transaction and getting two values
+      - A dirty read of a row another session has not yet committed
+      - Write skew between two transactions checking a shared invariant
+      - A deadlock between two sessions updating the same two rows
+    correct: 0
+    explanation: >
+      READ COMMITTED takes a fresh snapshot per statement, so the same row can change between reads.
+      REPEATABLE READ uses one snapshot for the transaction, which blocks that but still allows write
+      skew; PostgreSQL never allows dirty reads at any level.
+
+  - id: q14
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: S3 used as a shared disk
+    scenarioContext: >
+      A team mounts an S3 bucket with a FUSE driver so 20 workers can append to one shared
+      CSV file. Rows go missing.
+    prompt: What is the underlying cause?
+    options:
+      - S3 offers only eventual consistency for overwrites of the same key
+      - S3 objects are immutable, so each append is a whole-object rewrite
+      - The FUSE driver caches directory listings and hides new objects
+      - S3 throttles PUTs above 3,500 per second on a single key prefix
+    correct: 1
+    explanation: >
+      An "append" through FUSE downloads, modifies, and re-uploads the whole object, so concurrent
+      writers race and the last PUT wins. S3 has been strongly read-after-write consistent since 2020,
+      so this is a concurrency problem, not a consistency one.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: Why choose vertical federation (DB per domain) before horizontal sharding?
+    options:
+      - Federation removes the need for any cross-domain consistency logic
+      - Federation scales a single hot table past a single node's limits
+      - Federation is simpler, splitting load without changing table keys
+      - Federation gives each tenant a database with isolated performance
+    correct: 2
+    explanation: >
+      Splitting users, orders, and catalog into separate databases spreads load with no re-keying of
+      tables. It does not help when one table alone outgrows a node, and it adds cross-domain joins
+      and consistency work rather than removing it.
+
+  - id: q16
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      An EBS gp3 volume provides 3,000 IOPS baseline. A database issues 16 KiB random reads.
+      What throughput does that baseline support, in MiB/s (round to 1 decimal)?
+    answer: 46.9
+    unit: MiB/s
+    tolerance: 0.1
+    explanation: >
+      3,000 × 16 KiB = 48,000 KiB/s ÷ 1,024 ≈ 46.9 MiB/s. Small random I/O is IOPS-bound long before
+      the 125 MiB/s throughput baseline, so provision IOPS for OLTP rather than throughput.

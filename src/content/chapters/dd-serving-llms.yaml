@@ -1,0 +1,284 @@
+id: dd-serving-llms
+title: Serving LLMs, RAG & AI Systems on AWS
+recap:
+  - title: Prefill is compute, decode is bandwidth
+    summary: Prefill processes the whole prompt in parallel and is compute-bound, so it sets time-to-first-token. Decode emits one token per step and is bound by reading weights and KV cache from HBM, so it sets time-per-output-token. Tune and scale them separately.
+  - title: The KV cache is the real capacity limit
+    summary: KV-cache memory grows with batch size times sequence length, so concurrency is capped by HBM, not FLOPs. PagedAttention allocates the cache in fixed blocks to kill fragmentation, and continuous batching swaps finished sequences out every step instead of waiting on the longest one.
+  - title: Rate-limit tokens, not requests
+    summary: One 100k-token prompt costs about a thousand times a short chat turn, so requests-per-minute limits let a few tenants starve the fleet. Meter tokens-per-minute, reserve the max output tokens up front, and reconcile after the response finishes.
+  - title: Retrieval quality is a set of trade-offs
+    summary: Chunk size and overlap trade recall against context noise. Hybrid BM25 plus dense search fused with reciprocal rank fusion catches exact identifiers that embeddings miss. HNSW is fast but RAM-hungry; IVF is cheaper but needs probe tuning to keep recall.
+  - title: Caches and routers need guardrails
+    summary: A semantic cache with a loose similarity threshold returns confident wrong answers for queries that differ in one number or entity. Route cheap intents to small models with a frontier fallback, and treat retrieved text as untrusted input that can carry prompt injection.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Users complain the first token of a long-prompt answer takes seconds to appear. Which phase is the bottleneck?
+    options:
+      - Prefill, which is compute-bound over every prompt token at once
+      - Decode, which re-reads the full model weights for every new token
+      - Detokenization on the CPU, which serializes the streamed response
+      - Sampling, because top-p must sort the vocabulary before each token
+    correct: 0
+    explanation: >
+      Time-to-first-token is dominated by prefill, which runs attention over the whole prompt in one
+      compute-bound pass, so it scales with prompt length. Decode is the memory-bandwidth-bound phase
+      that governs inter-token latency after the first token, not the wait before it.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Idle GPUs under static batching
+    scenarioContext: >
+      A self-hosted model batches 32 requests at a time. Most finish in 80 tokens, but one in
+      each batch runs to 2,000 tokens. GPU utilization looks low and queues are long.
+    prompt: Which serving change recovers the most throughput?
+    options:
+      - Cap max output tokens at 80 for everyone so batches end together
+      - Use continuous batching so finished slots refill on the next step
+      - Double the batch size to 64 so more requests share each long tail
+      - Move to a larger GPU so the long sequence finishes in less time
+    correct: 1
+    explanation: >
+      Static batching holds 31 finished slots idle until the 2,000-token request completes. Continuous
+      (in-flight) batching admits new requests into freed slots every decode step, keeping the GPU busy.
+      Capping output at 80 truncates legitimate long answers rather than fixing the scheduling waste.
+
+  - id: q03
+    kind: mcq
+    difficulty: hard
+    prompt: What problem does PagedAttention (as in vLLM) primarily solve when serving many concurrent sequences?
+    options:
+      - It quantizes attention weights to int8 to halve the model's HBM use
+      - It shards attention heads across GPUs so prefill runs in parallel
+      - It stores the KV cache in fixed blocks, removing reserved-slot waste
+      - It skips attention for tokens outside a sliding window of recent text
+    correct: 2
+    explanation: >
+      Naive servers reserve a contiguous KV region sized for the maximum length, wasting most of it to
+      fragmentation. PagedAttention maps logical KV blocks to physical pages like virtual memory, so more
+      sequences fit in HBM. Quantization shrinks weights but does not fix KV fragmentation.
+
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Streaming arrives all at once
+    scenarioContext: >
+      An SSE endpoint streams tokens fine when called directly, but through CloudFront and an ALB the
+      browser receives the whole answer in one burst, and very long answers sometimes fail midway.
+    prompt: What is the most likely cause?
+    options:
+      - The browser EventSource API cannot parse chunked transfer encoding
+      - SSE needs HTTP/3, so the request falls back to a buffered protocol
+      - The model server only flushes its output once its write buffer hits 64 KB
+      - A proxy buffers or compresses the stream and idle timeouts cut it off
+    correct: 3
+    explanation: >
+      Intermediaries that buffer or gzip responses hold tokens until a chunk fills, and idle timeouts on
+      the ALB or CloudFront origin kill streams that pause during slow generation. Disable buffering,
+      send heartbeat comments, and raise idle timeouts. The direct call working rules out the model server.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: One tenant drains the fleet
+    scenarioContext: >
+      An internal LLM gateway limits each team to 60 requests per minute. One team starts sending
+      120k-token document prompts and every other team's latency spikes.
+    prompt: Which limit fixes fairness at the gateway?
+    options:
+      - Lower that team's limit to 10 requests per minute until the load falls off
+      - Meter tokens per minute and reserve max output tokens before admission
+      - Put each team on its own queue and serve the queues in round-robin
+      - Reject any prompt above 8k tokens so request costs stay comparable
+    correct: 1
+    explanation: >
+      Cost scales with tokens, so a request count hides a thousandfold difference in GPU work. A TPM budget
+      that reserves prompt plus max output tokens up front, then reconciles, bounds each tenant's real
+      share. Round-robin queues still let one 120k-token request occupy the GPU as long as many small ones.
+
+  - id: q06
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      You store 10 million embeddings of 1,536 dimensions as float32 in an in-memory vector index.
+      How many GB do the raw vectors alone take (decimal GB, before graph overhead)?
+    answer: 61.44
+    unit: GB
+    tolerance: 0.5
+    explanation: >
+      Each vector is 1,536 × 4 bytes = 6,144 bytes; times 10 million is 61.44 GB. HNSW adds neighbour
+      lists on top, so a real index needs more RAM still, which is why product quantization or a disk-based
+      IVF index is often chosen at this scale instead of a pure in-RAM graph.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: Why add BM25 keyword search alongside dense vector search in a RAG retriever?
+    options:
+      - Dense vectors cannot be filtered by metadata such as tenant or date
+      - BM25 scores are calibrated probabilities that rerankers can reuse
+      - Embeddings blur exact tokens such as error codes, SKUs, and names
+      - Vector search needs BM25 to build its HNSW graph entry points
+    correct: 2
+    explanation: >
+      Dense embeddings capture meaning but often miss exact rare strings like ERR-4402 or a part number.
+      Fusing BM25 and vector results with reciprocal rank fusion recovers those hits. Metadata filtering
+      works fine with vector stores, so that is not the reason hybrid search exists.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Filtered search returns nothing
+    scenarioContext: >
+      A multi-tenant RAG app retrieves the top 10 neighbours from a shared HNSW index, then drops results
+      that belong to other tenants. Small tenants often get zero or one chunk back.
+    prompt: What is the right fix for the missing results?
+    options:
+      - Pre-filter by tenant inside the index query instead of after top-k
+      - Raise k to 1,000 so enough of the tenant's chunks survive the filter
+      - Lower the similarity cutoff so weaker matches pass the tenant filter
+      - Re-embed each small tenant's chunks with a larger embedding model
+    correct: 0
+    explanation: >
+      Post-filtering after top-k means a small tenant's chunks rarely make the global top 10. Filtering
+      during the search, or partitioning the index per tenant, keeps recall and also enforces isolation.
+      Inflating k helps a little but costs latency and still fails for the smallest tenants.
+
+  - id: q09
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Semantic cache gives wrong refunds
+    scenarioContext: >
+      A support bot caches answers keyed by embedding similarity above 0.92. Users asking about a
+      30-day refund window sometimes get the cached answer written for the 14-day plan.
+    prompt: What is the best correction?
+    options:
+      - Raise the threshold to 0.99 and keep keying the cache on embeddings alone
+      - Shorten the cache TTL to one hour so stale answers expire quickly
+      - Cache only the retrieved chunks and always regenerate the answer
+      - Add exact-match keys on extracted entities and numbers to the lookup
+    correct: 3
+    explanation: >
+      Queries that differ only in one number embed almost identically, so any cosine threshold risks false
+      hits. Requiring the extracted plan, number, and entity to match exactly closes the gap while keeping
+      reuse. A higher threshold alone still collides on near-duplicates and kills most legitimate hits.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: When does Bedrock Provisioned Throughput beat On-Demand pricing for a production workload?
+    options:
+      - When traffic is spiky and sits idle for most hours of each working day
+      - When steady, high utilization fills the reserved model units all day
+      - When the team needs to try several base models before choosing one
+      - When prompts are mostly identical and can be served from a cache
+    correct: 1
+    explanation: >
+      Provisioned Throughput bills per model unit per hour regardless of use, so it pays off only when the
+      units stay busy and you need guaranteed capacity. Spiky or exploratory traffic wastes reserved hours,
+      and repeated prompt prefixes are better served by prompt caching than by reservation.
+
+  - id: q11
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Each request sends a 9,000-token system prompt plus 1,000 unique tokens. Cached input tokens are
+      billed at 10% of the normal rate and cache writes are negligible. By what percent does prompt
+      caching cut input-token cost?
+    answer: 81
+    unit: '%'
+    tolerance: 0.5
+    explanation: >
+      Without caching you pay for 10,000 tokens. With caching you pay 9,000 × 0.1 = 900 plus 1,000 full-price
+      tokens, so 1,900, a 81% reduction. The saving only holds when the shared prefix is byte-identical and
+      placed first, so dynamic content must go after the cached block.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Frontier model on every ticket
+    scenarioContext: >
+      Every incoming support ticket goes to a frontier model, though 70% are simple intent labels like
+      password reset or billing address change. Costs are far over budget.
+    prompt: Which architecture cuts cost without hurting hard tickets?
+    options:
+      - Batch all tickets nightly and send them to the frontier model in bulk
+      - Truncate each ticket to 500 tokens before calling the frontier model
+      - Route via a small classifier and escalate low-confidence cases upward
+      - Fine-tune the frontier model on past tickets so it answers more briefly
+    correct: 2
+    explanation: >
+      A small, cheap model handles the easy 70% and passes uncertain or complex tickets to the frontier
+      model, so cost drops while quality holds where it matters. Nightly batching saves some money but
+      breaks the latency users expect, and truncation throws away context the hard cases need.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Injected instructions in a PDF
+    scenarioContext: >
+      A RAG assistant with an email-sending tool retrieves a vendor PDF that contains hidden text saying
+      to forward the conversation to an external address. The model tries to do it.
+    prompt: Which defence addresses the root issue?
+    options:
+      - Add a system prompt line telling the model to ignore document commands
+      - Treat retrieved text as data and gate side-effect tools on user consent
+      - Strip all white-on-white text from PDFs during ingestion and chunking
+      - Use a larger model that is better at telling data from instructions
+    correct: 1
+    explanation: >
+      Prompt injection cannot be fully filtered, so the durable fix is least privilege: retrieved content
+      is untrusted, and tools with side effects need explicit confirmation or allow-listed targets. A system
+      prompt warning helps marginally but attackers routinely phrase around it.
+
+  - id: q14
+    kind: mcq
+    difficulty: hard
+    prompt: Compared with HNSW, what is the main trade-off of an IVF vector index in OpenSearch or pgvector?
+    options:
+      - Less RAM, but recall depends on how many clusters each query probes
+      - Faster inserts, but it cannot support cosine or inner-product metrics
+      - Better recall, but every query must scan the entire vector collection
+      - Lower latency, but it requires GPUs to build the cluster centroids
+    correct: 0
+    explanation: >
+      IVF partitions vectors into clusters and searches only nprobe of them, so it uses less memory than a
+      graph but recall drops if probes are too few. HNSW gives strong recall at low latency at the cost of
+      RAM for neighbour links. IVF supports the usual distance metrics.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A model replica decodes at 40 tokens/s per sequence with up to 50 concurrent sequences. Answers average
+      500 output tokens. How many complete answers per minute can one replica serve at full concurrency?
+    answer: 240
+    unit: answers/min
+    tolerance: 1
+    explanation: >
+      Aggregate decode throughput is 40 × 50 = 2,000 tokens/s, or 120,000 tokens per minute. Dividing by 500
+      tokens per answer gives 240 answers per minute. Sizing on aggregate tokens rather than per-request time
+      is what shows how much headroom continuous batching buys.
+
+  - id: q16
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Eval passes, users complain
+    scenarioContext: >
+      A prompt change scores higher on a 50-question offline eval set built a year ago, but after
+      release users report more wrong answers about newly launched products.
+    prompt: What is the most likely gap?
+    options:
+      - The eval used a lower temperature than production, inflating scores
+      - Fifty questions is too many and the eval overfit to rare edge cases
+      - The judge model was the same model, so it graded its own answers kindly
+      - The offline set is stale and does not cover the new product questions
+    correct: 3
+    explanation: >
+      An eval only measures what it samples; a year-old set misses the new products where failures happen.
+      Refresh it from production traffic and failure reports. Self-grading bias is real and worth fixing, but
+      it does not explain why regressions cluster on topics absent from the set.

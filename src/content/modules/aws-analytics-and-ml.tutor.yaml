@@ -1,0 +1,473 @@
+module: aws-analytics-and-ml
+
+subskills:
+  - id: kinesis-and-streaming
+    title: Kinesis, Firehose and MSK
+    intro: 'A Kinesis Data Streams shard takes 1 MB/s or 1,000 records/s of writes and serves 2 MB/s of reads shared by all consumers, or 2 MB/s per consumer with Enhanced Fan-Out. The partition key picks the shard, so a skewed key creates a hot shard; data is retained 1–365 days for replay. Firehose is managed, buffered near-real-time delivery to S3, Redshift or OpenSearch with no replay; MSK is managed Kafka for teams that need the Kafka ecosystem.'
+  - id: s3-datalake-glue-athena
+    title: S3 data lake, Glue and Athena
+    intro: 'Lay data out in S3 partitioned by query filters (dt=, region=) and store it as compressed columnar Parquet or ORC, which often cuts bytes scanned 5–10× or more. Glue crawlers and the Data Catalog hold table schemas and Glue jobs run Spark ETL; Athena runs serverless Trino SQL over S3 and bills per TB scanned. Lake Formation adds central table-, column- and row-level permissions.'
+  - id: warehouse-and-hadoop
+    title: Redshift vs EMR
+    intro: 'Redshift is a columnar MPP warehouse: the distribution key decides which node holds each row (co-locate join keys to avoid shuffles) and the sort key lets scans skip blocks. RA3 nodes separate compute from managed storage, and Spectrum queries S3 directly. EMR runs managed Spark, Hadoop or Trino clusters; keep data in S3 (not HDFS) so clusters are disposable and use Spot for task nodes.'
+  - id: search-and-realtime-analytics
+    title: OpenSearch and Flink
+    intro: 'OpenSearch builds an inverted index for full-text search and log analytics; size shards around 10–50 GB and move older indices to warm, UltraWarm or cold tiers to cut cost. Managed Service for Apache Flink runs stateful stream processing with event-time windows, exactly-once state checkpoints and late-data handling. OpenSearch answers queries over indexed data; Flink computes results continuously as events arrive.'
+  - id: ml-serving-sagemaker
+    title: SageMaker training and inference
+    intro: 'Real-Time Endpoints keep instances warm for low-latency, steady traffic; Serverless Inference scales to zero for intermittent traffic that tolerates cold starts. Async Inference queues large payloads or long jobs (up to an hour) and can scale to zero; Batch Transform scores whole datasets offline. Feature Store keeps online and offline features consistent, and Model Monitor flags data and prediction drift.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [kinesis-and-streaming]
+    prompt: 'You just need clickstream events landed in S3 as files every minute or so, with no custom consumers. Which service?'
+    options:
+      - 'Kinesis Data Streams with a Lambda'
+      - 'Amazon Data Firehose to S3'
+      - 'Amazon MSK with a Connect sink'
+      - 'SQS with a batch-writing worker'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [s3-datalake-glue-athena]
+    prompt: 'Athena queries over 50 TB of gzipped JSON logs are slow and expensive. Most queries filter one day. What helps most?'
+    options:
+      - 'Switch the files to uncompressed CSV'
+      - 'Run the queries from a bigger client'
+      - 'Partition by date and convert to Parquet'
+      - 'Move the logs to S3 Glacier Deep Archive'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [warehouse-and-hadoop]
+    prompt: 'Two large Redshift tables are joined on customer_id and the query plan shows heavy data redistribution. What fixes it?'
+    options:
+      - 'Use customer_id as the DISTKEY on both tables'
+      - 'Add a secondary B-tree index on customer_id'
+      - 'Set DISTSTYLE ALL on both of the large tables'
+      - 'Raise the table vacuum frequency to hourly'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [ml-serving-sagemaker, search-and-realtime-analytics]
+    prompt: 'A document model takes 8 minutes per 500 MB PDF, and requests arrive a few times per hour. Which inference option fits?'
+    options:
+      - 'A Real-Time Endpoint kept running all day'
+      - 'Serverless Inference with a high memory size'
+      - 'Async Inference that scales to zero when idle'
+      - 'A Flink job calling the model per record'
+    correct: 2
+
+probes:
+  # --- kinesis-and-streaming ---
+  - id: kin-1
+    subskill: kinesis-and-streaming
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Producers write 12,000 records/s at 2 KB each. How many Kinesis shards do you need for the write side?'
+    answer: 24
+    unit: 'shards'
+    tolerance: 0.05
+    misconceptions:
+      - min: 11
+        max: 13
+        tag: record-limit-only
+        followUp:
+          prompt: '12,000 × 2 KB is how many MB/s, against a 1 MB/s per-shard limit?'
+          options:
+            - '24 MB/s, so bytes bind'
+            - '12 MB/s, so records bind'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Compute both limits. Which one needs more shards?'
+      options:
+        - 'The 1 MB/s byte limit'
+        - 'The 1,000 rec/s limit'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'You provisioned 24 shards, yet one shard throttles while others idle. Partition key is country. What is wrong?'
+      options:
+        - 'One big country maps to one hot shard; use a higher-cardinality key'
+        - 'Kinesis needs a power-of-two shard count to balance evenly'
+      correct: 0
+      explanation: 'Throughput per key is capped by its shard. Use a high-cardinality key (user ID) or add a random suffix and aggregate downstream.'
+    microExplanation: 'Bytes: 12,000 × 2 KB = 24 MB/s ÷ 1 MB/s = 24 shards. Records: 12,000 ÷ 1,000 = 12. Take the larger: 24.'
+
+  - id: kin-2
+    subskill: kinesis-and-streaming
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Five consumer apps read the same stream, and each now sees rising GetRecords latency. Why does Enhanced Fan-Out help?'
+    options:
+      - text: 'It raises the write limit of each shard'
+        misconceptionTag: efo-writes
+        followUp:
+          prompt: 'Is the bottleneck here on the write or read side?'
+          options:
+            - 'The read side'
+            - 'The write side'
+          correct: 0
+      - text: 'Each consumer gets its own 2 MB/s pipe'
+      - text: 'It keeps records for longer in the stream'
+        misconceptionTag: efo-retention
+        followUp:
+          prompt: 'Does retention change read throughput?'
+          options:
+            - 'No, it does not'
+            - 'Yes, it raises it'
+          correct: 0
+    correct: 1
+    microExplanation: 'Without EFO, all consumers share 2 MB/s per shard and poll limits. EFO pushes data to each registered consumer with a dedicated 2 MB/s per shard.'
+
+  # --- s3-datalake-glue-athena ---
+  - id: lake-1
+    subskill: s3-datalake-glue-athena
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A query scans 4 TB of raw JSON at $5 per TB. Converting to Parquet and reading only 3 of 30 columns cuts bytes scanned 20×. What does the query cost now, in dollars?'
+    answer: 1
+    unit: 'USD'
+    tolerance: 0.1
+    misconceptions:
+      - min: 19
+        max: 21
+        tag: unchanged-cost
+        followUp:
+          prompt: 'Athena bills on bytes scanned. Did bytes scanned change?'
+          options:
+            - 'Yes, they fell 20×'
+            - 'No, they stayed the same'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'New scan size is 4 TB ÷ 20. Multiply by what?'
+      options:
+        - '$5 per TB'
+        - 'Number of columns'
+      correct: 0
+    microExplanation: '4 TB × $5 = $20 before. 4 TB ÷ 20 = 0.2 TB × $5 = $1 after. Columnar format plus partition pruning is the biggest Athena cost lever.'
+
+  - id: lake-2
+    subskill: s3-datalake-glue-athena
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "We partitioned by user_id so each user''s data is quick to find." The lake has 50M users and analysts filter by date.'
+    options:
+      - text: 'Partitioning cannot be used with Parquet'
+        misconceptionTag: parquet-no-partition
+        followUp:
+          prompt: 'Are Hive-style partitions independent of file format?'
+          options:
+            - 'Yes, any format works'
+            - 'No, only CSV works'
+          correct: 0
+      - text: 'Millions of tiny partitions, and no date pruning'
+      - text: 'user_id should be stored as a string field'
+        misconceptionTag: type-quibble
+        followUp:
+          prompt: 'Would a string user_id fix the partition count?'
+          options:
+            - 'No, still 50M partitions'
+            - 'Yes, it would fix it'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone suggests partitioning by date down to the minute for faster queries. What is the catch?'
+      options:
+        - 'Too many small files and partitions slow planning and listing'
+        - 'Athena refuses any partition column named with a minute'
+      correct: 0
+      explanation: 'Over-partitioning creates small files and huge partition counts. Aim for files of ~128 MB–1 GB and partitions that match common filters.'
+    microExplanation: 'Partition on low-to-moderate cardinality columns that queries filter on (date, region). A high-cardinality key creates small files and never prunes date filters.'
+
+  # --- warehouse-and-hadoop ---
+  - id: wh-1
+    subskill: warehouse-and-hadoop
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A nightly Spark job runs 3 hours on EMR. The cluster sits idle the other 21 hours. What is the cost-efficient pattern?'
+    options:
+      - text: 'Keep a long-lived cluster with data in HDFS'
+        misconceptionTag: persistent-hdfs
+        followUp:
+          prompt: 'What do you pay for during the 21 idle hours?'
+          options:
+            - 'Every node, doing nothing'
+            - 'Nothing at all'
+          correct: 0
+      - text: 'Transient cluster on S3 data, Spot task nodes'
+      - text: 'Load all raw data into Redshift and run Spark there'
+        misconceptionTag: spark-in-redshift
+        followUp:
+          prompt: 'Does Redshift run arbitrary Spark jobs?'
+          options:
+            - 'No, it runs SQL'
+            - 'Yes, natively'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Spot nodes get reclaimed mid-job. Should core nodes also be Spot to save more?'
+      options:
+        - 'Risky: core nodes hold HDFS and state; keep them On-Demand'
+        - 'Yes: Spot reclaims never affect a running Spark job'
+      correct: 0
+      explanation: 'Task nodes are compute-only and safe to lose; core nodes store HDFS blocks and shuffle data, so losing them can fail the job.'
+    microExplanation: 'With S3 as the store, EMR clusters become disposable: start, run, terminate. Spot task nodes cut compute cost because losing them only re-runs tasks.'
+
+  - id: wh-2
+    subskill: warehouse-and-hadoop
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'Redshift holds 2 years of hot data; analysts sometimes need 7 years of history that sits in S3 Parquet. What avoids loading it all?'
+    options:
+      - text: 'Redshift Spectrum external tables over S3'
+      - text: 'COPY all seven years into the cluster'
+        misconceptionTag: copy-everything
+        followUp:
+          prompt: 'What happens to storage cost for rarely-queried years?'
+          options:
+            - 'It grows for little use'
+            - 'It stays the same'
+          correct: 0
+      - text: 'A larger sort key on the main fact table'
+        misconceptionTag: sortkey-scope
+        followUp:
+          prompt: 'Can a sort key read data outside the cluster?'
+          options:
+            - 'No, only stored data'
+            - 'Yes, any S3 data'
+          correct: 0
+    correct: 0
+    microExplanation: 'Spectrum queries S3 data through the Glue Data Catalog and joins it with local tables. RA3 further decouples storage from compute for data that is loaded.'
+
+  # --- search-and-realtime-analytics ---
+  - id: srch-1
+    subskill: search-and-realtime-analytics
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You keep 90 days of logs in OpenSearch, but only the last 7 days are queried often. How do you cut cost without deleting data?'
+    options:
+      - text: 'Add more replicas to the old indices'
+        misconceptionTag: replicas-cost
+        followUp:
+          prompt: 'Do extra replicas add or remove storage?'
+          options:
+            - 'They add storage'
+            - 'They remove storage'
+          correct: 0
+      - text: 'Move old indices to UltraWarm or cold'
+      - text: 'Merge all 90 days into one large index'
+        misconceptionTag: one-index
+        followUp:
+          prompt: 'Can one huge index age out or tier by day?'
+          options:
+            - 'No, it is all or nothing'
+            - 'Yes, per document'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A team wants OpenSearch as the primary store for orders because search is fast. What is the risk?'
+      options:
+        - 'It lacks transactions and is a derived index; keep a source of truth'
+        - 'OpenSearch cannot store documents larger than a single kilobyte'
+      correct: 0
+      explanation: 'Treat OpenSearch as a rebuildable index fed from a durable store such as DynamoDB or RDS via streams.'
+    microExplanation: 'Use time-based indices with Index State Management: hot nodes for recent data, UltraWarm (S3-backed) and cold for older data, then delete.'
+
+  - id: srch-2
+    subskill: search-and-realtime-analytics
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A Flink job counts purchases per 1-minute event-time window. Mobile events can arrive 3 minutes late. What happens with no allowed lateness?'
+    options:
+      - text: 'Late events are dropped from closed windows'
+      - text: 'Flink pauses the job until late events arrive'
+        misconceptionTag: flink-blocks
+        followUp:
+          prompt: 'Do watermarks let a stream wait forever?'
+          options:
+            - 'No, they advance time'
+            - 'Yes, they block'
+          correct: 0
+      - text: 'Late events go to the next open window'
+        misconceptionTag: shift-window
+        followUp:
+          prompt: 'Does event time change when an event is late?'
+          options:
+            - 'No, it stays fixed'
+            - 'Yes, it shifts'
+          correct: 0
+    correct: 0
+    microExplanation: 'Watermarks close windows; events behind the watermark are late. Configure allowed lateness or a side output to keep them instead of dropping them.'
+
+  # --- ml-serving-sagemaker ---
+  - id: ml-1
+    subskill: ml-serving-sagemaker
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A fraud model must score every card payment in under 50 ms, 24/7, at a steady 2,000 req/s. Which option?'
+    options:
+      - text: 'Serverless Inference to save idle cost'
+        misconceptionTag: serverless-latency
+        followUp:
+          prompt: 'Is traffic here ever idle?'
+          options:
+            - 'No, it is steady'
+            - 'Yes, often idle'
+          correct: 0
+      - text: 'Real-Time Endpoint with autoscaling'
+      - text: 'Batch Transform job run each hour'
+        misconceptionTag: batch-online
+        followUp:
+          prompt: 'Can an hourly batch answer a live payment?'
+          options:
+            - 'No, it is offline'
+            - 'Yes, it is live'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Offline accuracy is great, but production accuracy drifts down over months. What is missing?'
+      options:
+        - 'Model Monitor on input and prediction drift, plus retraining'
+        - 'A larger instance type for the real-time endpoint'
+      correct: 0
+      explanation: 'Drift comes from changing data, not compute. Monitor feature distributions and labels, and use Feature Store so training and serving compute features identically.'
+    microExplanation: 'Steady, latency-critical traffic wants warm Real-Time Endpoints. Serverless suits spiky traffic that tolerates cold starts; Batch Transform suits offline scoring.'
+
+  - id: ml-2
+    subskill: ml-serving-sagemaker
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does a Feature Store reduce training/serving skew?'
+    options:
+      - text: 'It trains models faster on bigger GPUs'
+        misconceptionTag: fs-compute
+        followUp:
+          prompt: 'Is skew about speed or feature mismatch?'
+          options:
+            - 'Feature mismatch'
+            - 'Training speed'
+          correct: 0
+      - text: 'One feature definition feeds both paths'
+      - text: 'It caches the model outputs for reuse'
+        misconceptionTag: fs-cache
+        followUp:
+          prompt: 'Does it store features or predictions?'
+          options:
+            - 'Features'
+            - 'Predictions'
+          correct: 0
+    correct: 1
+    microExplanation: 'The offline store serves training and the online store serves inference from the same feature pipeline, so the model sees identical feature logic in both.'
+
+teachIt:
+  kinesis-and-streaming:
+    prompt: 'Explain how you size a Kinesis stream and when you would use Firehose instead.'
+    rubric:
+      - 'Shards = max(MB/s ÷ 1, records/s ÷ 1,000) for writes'
+      - 'Partition key must spread load to avoid hot shards'
+      - 'Firehose for managed delivery to S3/Redshift, no replay'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Size by the tighter of the byte and record limits, and pick a high-cardinality key."'
+        - '"Size by records only, since the byte limit never binds for small events."'
+      correct: 1
+      explanation: 'At 2 KB per record the 1 MB/s limit binds before 1,000 records/s; check both.'
+  s3-datalake-glue-athena:
+    prompt: 'Explain how to lay out an S3 data lake so Athena stays fast and cheap.'
+    rubric:
+      - 'Columnar, compressed Parquet or ORC'
+      - 'Partition by common filters like date; avoid tiny files'
+      - 'Glue Catalog holds schemas; Athena bills per TB scanned'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Partition by date, store Parquet, and Athena scans only the columns and days you ask for."'
+        - '"Partition by user ID so lookups are fast; Athena bills per query, not per byte."'
+      correct: 1
+      explanation: 'Athena bills per byte scanned, and high-cardinality partitions create small files and no date pruning.'
+  warehouse-and-hadoop:
+    prompt: 'Explain when you choose Redshift and when you choose EMR.'
+    rubric:
+      - 'Redshift: SQL warehouse, DISTKEY and SORTKEY tuning'
+      - 'EMR: Spark/Hadoop jobs on transient clusters over S3'
+      - 'Spectrum or RA3 to keep cold data in S3'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Redshift for BI SQL with good keys; EMR for transient Spark jobs reading S3."'
+        - '"EMR clusters should store everything in HDFS and stay up forever for durability."'
+      correct: 1
+      explanation: 'HDFS on a cluster is not durable storage; S3 is, and it lets clusters be disposable.'
+  search-and-realtime-analytics:
+    prompt: 'Explain how OpenSearch and Flink differ in a real-time analytics design.'
+    rubric:
+      - 'OpenSearch indexes data for search and ad hoc queries'
+      - 'Flink computes stateful windowed results as events arrive'
+      - 'Tier old OpenSearch data; handle late data in Flink'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Flink keeps running counts per window; OpenSearch serves searches over indexed events."'
+        - '"OpenSearch replaces Flink because it computes windows as events stream in."'
+      correct: 1
+      explanation: 'OpenSearch answers queries over indexed data; it does not run continuous stateful stream jobs.'
+  ml-serving-sagemaker:
+    prompt: 'Explain how you pick a SageMaker inference option.'
+    rubric:
+      - 'Real-Time for steady low-latency traffic'
+      - 'Serverless for spiky traffic tolerant of cold starts'
+      - 'Async for large or long jobs; Batch Transform for offline'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Steady and latency-critical gets Real-Time; huge slow payloads go to Async."'
+        - '"Batch Transform is best for live checkout scoring since it is the cheapest."'
+      correct: 1
+      explanation: 'Batch Transform is offline; it cannot answer a live request.'
+
+capstone:
+  title: 'Clickstream analytics platform from Day 0 to Day N'
+  scenario: 'A retail site emits 20,000 click events/s at 1 KB each. Day 0 needs raw events in S3 for analysts; Day N needs real-time dashboards, BI on 7 years of history and live product recommendations.'
+  subskills:
+    [
+      kinesis-and-streaming,
+      s3-datalake-glue-athena,
+      warehouse-and-hadoop,
+      search-and-realtime-analytics,
+      ml-serving-sagemaker,
+    ]
+  stages:
+    - type: numeric
+      prompt: 'How many Kinesis Data Streams shards does the write side need at 20,000 events/s of 1 KB?'
+      answer: 20
+      unit: 'shards'
+      tolerance: 0.1
+      explanation: '20,000 × 1 KB = 20 MB/s ÷ 1 MB/s = 20; records 20,000 ÷ 1,000 = 20. Both give 20.'
+    - type: choice
+      prompt: 'Analysts query by day and run heavy Athena scans. How should Firehose write to S3?'
+      options:
+        - 'Parquet, partitioned by date'
+        - 'Raw JSON, one file per event'
+        - 'CSV, partitioned by user ID'
+      correct: 0
+      explanation: 'Firehose can convert to Parquet and use date prefixes, so Athena prunes partitions and reads few columns.'
+    - type: choice
+      prompt: 'Day N: recommendations must return in 30 ms on every product page. How do you serve the model?'
+      options:
+        - 'Async Inference with an SNS reply'
+        - 'Real-Time Endpoint with autoscaling'
+        - 'Nightly Batch Transform output only'
+      correct: 1
+      explanation: 'Synchronous, latency-critical, steady traffic needs warm Real-Time Endpoints; Async and Batch are not interactive.'

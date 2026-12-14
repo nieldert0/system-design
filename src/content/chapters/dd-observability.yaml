@@ -1,0 +1,283 @@
+id: dd-observability
+title: Observability, SLOs & Postmortems
+recap:
+  - title: SLI, SLO, SLA are three different promises
+    summary: An SLI is the measured ratio of good events, an SLO is the internal target for it, and an SLA is the contractual promise with penalties. Set the SLA looser than the SLO so you breach your own target long before you owe customers money.
+  - title: The error budget is the SLO turned into spendable failure
+    summary: A 99.9% SLO allows 0.1% bad events, which is 43.2 minutes per 30 days or 100k failed requests out of 100M. Spending it on releases is fine; burning it fast is what should page someone.
+  - title: Page on burn rate, not on causes
+    summary: Multi-window burn-rate alerts (for example 14.4x over both 1h and 5m) fire when users are actually hurting and reset fast once it stops. CPU or memory thresholds page on causes that often have no user impact at all.
+  - title: Cardinality and sampling decide the bill
+    summary: Every unique label combination is a new time series, so user_id or request_id as a metric label explodes storage. Put identifiers in logs and traces, and use tail-based sampling to keep every error and slow trace while dropping boring ones.
+  - title: Blameless postmortems fix systems
+    summary: A good postmortem finds the contributing factors that let a normal human action cause an outage, such as missing guardrails, and turns them into owned, tracked action items. Blaming one engineer hides those factors and stops people reporting the next near miss.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Which statement correctly separates an SLI, an SLO, and an SLA?
+    options:
+      - SLI is the measured good-event ratio, SLO the internal target, SLA the contract
+      - SLI is the uptime target, SLO the dashboard metric, SLA the on-call rotation policy
+      - SLA is the internal target, SLO the contract, SLI the alert threshold on it
+      - SLO and SLA are the same number; the SLI is the error budget left this month
+    correct: 0
+    explanation: >
+      The SLI is what you measure (good requests / valid requests), the SLO is the target you
+      hold yourself to, and the SLA is the external contract with credits attached. Swapping SLO
+      and SLA is the common trap: the SLA should be looser so you notice an SLO breach first.
+
+  - id: q02
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A service has a 99.95% availability SLO measured over a 30-day window. How many minutes
+      of full downtime does the error budget allow?
+    answer: 21.6
+    unit: minutes
+    tolerance: 0.1
+    explanation: >
+      30 days is 43,200 minutes, and the budget is 0.05% of that: 43,200 × 0.0005 = 21.6 minutes.
+      Halving the allowed failure from 99.9% (43.2 min) to 99.95% halves the budget, which is why
+      each extra nine roughly needs automated rollback rather than human response.
+
+  - id: q03
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A 30-day error budget is being consumed at a steady 10x burn rate. How many hours until
+      the whole budget is exhausted?
+    answer: 72
+    unit: hours
+    tolerance: 0.5
+    explanation: >
+      A 1x burn rate spends the budget in exactly the window, 720 hours. At 10x it lasts 720 / 10 = 72
+      hours, so a ticket-level alert is fine; at 14.4x it would be gone in 50 hours and 2% of it
+      disappears every hour, which is why 14.4x over 1h is the classic paging threshold.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Pager fatigue on a checkout API
+    scenarioContext: >
+      On-call is paged several times a week for CPU above 85% on checkout hosts. Most pages
+      show no error or latency change, yet a real outage last month paged nobody for 20 minutes.
+    prompt: What alerting change best fixes both problems?
+    options:
+      - Raise the CPU threshold to 95% and require it to hold for 15 minutes
+      - Page on SLO burn rate over a long and a short window, e.g. 14.4x for 1h and 5m
+      - Page on any single 5xx response so no real outage can ever go unnoticed
+      - Add memory, disk, and GC-pause alerts next to CPU so more causes are covered
+    correct: 1
+    explanation: >
+      Burn-rate alerts page on user-visible symptoms: the long window proves budget is really
+      being spent, and the short window makes the alert stop as soon as recovery begins. Tuning the
+      CPU threshold still pages on causes with no impact and still misses outages that are not CPU-bound.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Which pairing of a monitoring method and what it fits best is correct?
+    options:
+      - USE for request-driven services, RED for disks, queues, caches and thread pools
+      - RED for queues only, USE for HTTP endpoints and any user-facing latency
+      - RED for request-driven services, USE for resources like CPU, disks, pools
+      - RED and USE measure the same signals, so choose either one per team
+    correct: 2
+    explanation: >
+      RED (rate, errors, duration) describes how a service treats its callers, so it suits APIs.
+      USE (utilization, saturation, errors) describes a resource, such as a disk, a connection pool,
+      or a queue. Swapping them gives you CPU graphs for an API and latency graphs for a disk.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Metrics bill quadrupled overnight
+    scenarioContext: >
+      A developer added a user_id label to the http_request_duration histogram so support can
+      look up slow users. The service has 2M active users and 12 histogram buckets.
+    prompt: Why did the metrics backend fall over, and what is the right fix?
+    options:
+      - Histograms are expensive; swap it for a summary and keep the user_id label
+      - Scrapes now run too often; raise the scrape interval from 15s to 60s
+      - The label is fine, but the bucket count is too high; drop to 4 buckets
+      - Each user_id makes new series; drop it and put user_id in logs and traces
+    correct: 3
+    explanation: >
+      Series count is the product of label values, so 2M users × 12 buckets × routes means tens of
+      millions of series. Unbounded IDs belong in logs or trace attributes, which are indexed per
+      event. Fewer buckets or slower scrapes shrink cost a little but leave the explosion in place.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Traces miss every bad request
+    scenarioContext: >
+      A team samples 1% of traces at the edge (head-based). During incidents the few 5xx and
+      slow p99 requests they need are almost never in the sample.
+    prompt: Which approach keeps storage low and still captures the interesting traces?
+    options:
+      - Tail-based sampling in a collector that keeps all errors and slow traces
+      - Raise head sampling to 50% so the rare failures are more likely to be kept
+      - Sample by user_id hash so each user's whole session is always recorded
+      - Log full request bodies for every 5xx and drop tracing on those routes
+    correct: 0
+    explanation: >
+      Head sampling decides before the outcome is known, so rare failures are dropped at the
+      sampling rate. Tail sampling buffers spans until the trace completes and keeps every error and
+      slow one plus a small baseline. Raising head sampling to 50% costs 50x storage and still drops half.
+
+  - id: q08
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A system serves 20,000 requests/s and each full trace is 10 KB. With 1% head-based sampling,
+      how much trace data is stored per day, in GB (decimal, 1 GB = 10^9 bytes)?
+    answer: 172.8
+    unit: GB/day
+    tolerance: 1
+    explanation: >
+      20,000 × 86,400 = 1.728B requests/day; 1% is 17.28M traces; × 10 KB = 172.8 GB/day.
+      At 100% it would be 17.28 TB/day, which is why sampling is mandatory, and why tail-based
+      rules matter: they spend that budget on the traces that explain incidents.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Why emit logs as structured JSON that carries the trace ID?
+    options:
+      - JSON compresses far better than plain text, so log storage gets cheaper
+      - Fields become queryable and every log line joins to its distributed trace
+      - The trace ID lets the logging agent drop duplicates before they are shipped
+      - Structured logs replace metrics, so you can remove the metrics pipeline
+    correct: 1
+    explanation: >
+      Structured fields let you filter on route, status, or tenant without regexes, and a shared trace
+      ID lets you jump from a slow span to every log line it produced across services. JSON is not
+      smaller than text, and logs do not replace metrics, which stay cheap to aggregate.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Retry storm during a sale
+    scenarioContext: >
+      During a flash sale an order service's latency climbs past its timeout. Clients retry, the
+      queue grows, and every request now fails, including cheap health and payment calls.
+    prompt: Which design keeps the most valuable traffic succeeding?
+    options:
+      - Scale the instance count out by 3x as soon as the p99 latency doubles
+      - Raise the client timeout so fewer requests fail and trigger retries
+      - Shed by priority with adaptive concurrency and drop requests that queue long
+      - Put all requests in one larger FIFO queue so nothing is dropped at all
+    correct: 2
+    explanation: >
+      Under overload a FIFO queue serves requests whose callers already gave up. Priority shedding plus
+      an adaptive concurrency limit (or CoDel-style queue-time drops) rejects cheap-to-reject work fast
+      and keeps payments flowing. Autoscaling helps later but takes minutes the retry storm does not give you.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: The postmortem names a person
+    scenarioContext: >
+      An engineer ran a migration script against production instead of staging. The draft
+      postmortem's root cause reads "engineer error" and the action item is "be more careful".
+    prompt: What should the review change?
+    options:
+      - Keep the finding but drop the name, since the root cause was correctly found
+      - Add a second engineer to approve every script, with no further changes
+      - Revoke the engineer's production access until they finish more training
+      - Ask why prod was reachable that easily and track guardrails as owned fixes
+    correct: 3
+    explanation: >
+      Blameless review treats the mistake as the start: why did one command hit prod, why was there
+      no prompt, dry run, or separate credential? Those factors become owned, dated action items.
+      Removing the name alone keeps "be careful" as the fix, which prevents nothing next time.
+
+  - id: q12
+    kind: mcq
+    difficulty: hard
+    prompt: Why do burn-rate alerts use a short window (like 5m) alongside a long one (like 1h)?
+    options:
+      - The short window lets the alert reset quickly once the burn has stopped
+      - The short window alone pages faster, so the long window is just a backup
+      - Two windows halve the false-positive rate on CPU and memory signals too
+      - The long window covers weekends while the short window covers business hours
+    correct: 0
+    explanation: >
+      The long window proves a real share of budget is gone, so blips don't page. Without the short
+      window the alert keeps firing for up to an hour after a fix, burying the next signal. A short
+      window alone would page on every brief spike, which is exactly what the long one prevents.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Green SLO, angry users
+    scenarioContext: >
+      The availability SLI counts non-5xx responses at the load balancer. Users report a broken
+      checkout, but the dashboard shows 99.99% and no alert fired.
+    prompt: What is the most likely flaw?
+    options:
+      - The SLO target is too strict, so small dips get averaged away
+      - The SLI misses failures like 200s with error bodies or client-side errors
+      - The load balancer is sampling its access logs and dropping the failures
+      - The burn-rate window is too long, so the alert is still being evaluated
+    correct: 1
+    explanation: >
+      An SLI is only as good as its definition of good. A 200 with an error payload, a broken JS
+      bundle, or a timeout the client abandons all look healthy at the LB. Measure closer to the user,
+      for example synthetic checkout probes or client RUM, instead of tuning windows on a blind signal.
+
+  - id: q14
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Budget gone in week two
+    scenarioContext: >
+      A team has spent its whole monthly error budget by day 12 after three bad releases. Product
+      wants two more features shipped this month.
+    prompt: What does a well-run error-budget policy say happens next?
+    options:
+      - Ship the features anyway, since the budget resets at the start of next month
+      - Lower the SLO for this month so the features can still go out on schedule
+      - Freeze risky releases and put engineering time into reliability work first
+      - Keep shipping but stop paging on-call until the budget refills next month
+    correct: 2
+    explanation: >
+      The budget is an agreement: when it is spent, risky changes pause and the time goes into the
+      fixes that caused the burn, like rollout gates or tests. Lowering the SLO after the fact turns the
+      target into a number that always passes, so it stops guiding any decision.
+
+  - id: q15
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Latency SLO on averages
+    scenarioContext: >
+      A latency SLO says "mean latency under 200 ms". The mean sits at 120 ms, yet 3% of
+      requests take over 4 seconds and users complain.
+    prompt: How should the latency SLI be defined instead?
+    options:
+      - Use the median, since it ignores outliers better than the mean does
+      - Average the p99 values of each host so every host is weighed equally
+      - Lower the mean target to 100 ms so the slow requests pull it over the line
+      - Count the share of requests under a threshold, e.g. 99% within 300 ms
+    correct: 3
+    explanation: >
+      A threshold-ratio SLI (good requests under X ms / all requests) directly measures how many users
+      had a slow experience and maps onto an error budget. The median hides the slow 3% even better
+      than the mean, and averaging per-host percentiles is mathematically meaningless.
+
+  - id: q16
+    kind: mcq
+    difficulty: standard
+    prompt: What makes an adaptive concurrency limit better than a fixed rate limit for load shedding?
+    options:
+      - It tracks latency and shrinks the in-flight cap as the backend saturates
+      - It lets every request through and only sheds once the host has crashed
+      - It uses a fixed requests-per-second cap that is tuned once at launch time
+      - It moves the queue to the client so the server never has to reject work
+    correct: 0
+    explanation: >
+      Adaptive limits (like TCP Vegas or gradient algorithms) watch latency and lower the allowed
+      concurrency as queueing starts, so capacity tracks the real backend health. A fixed RPS cap goes
+      stale as soon as a dependency slows down or the code path gets more expensive.

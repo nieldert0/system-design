@@ -1,0 +1,284 @@
+id: dd-security-auth
+title: Auth, Zero-Trust & Cloud Security
+recap:
+  - title: Authorization Code + PKCE is the default flow
+    summary: Public clients like SPAs and mobile apps cannot keep a client secret, so PKCE binds the code to a one-time verifier only the real client holds. The implicit flow put tokens in the URL fragment and is deprecated in OAuth 2.1.
+  - title: ID tokens are for the client, access tokens are for APIs
+    summary: An OIDC ID token tells the client who logged in and its audience is the client itself. Resource APIs must accept only access tokens issued for their own audience, or any token minted for another app can be replayed against them.
+  - title: Stateless JWTs need short lives and rotating refresh tokens
+    summary: A JWT cannot be recalled once issued, so keep access tokens to minutes and put revocation on the refresh token. Rotate refresh tokens on every use and revoke the whole family when an old one is replayed.
+  - title: Zero trust means every hop proves its identity
+    summary: Network location is not identity. mTLS with workload identities such as SPIFFE IDs issued by SPIRE lets each service authenticate and authorize its caller, with short-lived certs that rotate automatically.
+  - title: Cloud credentials are the real prize
+    summary: SSRF against instance metadata, leaked static keys, and poisoned dependencies all aim at cloud credentials. IMDSv2, OIDC federation into STS, pinned image digests, and an SBOM close the most common paths.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: How does PKCE protect a mobile app using the OAuth authorization code flow?
+    options:
+      - It encrypts the authorization code so only the real app can decrypt it
+      - Only the app holding the original verifier can redeem an intercepted code
+      - It embeds the client secret in the app so the token endpoint can trust it
+      - It swaps the code for a token in the URL fragment, skipping the back channel
+    correct: 1
+    explanation: >
+      The app sends a hash of a random verifier with the authorize request and the raw verifier
+      at token exchange. A malicious app that intercepts the redirect gets the code but not the
+      verifier, so the exchange fails. Embedding a client secret fails because anyone can extract it.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: ID token sent to the orders API
+    scenarioContext: >
+      A SPA logs users in with OIDC and then sends the ID token as a Bearer token to the
+      orders API, which checks only the signature and expiry.
+    prompt: What is the real risk, and the fix?
+    options:
+      - None; ID tokens are signed JWTs, so they work just as well as access tokens
+      - The ID token is too large for headers; compress it before sending it
+      - The ID token lacks a refresh token; add offline_access to the scopes
+      - "The API takes tokens for any client; require access tokens with its aud"
+    correct: 3
+    explanation: >
+      An ID token's audience is the client that logged in, not the API, so an API accepting it
+      would also accept ID tokens minted for any other app on the same IdP. The API must demand an
+      access token whose aud is the API and check scopes. A valid signature alone proves only the issuer.
+
+  - id: q03
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      An app has 6M daily active users. Access tokens live 10 minutes and each user refreshes
+      continuously for 2 active hours per day. What is the average refresh QPS on the token
+      service over 24 hours (round to the nearest whole number)?
+    answer: 833
+    unit: requests/s
+    tolerance: 5
+    explanation: >
+      Two hours at one refresh per 10 minutes is 12 refreshes per user: 6M × 12 = 72M per day, and
+      72M / 86,400 ≈ 833 QPS. Halving the token life to 5 minutes halves the stolen-token window but
+      doubles this load to about 1,667 QPS, which is the real trade-off behind token lifetimes.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Fired employee keeps access
+    scenarioContext: >
+      Access tokens are stateless JWTs valid for 24 hours. A user is disabled at 09:00 but
+      keeps calling APIs until the next morning.
+    prompt: Which design gives near-instant cutoff without a DB lookup on every request?
+    options:
+      - Use 5-minute access tokens and revocable, rotating refresh tokens
+      - Keep 24-hour tokens and check every request against a user table
+      - Switch to HS256 so the server can change its key to revoke tokens
+      - Store the JWT in localStorage so logout can delete it on the client
+    correct: 0
+    explanation: >
+      Short access tokens cap exposure at minutes, and the revocation check moves to the refresh
+      endpoint, which is called rarely. A per-request DB check works but throws away statelessness. Rotating
+      an HS256 key logs out every user at once, and deleting a token client-side does not stop a thief.
+
+  - id: q05
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Same refresh token used twice
+    scenarioContext: >
+      With refresh-token rotation, the token service sees a refresh token that was already
+      exchanged an hour ago presented again from a different IP.
+    prompt: What should the token service do?
+    options:
+      - Accept it once more, since the network probably caused a client retry
+      - Issue a new token pair but flag the user account for a later review
+      - Revoke the whole token family and force the user to sign in again
+      - Reject only this request and keep the most recent refresh token valid
+    correct: 2
+    explanation: >
+      Reuse of a rotated token means two parties hold the chain, and the server cannot tell which is
+      the thief. Revoking the whole family kills both, and the real user just signs in again. Keeping
+      the newest token valid fails if the attacker was the one who redeemed it first.
+
+  - id: q06
+    kind: mcq
+    difficulty: hard
+    prompt: Why do large platforms sign JWTs with RS256 or ES256 and a JWKS endpoint instead of HS256?
+    options:
+      - Asymmetric signatures are faster to verify than HMAC on most hardware
+      - HS256 tokens cannot carry custom claims such as tenant or roles
+      - JWKS encrypts the payload so APIs cannot read claims they don't own
+      - Verifiers hold only a public key, so a leak at one API can't mint tokens
+    correct: 3
+    explanation: >
+      With HS256 every verifying service holds the signing secret, so one compromised API can forge
+      tokens for all of them. With RS256/ES256 only the IdP holds the private key, and JWKS lets
+      verifiers fetch public keys and rotate by kid. HMAC is actually faster to verify, not slower.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Flat network, one breach
+    scenarioContext: >
+      Services in a VPC trust any caller from the private subnet. An attacker who popped one
+      container now calls the payments service directly.
+    prompt: Which control best limits this lateral movement?
+    options:
+      - Move payments into its own subnet with a stricter security group rule
+      - Give each workload an mTLS identity like a SPIFFE ID and authorize per call
+      - Put an API key in every service's env vars and check it on each request
+      - Add a WAF in front of the internal load balancer to inspect east-west traffic
+    correct: 1
+    explanation: >
+      Zero trust drops "inside the network means trusted": SPIRE issues short-lived X.509 SVIDs per
+      workload, mTLS proves the caller, and policy allows only orders to call payments. A stricter
+      subnet still trusts whatever runs in it, and shared API keys leak with the first compromised container.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Image fetcher hits metadata
+    scenarioContext: >
+      A "fetch image by URL" feature on EC2 is called with http://169.254.169.254/latest/meta-data/iam/
+      and returns role credentials to the attacker.
+    prompt: Which change blocks this class of attack at the instance level?
+    options:
+      - Enforce IMDSv2 so metadata needs a session token from a PUT request
+      - Block the word "metadata" in the URL parameter with an input regex
+      - Rotate the instance role keys every hour so stolen ones expire fast
+      - Move the instance into a private subnet with no internet gateway
+    correct: 0
+    explanation: >
+      IMDSv2 requires a PUT to get a session token, then a header on each read; a simple SSRF that
+      only issues GETs cannot do that, and a hop limit of 1 stops the token leaving the host. Regex
+      filters are bypassed with redirects or decimal IPs, and hourly rotation still leaks working keys.
+
+  - id: q09
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      On EKS, pods run in their own network namespace behind the node, adding one hop. What is the
+      minimum IMDSv2 PUT response hop limit that lets pods reach metadata?
+    answer: 2
+    unit: hops
+    tolerance: 0
+    explanation: >
+      The IMDSv2 token response is sent with the configured IP TTL. With a hop limit of 1 it dies at the
+      extra pod network hop, so pods need 2. Many teams keep 1 deliberately and give pods IRSA or Pod
+      Identity credentials instead, so a pod SSRF cannot reach the node role at all.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: Which pairing of a web attack and its main defense is correct?
+    options:
+      - CSRF is stopped by HttpOnly cookies, XSS by SameSite cookies
+      - Both CSRF and XSS are stopped by serving every page over HTTPS
+      - CSRF is cut by SameSite cookies; XSS by output encoding and a CSP
+      - XSS is stopped by CSRF tokens, since they block all injected scripts
+    correct: 2
+    explanation: >
+      CSRF abuses the browser sending cookies on cross-site requests, so SameSite=Lax or Strict and
+      CSRF tokens stop it. XSS runs attacker script in your origin, so encoding and CSP prevent it, and
+      HttpOnly only limits damage by hiding the cookie. Swapping the two defenses is the classic mix-up.
+
+  - id: q11
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Two kinds of flood
+    scenarioContext: >
+      A public API on CloudFront and an ALB sees a SYN flood one day and, the next day, a
+      botnet sending valid-looking HTTPS logins at 50k requests/s.
+    prompt: How should defenses be split between the two attacks?
+    options:
+      - Use WAF rules for the SYN flood and Shield to rate-limit the login calls
+      - Autoscale the ALB targets for both, since more capacity absorbs any flood
+      - Block both with security group rules that drop traffic from bad regions
+      - Let the edge and Shield absorb L3/L4 and use WAF rate rules for L7 floods
+    correct: 3
+    explanation: >
+      SYN and UDP floods are network-layer and are absorbed by AWS edge capacity and Shield before they
+      reach you. Valid HTTPS requests pass L4 cleanly, so only L7 inspection like WAF rate-based rules,
+      bot control, or challenges can tell them apart. Autoscaling just pays the attacker's bill.
+
+  - id: q12
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A WAF rate-based rule evaluates a 5-minute window. You want to block any single IP above 20
+      login requests per second. What limit should the rule use per window?
+    answer: 6000
+    unit: requests
+    tolerance: 0
+    explanation: >
+      Rate rules count requests per key over the evaluation window: 20 req/s × 300 s = 6,000. Setting
+      it to 20 would block a normal user after 20 requests in five minutes. Bots behind NAT or rotating
+      IPs also need a lower, path-scoped rule on the login route, not only a per-IP ceiling.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Static keys in CI
+    scenarioContext: >
+      GitHub Actions deploys to AWS with a long-lived IAM user access key stored as a repo
+      secret. A compromised third-party action printed it to a public log.
+    prompt: What removes this risk at its source?
+    options:
+      - Rotate the IAM user's access key every 30 days with a scheduled job
+      - Use GitHub OIDC to assume a role via STS scoped to repo and branch
+      - Store the key in a GitHub environment that needs manual approval first
+      - Encrypt the key with KMS and decrypt it inside the workflow at run time
+    correct: 1
+    explanation: >
+      With OIDC federation the workflow gets an hour-long STS session, and the role trust policy
+      checks the token's sub claim for a specific repo and branch, so there is no stored key to leak.
+      Rotation every 30 days still leaves a stolen key valid for weeks, and KMS just moves the secret.
+
+  - id: q14
+    kind: mcq
+    difficulty: standard
+    prompt: Why deploy containers by image digest (sha256) instead of a tag like :1.4?
+    options:
+      - Digests make image pulls faster because the registry can skip auth
+      - A digest is immutable, so a re-pushed or hijacked tag can't swap the image
+      - Tags expire after 90 days in most registries, and digests never expire
+      - Digests let the scanner skip known CVEs that are listed in the SBOM
+    correct: 1
+    explanation: >
+      Tags are mutable pointers: anyone who can push, or who compromises the registry account, can move
+      :1.4 to a malicious image. A digest names exact bytes, and paired with an SBOM and signature checks
+      you know what runs. Digests do nothing for pull speed or authentication.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: In STRIDE threat modeling, which threat does mTLS between services mainly address?
+    options:
+      - Spoofing, by proving the identity of the caller on each connection
+      - Denial of service, by dropping connections without a valid cert
+      - Repudiation, by writing a signed audit log of every action taken
+      - Elevation of privilege, by granting each service an admin role
+    correct: 0
+    explanation: >
+      mTLS authenticates both ends, which is the counter to Spoofing, and its encryption also covers
+      Tampering and Information disclosure on the wire. It does not create audit records, so Repudiation
+      needs separate signed logs, and it does nothing about floods of valid, authenticated requests.
+
+  - id: q16
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Legacy SPA on implicit flow
+    scenarioContext: >
+      An older SPA uses the OAuth implicit flow and receives access tokens in the URL fragment.
+      Security asks for a migration plan.
+    prompt: What should the SPA move to?
+    options:
+      - Resource owner password grant, sending the password to the SPA itself
+      - Client credentials grant with the client secret built into the bundle
+      - Authorization code with PKCE, ideally behind a backend-for-frontend
+      - Keep implicit flow but shorten the access token lifetime to 1 minute
+    correct: 2
+    explanation: >
+      Implicit leaks tokens through history, referrers, and extensions and cannot be sender-checked,
+      so OAuth 2.1 drops it. Code + PKCE keeps tokens off the URL, and a BFF keeps them out of browser
+      JS entirely. A 1-minute token still leaks the same way, just for a shorter window.

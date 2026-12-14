@@ -1,0 +1,177 @@
+id: bonus-video-streaming
+title: Design a video streaming service
+recap:
+  - title: Uploads bypass your app servers
+    summary: Clients upload straight to S3 with presigned multipart URLs, so app servers only issue credentials and never proxy gigabytes.
+  - title: Transcoding is a parallel DAG
+    summary: Split the source at GOP boundaries and encode chunks in parallel across each resolution and codec, then stitch manifests; one serial encode per video is far too slow.
+  - title: The player picks quality, not the server
+    summary: HLS and DASH serve segments at several bitrates, and the player's ABR logic switches rungs based on measured throughput and buffer level.
+  - title: The CDN carries the bandwidth bill
+    summary: Long cache TTLs on immutable segments plus an origin shield keep origin egress small even during a viral spike.
+  - title: Live trades quality for latency
+    summary: Shorter segments and LL-HLS cut glass-to-glass delay but raise request rates and reduce encoder and cache efficiency versus VOD.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why issue presigned S3 multipart URLs for uploads instead of streaming through the API?
+    options:
+      - Clients push bytes straight to S3, so app servers never relay them
+      - Presigned URLs encrypt the video, so no server-side KMS key is needed
+      - Multipart uploads transcode each part on arrival inside S3 itself
+      - The API cannot accept files over 5 GB, so S3 is the only option
+    correct: 0
+    explanation: >
+      Presigned multipart uploads move the heavy bytes directly between client and S3, with resumable parts, while the API only signs URLs. S3 does not transcode on arrival; a separate event-driven pipeline does that work afterward.
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Transcoding queue backs up
+    scenarioContext: >
+      A 2-hour 4K upload takes 9 hours to transcode because one worker encodes each rendition sequentially end to end.
+    prompt: What change cuts time-to-publish the most?
+    options:
+      - Use a larger GPU instance so one worker encodes the file faster
+      - Split at GOP boundaries and encode chunks for all renditions in parallel
+      - Transcode only the 1080p rendition and add other rungs later on
+      - Move the encoder to Lambda so the job can scale out automatically
+    correct: 1
+    explanation: >
+      Chunking at keyframes makes each chunk independently encodable, so hundreds of workers run in parallel across resolutions. A bigger instance gives a constant-factor speedup but the job stays serial; Lambda alone hits the 15-minute limit on a 2-hour file.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Visible glitches at chunk seams
+    scenarioContext: >
+      After parallel encoding, viewers see brief stutters every 10 seconds exactly where chunks were stitched together.
+    prompt: What most likely caused the seams?
+    options:
+      - The CDN served segments out of order because of short cache TTLs
+      - The player's ABR switched bitrate at every segment boundary
+      - Chunks were cut mid-GOP, so each one started without a keyframe
+      - S3 multipart reassembly reordered the parts of the source upload
+    correct: 2
+    explanation: >
+      Encoding chunks must start on keyframes; a cut mid-GOP forces the encoder to synthesize a new reference frame and timestamps misalign at seams. ABR switches can cause a quality change, but not a stutter at a fixed 10-second cadence on every rendition.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Peak egress bandwidth
+    scenarioContext: >
+      2 million concurrent viewers at peak watch at an average of 5 Mbps.
+    prompt: What total egress bandwidth in Tbps must the CDN deliver at peak?
+    answer: 10
+    unit: Tbps
+    tolerance: 0.1
+    explanation: >
+      2M times 5 Mbps is 10 million Mbps, or 10 Tbps, which is why video lives on CDNs rather than origin. 1.25 Tbps comes from dividing by 8 for bytes, but the question asks for bits per second.
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: What does adaptive bitrate streaming rely on to switch quality mid-playback?
+    options:
+      - Aligned segments at several bitrates listed in one master manifest
+      - A server push that resends each segment when packet loss is detected
+      - A single variable-bitrate file the CDN trims on the fly per viewer
+      - A persistent WebSocket that streams frames at the client's speed
+    correct: 0
+    explanation: >
+      HLS and DASH encode each rendition into time-aligned segments, so the player can request the next segment from any rung. A single file trimmed by the CDN would require per-viewer transcoding at the edge, which defeats caching.
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Viral video floods origin
+    scenarioContext: >
+      A new upload goes viral. 400 CloudFront edge locations each miss at once, and the S3 origin sees a request spike with throttling errors.
+    prompt: What reduces origin load the most?
+    options:
+      - Shorten segment TTLs so edges re-fetch fresher copies more often
+      - Enable an origin shield so edges miss into one regional cache tier
+      - Replicate the S3 bucket to every region and use latency routing
+      - Lower the default bitrate so each segment fetched is smaller
+    correct: 1
+    explanation: >
+      An origin shield collapses misses from many edges into one regional layer, so origin sees roughly one request per segment. Cross-region replication spreads load but each edge still misses into some origin independently.
+  - id: q07
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Leaked premium links
+    scenarioContext: >
+      Paid-tier video URLs are shared on forums, and non-subscribers stream content directly from CloudFront for weeks.
+    prompt: What prevents link sharing without hurting cacheability?
+    options:
+      - Make every segment URL unique per viewer with a random suffix
+      - Serve premium video only from origin, bypassing the CDN for it
+      - Use short-lived signed URLs or cookies validated at the edge
+      - Check a Referer header at the edge to block outside websites
+    correct: 2
+    explanation: >
+      CloudFront signed cookies or URLs expire quickly and are validated at the edge while the cache key ignores the signature. Unique URLs per viewer also block sharing but turn every request into a cache miss.
+  - id: q08
+    kind: mcq
+    difficulty: hard
+    prompt: Why does low-latency live streaming cost more to run than VOD at equal viewership?
+    options:
+      - Live streams cannot be served by a CDN and must hit origin directly
+      - Live encoders must output every codec, while VOD encodes only one
+      - Live DRM licenses are priced per minute instead of per title
+      - Shorter segments raise request rates and lower encode efficiency
+    correct: 3
+    explanation: >
+      Cutting segments from 6 s to 1-2 s multiplies manifest and segment requests and gives the encoder less lookahead, raising bitrate for equal quality. Live does use CDNs; the costs come from segment size, not from bypassing caches.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Storage per upload
+    scenarioContext: >
+      A 10-minute video is stored in renditions at 0.5, 1, 2.5, 5, and 8 Mbps, plus the original at 20 Mbps.
+    prompt: About how many GB of storage does one upload need across all renditions and source?
+    answer: 2.8
+    unit: GB
+    tolerance: 0.15
+    explanation: >
+      The bitrates sum to 37 Mbps, times 600 seconds is 22,200 Mb, which divided by 8 is about 2.8 GB. The 21 GB trap forgets to convert megabits to megabytes.
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Rebuffering on mobile
+    scenarioContext: >
+      Mobile viewers on fluctuating LTE see frequent stalls. The player picks the highest rung its last segment's download speed allowed.
+    prompt: What ABR change most reduces stalls?
+    options:
+      - Always start at the highest bitrate so viewers see quality first
+      - Factor buffer level into rung choice and smooth throughput samples
+      - Increase segment length to 30 seconds to amortize request overhead
+      - Disable ABR on mobile and lock playback to the 480p rendition
+    correct: 1
+    explanation: >
+      Buffer-aware ABR steps down before the buffer drains and ignores single fast samples, which is what causes the oscillation into stalls. Locking 480p avoids stalls but wastes bandwidth for users on strong connections.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Long-tail cache misses
+    scenarioContext: >
+      Cache hit ratio is 98% for the top 1% of titles but 40% for the long tail, which makes up most of origin egress.
+    prompt: What best improves long-tail delivery cost?
+    options:
+      - Purge popular titles more often so tail titles get more cache space
+      - Transcode tail titles into more renditions so players find a match
+      - Add a tiered cache and prefetch the first segments of tail titles
+      - Lower long-tail TTLs so edges hold them only for a short while
+    correct: 2
+    explanation: >
+      A tiered cache gives tail content a larger shared layer to hit before origin, and prefetching first segments hides startup misses. Purging popular titles more often just shifts misses to the content that drives most traffic.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Why trigger the transcoding pipeline from an S3 event via a queue instead of the upload API?
+    options:
+      - S3 events are delivered exactly once, so no deduplication is needed
+      - The API cannot know the object key until the upload has completed
+      - Queues encrypt messages, which keeps video metadata PCI compliant
+      - The queue buffers bursts and retries failures independent of the API
+    correct: 3
+    explanation: >
+      A queue between S3 events and workers absorbs upload bursts and redelivers failed jobs without coupling to the API. S3 events are at-least-once, so workers must still deduplicate, which makes the exactly-once option a trap.

@@ -1,0 +1,281 @@
+id: ch-03
+title: Nonrelational Stores
+recap:
+  - title: Pick the store by the access pattern
+    summary: Key-value for lookups by ID, wide-column for huge write-heavy ordered ranges, document for nested aggregates, graph for multi-hop traversals, and search for relevance ranking. Model queries first, then the store.
+  - title: DynamoDB partitions have hard ceilings
+    summary: Each partition serves at most 1,000 WCU and 3,000 RCU, so a hot key throttles regardless of table capacity. Write sharding with suffixes and high-cardinality keys spread load; adaptive capacity only softens skew.
+  - title: Consistent hashing needs virtual nodes
+    summary: Hashing nodes onto a ring moves only about 1/N of keys when membership changes. Virtual nodes even out ownership, and bounded-load variants cap how much any node takes from hot keys.
+  - title: Search is an inverted index plus scoring
+    summary: Analyzers tokenize and normalize text into terms mapped to posting lists, and BM25 ranks matches. Mismatched analyzers at index and query time are a classic cause of missing results.
+  - title: Probabilistic structures trade accuracy for memory
+    summary: Bloom filters answer "definitely not" with tunable false positives, HyperLogLog counts distinct items in kilobytes at about 1% error, and Count-Min Sketch overestimates frequencies within bounded error.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Flash-sale throttling
+    scenarioContext: >
+      A DynamoDB on-demand table keys inventory by product_id. During a flash sale one product
+      gets 4,000 writes/s and returns ProvisionedThroughputExceeded while the table is mostly idle.
+    prompt: What is the right fix?
+    options:
+      - Switch the table to provisioned mode with 10,000 WCU configured
+      - Add a GSI on product_id so writes spread across another index
+      - Shard the hot key with a random suffix and aggregate on read
+      - Turn on DAX so the burst writes are absorbed by its write cache
+    correct: 2
+    explanation: >
+      One partition key caps at 1,000 WCU no matter what the table is provisioned for, so more
+      table capacity does not help. Suffixing (product#0..9) spreads writes over partitions; DAX is
+      write-through and caches reads only, so it does not absorb writes.
+
+  - id: q02
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A Bloom filter should hold 10 M keys at a 1% false-positive rate. Using
+      m = −n·ln(p)/(ln 2)², how many megabytes does the bit array need (1 decimal, 1 MB = 10^6 bytes)?
+    answer: 12.0
+    unit: MB
+    tolerance: 0.2
+    explanation: >
+      m = 10^7 × 4.605 / 0.4805 ≈ 95.85 M bits ≈ 11.98 MB, about 9.6 bits per key with k ≈ 7 hashes.
+      Dropping to 0.1% costs only about 4.8 more bits per key, which is why Bloom filters are a cheap
+      guard in front of disk reads in LSM stores.
+
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Nearby drivers vanish at border
+    scenarioContext: >
+      A ride app finds drivers by querying riders' 6-character geohash prefix. A rider standing
+      next to a cell edge sees no drivers, though one is 50 m away.
+    prompt: Why, and what is the standard fix?
+    options:
+      - Geohash loses precision past 6 characters; use 12-character hashes
+      - Neighbouring cells can share no prefix; also query the 8 neighbours
+      - Geohash distorts near the equator; switch to a Mercator projection
+      - The index is eventually consistent; read the drivers with strong reads
+    correct: 1
+    explanation: >
+      Points close in space can sit in cells with very different prefixes across a boundary, so a
+      prefix query misses them. Querying the cell plus its 8 neighbours, or using S2/H3 cell
+      coverings, fixes it; longer hashes make cells smaller and the edge problem worse.
+
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: Adding 1 node to a 10-node consistent hashing ring without virtual nodes risks what?
+    options:
+      - Nearly every key remaps, as with modulo-N hashing on a resize
+      - The ring must be rebuilt offline before the new node takes traffic
+      - The new node takes one arc from one neighbour, leaving load uneven
+      - Replication stops until every node agrees on the new ring version
+    correct: 2
+    explanation: >
+      With one token per node, the newcomer relieves only its successor and arc sizes vary widely.
+      Virtual nodes give each server many small arcs, so new capacity draws evenly from all nodes;
+      remapping nearly everything is the modulo-N problem consistent hashing avoids.
+
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Search misses obvious match
+    scenarioContext: >
+      An OpenSearch product index uses a stemming English analyzer. A query for "Running-Shoes"
+      sent as a term query on the text field returns nothing.
+    prompt: What is the most likely cause?
+    options:
+      - The term query skips analysis, so it never matches the stored tokens
+      - BM25 scored the document below the default minimum score threshold
+      - Hyphens are reserved operators that must be escaped in every query
+      - The index needs a refresh before newly analyzed terms become visible
+    correct: 0
+    explanation: >
+      Indexed text was lowercased, split on the hyphen, and stemmed to "run" and "shoe", but a term
+      query looks up the raw string. A match query runs the same analyzer at query time; BM25 has no
+      default minimum score that would drop a real match.
+
+  - id: q06
+    kind: mcq
+    difficulty: hard
+    prompt: Which workload is the strongest case for a graph database over DynamoDB?
+    options:
+      - Fetching a user profile and settings by user ID at 50,000 req/s
+      - Storing IoT sensor readings keyed by device and timestamp range
+      - Logging clickstream events for later batch processing in Spark
+      - Fraud rings found by variable-depth paths across shared devices
+    correct: 3
+    explanation: >
+      Variable-depth traversals (account → device → card → account) need index-free adjacency;
+      in key-value stores each hop is another round trip and the query cannot be planned. The others
+      are simple key or range lookups that DynamoDB or a time-series store handles better.
+
+  - id: q07
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A DynamoDB item is 7 KB. How many RCUs does one strongly consistent read of it consume?
+    answer: 2
+    unit: RCU
+    tolerance: 0
+    explanation: >
+      An RCU covers one strongly consistent read of up to 4 KB per second, so 7 KB rounds up to 8 KB
+      = 2 RCU. An eventually consistent read would cost half, 1 RCU, which is why default reads are
+      cheaper.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Time-series key goes hot
+    scenarioContext: >
+      Metrics are written to DynamoDB with partition key = date (YYYY-MM-DD) and sort key =
+      timestamp. Writes throttle every day despite the table having spare capacity.
+    prompt: What is the design flaw?
+    options:
+      - The sort key should be a UUID so items spread more evenly on disk
+      - All of today's writes hit one partition key, capping its throughput
+      - The table needs a TTL attribute so expired items stop using capacity
+      - DynamoDB cannot store numeric timestamps as sort keys efficiently
+    correct: 1
+    explanation: >
+      Every write that day shares one partition key, so they all land on one partition and hit its
+      1,000 WCU ceiling. Prefixing the key with a device ID or shard number spreads the load; the sort
+      key does not decide partition placement.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Why is HyperLogLog the right tool for daily unique visitors across 1 B events?
+    options:
+      - It gives an exact distinct count using a sorted set of user IDs
+      - It counts distinct items in about 12 KB with roughly 1% error
+      - It tracks each visitor's frequency so heavy users can be ranked
+      - It answers membership queries with zero false negatives per key
+    correct: 1
+    explanation: >
+      HLL estimates cardinality from leading-zero patterns of hashes, needing only kilobytes no
+      matter how many items arrive, and sketches merge across days. Frequency ranking is Count-Min
+      Sketch's job, and membership is a Bloom filter's.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Single-table GSI throttles base
+    scenarioContext: >
+      A single-table DynamoDB design adds a GSI keyed on status, where 95% of items are "ACTIVE".
+      Writes to the base table start throttling.
+    prompt: Why does the base table throttle?
+    options:
+      - The GSI copies every attribute, doubling the storage per base item
+      - Base writes are blocked while the GSI backfill is still in progress
+      - GSI reads are strongly consistent, which locks base-table partitions
+      - A hot GSI partition key throttles, back-pressuring base-table writes
+    correct: 3
+    explanation: >
+      A low-cardinality GSI key puts most items on one GSI partition, which throttles at its own
+      limit, and GSI throttling back-pressures base writes. Adding a shard suffix to the GSI key or
+      using a sparse index avoids it; GSIs only support eventual reads.
+
+  - id: q11
+    kind: mcq
+    difficulty: hard
+    prompt: Why add a bounded-load cap to consistent hashing for a cache cluster?
+    options:
+      - It forces keys to stay on the same node even after the node dies
+      - It cuts the virtual nodes needed per server down to exactly one
+      - It caps node load near the mean by spilling to the next free node
+      - It replaces the hash ring with a lookup table kept in ZooKeeper
+    correct: 2
+    explanation: >
+      Bounded loads cap each node at (1+ε) × average load, and keys that would overflow walk to the
+      next node with room. That tames hot spots that virtual nodes alone cannot fix, while keeping
+      most mappings stable when membership changes.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: S3 prefix throttling at ingest
+    scenarioContext: >
+      A log pipeline writes 12,000 PUT/s to S3, all under the key prefix logs/2024-06-01/.
+      It receives 503 SlowDown errors.
+    prompt: What change removes the throttling?
+    options:
+      - Spread writes across several prefixes so S3 can partition them
+      - Enable S3 Transfer Acceleration on the bucket for faster uploads
+      - Switch the objects to S3 Intelligent-Tiering for better scaling
+      - Use a larger multipart part size so each PUT carries more data
+    correct: 0
+    explanation: >
+      S3 supports about 3,500 PUT/s per partitioned prefix and scales by splitting prefixes, so
+      12,000 PUT/s needs at least four. Spreading keys across prefixes (hash or shard) lets S3 split;
+      Transfer Acceleration speeds long-haul uploads but not per-prefix request rates.
+
+  - id: q13
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Multipart upload costs creep
+    scenarioContext: >
+      A video service uploads 5 GB files with multipart. Failed uploads are retried from scratch,
+      and the storage bill grows though object counts don't.
+    prompt: What is accruing the cost?
+    options:
+      - S3 versioning keeps every retried object as a noncurrent version
+      - Parts from aborted uploads persist until aborted or expired
+      - The retries trigger cross-region replication for every new part
+      - Large objects default to the Standard-IA minimum storage charge
+    correct: 1
+    explanation: >
+      Parts of incomplete multipart uploads are stored and billed but do not appear as objects. A
+      lifecycle rule with AbortIncompleteMultipartUpload cleans them up; versioning would show
+      noncurrent versions in listings, so the object count would grow.
+
+  - id: q14
+    kind: mcq
+    difficulty: standard
+    prompt: Which workload fits a wide-column store like Cassandra better than a document store?
+    options:
+      - Ad hoc queries over nested product attributes chosen by the user
+      - Complex multi-document transactions updating orders and stock
+      - Heavy append-only writes read back by partition and time range
+      - Full-text relevance search across descriptions and user reviews
+    correct: 2
+    explanation: >
+      Cassandra's LSM storage and partition-plus-clustering keys make huge write volumes and ordered
+      range reads within a partition cheap. Ad hoc nested queries favour a document store, and its
+      query-first modelling punishes access patterns not designed up front.
+
+  - id: q15
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Trending counts too high
+    scenarioContext: >
+      A trending-hashtags feature uses a Count-Min Sketch with small width. Rare tags appear
+      in the top list after a viral event.
+    prompt: What causes this, and how do you reduce it?
+    options:
+      - Hash collisions inflate counts; widen the sketch to cut overestimates
+      - The sketch undercounts hot tags; add depth so they rank above rare ones
+      - Counts decay too slowly; reset the whole sketch every few seconds
+      - Rare tags are hashed twice; switch to a single hash function instead
+    correct: 0
+    explanation: >
+      Count-Min Sketch never underestimates; collisions with viral tags add to rare tags' counters.
+      Error scales with total count / width, so a wider sketch shrinks overestimates, and pairing it
+      with a heap of real candidates keeps the top list honest.
+
+  - id: q16
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A DynamoDB table must sustain 6,000 writes/s of 2.5 KB items. How many WCUs are needed?
+    answer: 18000
+    unit: WCU
+    tolerance: 0
+    explanation: >
+      One WCU writes up to 1 KB per second, so 2.5 KB rounds up to 3 WCU per write; 6,000 × 3 =
+      18,000 WCU. Trimming items under 2 KB would cut that by a third, which is why item size is a
+      first-class cost lever.

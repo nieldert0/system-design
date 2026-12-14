@@ -10,8 +10,14 @@ import {
   glossary as siteGlossary,
   type GlossaryEntry,
 } from '../src/lib/glossary.ts';
+import {
+  bookChapters as siteBookChapters,
+  bonusCaseStudySlugs as siteBonusSlugs,
+  deepDiveModules as siteDeepDives,
+} from '../src/lib/book-map.ts';
 import { studyPlan as siteStudyPlan } from '../src/lib/study-plan.ts';
 import type { TutorBank } from '../src/lib/tutor.ts';
+import type { ChapterBank } from '../src/lib/chapter-bank-schema.ts';
 import {
   checkAnswerLengths,
   checkInlineStep,
@@ -248,6 +254,25 @@ export function checkOutline(outline: OutlineSection[]): string[] {
           )
       )
   );
+}
+
+export function checkBookMap(
+  chapters: { id: string; slugs: string[] }[],
+  bonusSlugs: string[],
+  outline: OutlineSection[]
+): string[] {
+  const slugs = new Set(outline.flatMap((s) => s.modules.map((m) => m.slug)));
+  return [
+    ...chapters.flatMap((c) => [
+      ...(c.slugs.length ? [] : [`book chapter "${c.id}" has no topics`]),
+      ...c.slugs
+        .filter((s) => !slugs.has(s))
+        .map((s) => `book chapter "${c.id}" cites unknown slug "${s}"`),
+    ]),
+    ...bonusSlugs
+      .filter((s) => !slugs.has(s))
+      .map((s) => `bonus case study "${s}" is not in the outline`),
+  ];
 }
 
 export function checkStudyPlan(
@@ -561,15 +586,162 @@ export function readModules(
     });
 }
 
+// Chapter question banks (src/content/chapters/*.yaml): strict, no baseline exemptions.
+export const CHAPTER_MIN_QUESTIONS = { chapter: 14, bonus: 10 };
+export const MAX_OPTION_CHARS = 100;
+const CHOICE_KINDS = ['mcq', 'scenario', 'edge-case'];
+const CHAPTER_KINDS = [...CHOICE_KINDS, 'numeric'];
+const CHAPTER_DIFFICULTIES = ['standard', 'hard'];
+const MAX_STRICTLY_LONGEST_SHARE = 0.4;
+
+export function checkChapterBank(
+  file: string,
+  bank: ChapterBank | undefined,
+  minQuestions?: number
+): string[] {
+  if (!bank || typeof bank !== 'object')
+    return [`${file}: empty or invalid bank`];
+  const errors: string[] = [];
+  const err = (m: string) => errors.push(`${file}: ${m}`);
+  const isBonus = String(bank.id ?? '').startsWith('bonus-');
+  const min =
+    minQuestions ??
+    (isBonus ? CHAPTER_MIN_QUESTIONS.bonus : CHAPTER_MIN_QUESTIONS.chapter);
+  const minScenario = isBonus ? 3 : 4;
+
+  if (!bank.id) err('missing id');
+  if (!bank.title) err('missing title');
+  const recap = Array.isArray(bank.recap) ? bank.recap : [];
+  if (recap.length < 4)
+    err(`needs at least 4 recap items (has ${recap.length})`);
+  recap.forEach((r, i) => {
+    if (!r?.title || !r?.summary) err(`recap[${i}] needs a title and summary`);
+  });
+
+  const questions = Array.isArray(bank.questions) ? bank.questions : [];
+  if (questions.length < min)
+    err(`needs at least ${min} questions (has ${questions.length})`);
+  const numeric = questions.filter((q) => q?.kind === 'numeric').length;
+  if (numeric < 2) err(`needs at least 2 numeric questions (has ${numeric})`);
+  const scen = questions.filter(
+    (q) => q?.kind === 'scenario' || q?.kind === 'edge-case'
+  ).length;
+  if (scen < minScenario)
+    err(
+      `needs at least ${minScenario} scenario or edge-case questions (has ${scen})`
+    );
+
+  const seen = new Set<string>();
+  let choiceCount = 0;
+  let strictlyLongest = 0;
+  questions.forEach((q, i) => {
+    const where = `question ${q?.id ?? `#${i}`}`;
+    if (!q?.id) err(`questions[${i}] missing id`);
+    else if (seen.has(q.id)) err(`duplicate question id "${q.id}"`);
+    else seen.add(q.id);
+    if (!CHAPTER_KINDS.includes(q?.kind))
+      err(`${where}: invalid kind "${q?.kind}"`);
+    if (!CHAPTER_DIFFICULTIES.includes(q?.difficulty))
+      err(`${where}: difficulty must be standard or hard`);
+    const promptLen =
+      typeof q?.prompt === 'string' ? q.prompt.trim().length : 0;
+    const ctxLen =
+      typeof q?.scenarioContext === 'string'
+        ? q.scenarioContext.trim().length
+        : 0;
+    if (promptLen < 10 || promptLen + ctxLen < 25)
+      err(`${where}: prompt must be at least 25 characters`);
+    if (typeof q?.explanation !== 'string' || q.explanation.trim().length < 60)
+      err(`${where}: explanation must be at least 60 characters`);
+
+    if (q?.kind === 'numeric') {
+      if (typeof q.answer !== 'number' || !Number.isFinite(q.answer))
+        err(`${where}: numeric answer must be a finite number`);
+      if (typeof q.unit !== 'string' || !q.unit.trim())
+        err(`${where}: numeric question needs a unit`);
+      return;
+    }
+    if (!CHOICE_KINDS.includes(q?.kind)) return;
+    const options = Array.isArray(q.options) ? q.options : [];
+    if (options.length !== 4) {
+      err(`${where}: needs exactly 4 options (has ${options.length})`);
+      return;
+    }
+    const texts = options.map((o) => (typeof o === 'string' ? o.trim() : ''));
+    texts.forEach((t, j) => {
+      if (!t) err(`${where}: option ${j} is empty`);
+      else if (t.length > MAX_OPTION_CHARS)
+        err(
+          `${where}: option ${j} is ${t.length} chars (max ${MAX_OPTION_CHARS}); move the reasoning into explanation`
+        );
+    });
+    if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct > 3) {
+      err(`${where}: correct must be an integer 0..3`);
+      return;
+    }
+    const lens = texts.map((t) => t.length);
+    const right = lens[q.correct];
+    const longestWrong = Math.max(...lens.filter((_, j) => j !== q.correct));
+    const longest = Math.max(...lens);
+    const shortest = Math.min(...lens);
+    choiceCount++;
+    if (right > longestWrong) strictlyLongest++;
+    if (right > 1.25 * longestWrong && right - longestWrong >= 8)
+      err(
+        `${where}: right answer (${right} chars) is over 1.25× the longest wrong one (${longestWrong}); make options similar in length`
+      );
+    if (longest > 1.55 * shortest && longest - shortest >= 14)
+      err(
+        `${where}: option lengths spread ${shortest}..${longest} chars (max 1.55×); make options similar in length`
+      );
+  });
+  if (choiceCount && strictlyLongest / choiceCount > MAX_STRICTLY_LONGEST_SHARE)
+    err(
+      `correct answer is strictly the longest option in ${strictlyLongest}/${choiceCount} questions (max 40%); balance option lengths`
+    );
+  return errors;
+}
+
+export function readChapterBanks(
+  dir = 'src/content/chapters',
+  errors: string[] = []
+): Record<string, ChapterBank> {
+  const banks: Record<string, ChapterBank> = {};
+  let files: string[];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('.yaml'));
+  } catch {
+    return banks;
+  }
+  for (const file of files) {
+    const bank = parseYaml(
+      readFileSync(`${dir}/${file}`, 'utf8'),
+      file,
+      errors
+    );
+    if (bank !== undefined)
+      banks[file.slice(0, -'.yaml'.length)] = bank as ChapterBank;
+  }
+  return banks;
+}
+
 if (import.meta.main) {
   const ids = new Set(siteGlossary.map((e) => e.id));
   const visualKinds = readVisualKinds();
   const parseErrors: string[] = [];
   const banks = readTutorBanks(undefined, parseErrors);
   const mods = readModules(undefined, parseErrors);
+  const outlineSlugs = new Set(
+    siteOutline.flatMap((s) => s.modules.map((m) => m.slug))
+  );
   const errors = [
     ...parseErrors,
     ...checkOutline(siteOutline),
+    ...checkBookMap(
+      [...siteBookChapters, ...siteDeepDives],
+      siteBonusSlugs,
+      siteOutline
+    ),
     ...checkGlossary(siteGlossary, siteOutline),
     ...checkStudyPlan(siteStudyPlan, siteOutline),
     ...mods.flatMap((mod) => [
@@ -579,6 +751,11 @@ if (import.meta.main) {
         : []),
     ]),
   ];
+  // Every topic in the outline must have a question bank.
+  for (const slug of outlineSlugs) {
+    if (!banks[slug])
+      errors.push(`${slug}: missing question bank ${slug}.tutor.yaml`);
+  }
   // Answer-quality ratchet: modules in a baseline are skipped, and must leave it once fixed.
   for (const mod of mods) {
     const lengthErrs = [
@@ -601,14 +778,48 @@ if (import.meta.main) {
       );
   }
   for (const [slug, bank] of Object.entries(banks)) {
-    if (!mods.some((m) => m.slug === slug))
-      errors.push(`${slug}.tutor.yaml: no matching module ${slug}.md`);
-    else {
-      const mod = mods.find((m) => m.slug === slug)!;
-      if (!mod.metadata.socratic)
-        errors.push(...checkTutorBank(slug, bank, mod.body));
+    const mod = mods.find((m) => m.slug === slug);
+    if (!mod) {
+      if (!outlineSlugs.has(slug)) {
+        errors.push(`${slug}.tutor.yaml: slug "${slug}" is not in the outline`);
+      } else {
+        errors.push(...checkTutorBank(slug, bank));
+        if (!LENGTH_TELL_BASELINE.has(slug)) {
+          errors.push(...checkAnswerLengths(`${slug}.tutor.yaml`, bank));
+        }
+      }
+    } else if (!mod.metadata.socratic) {
+      errors.push(...checkTutorBank(slug, bank, mod.body));
     }
   }
+  // Dedicated chapter and bonus banks: every one must exist and pass, no exemptions.
+  const chapterBanks = readChapterBanks(undefined, errors);
+  const expected = new Map<string, number>([
+    ...siteBookChapters.map(
+      (c) => [c.id, CHAPTER_MIN_QUESTIONS.chapter] as const
+    ),
+    ...siteBonusSlugs.map(
+      (s) => [`bonus-${s}`, CHAPTER_MIN_QUESTIONS.bonus] as const
+    ),
+    ...siteDeepDives.map((d) => [d.id, CHAPTER_MIN_QUESTIONS.chapter] as const),
+  ]);
+  for (const [id, min] of expected) {
+    const bank = chapterBanks[id];
+    if (!bank) {
+      errors.push(
+        `src/content/chapters/${id}.yaml: missing chapter question bank`
+      );
+      continue;
+    }
+    if (bank.id !== id)
+      errors.push(`${id}.yaml: id "${bank.id}" must match the file name`);
+    errors.push(...checkChapterBank(`${id}.yaml`, bank, min));
+  }
+  for (const id of Object.keys(chapterBanks))
+    if (!expected.has(id))
+      errors.push(
+        `${id}.yaml: unknown chapter bank id (not a book chapter, bonus case study or deep dive)`
+      );
   if (errors.length) {
     console.error(`Content check failed:\n  ${errors.join('\n  ')}`);
     process.exit(1);

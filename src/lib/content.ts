@@ -1,6 +1,12 @@
 import type { Component } from 'svelte';
 import { parse } from 'yaml';
 import { allModules } from './outline.js';
+import {
+  extractQuestions,
+  extractRecap,
+  type DrillQuestion,
+  type RecapItem,
+} from './questions.js';
 import type { TutorBank } from './tutor.js';
 
 export type Source = {
@@ -40,16 +46,17 @@ const tutorFiles = import.meta.glob<string>(
 const path = (slug: string) => `/src/content/modules/${slug}.md`;
 const tutorPath = (slug: string) => `/src/content/modules/${slug}.tutor.yaml`;
 
-/** Slugs of modules that have a content file, used to generate the statically rendered pages. */
-export const written = new Set(
-  Object.keys(docs).map((p) => p.slice(p.lastIndexOf('/') + 1, -3))
-);
 /** Slugs of modules that have a colocated Socratic tutor bank. */
 export const socraticReady = new Set(
   Object.keys(tutorFiles).map((p) =>
     p.slice(p.lastIndexOf('/') + 1, -'.tutor.yaml'.length)
   )
 );
+/** Slugs of topics with prose or a question bank, used to generate the statically rendered pages. */
+export const written = new Set([
+  ...Object.keys(docs).map((p) => p.slice(p.lastIndexOf('/') + 1, -3)),
+  ...socraticReady,
+]);
 
 export const loadModule = async (slug: string) => {
   const load = docs[path(slug)];
@@ -75,4 +82,34 @@ export const neighbours = (slug: string) => {
   );
   const i = ready.findIndex((m) => m.slug === slug);
   return { prev: ready[i - 1], next: ready[i + 1] };
+};
+
+export type TopicQuestions = {
+  questions: DrillQuestion[];
+  recap: RecapItem[];
+  bank?: TutorBank;
+};
+
+/** A topic's drill questions from its tutor bank and frontmatter quiz. */
+export const loadTopicQuestions = async (
+  slug: string
+): Promise<TopicQuestions | undefined> => {
+  const [bank, mod] = await Promise.all([
+    loadTutorBank(slug),
+    loadModule(slug),
+  ]);
+  if (!bank && !mod) return undefined;
+  const title = findModule(slug)?.title ?? mod?.metadata.title ?? slug;
+  return {
+    questions: extractQuestions(slug, title, bank, mod?.metadata.quiz),
+    recap: extractRecap(bank),
+    bank,
+  };
+};
+
+export const loadMultipleTopicQuestions = async (
+  slugs: string[]
+): Promise<DrillQuestion[]> => {
+  const all = await Promise.all(slugs.map(loadTopicQuestions));
+  return all.flatMap((t) => t?.questions ?? []);
 };

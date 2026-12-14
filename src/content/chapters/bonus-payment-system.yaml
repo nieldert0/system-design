@@ -1,0 +1,177 @@
+id: bonus-payment-system
+title: Design a payment system
+recap:
+  - title: Money moves as ledger entries, not balance edits
+    summary: A double-entry append-only ledger records every debit with a matching credit, so balances are derived and every change is auditable.
+  - title: Idempotency keys span every hop
+    summary: The same key travels from client to API to PSP, so retries after timeouts return the original result instead of charging twice.
+  - title: A PSP timeout is an unknown, not a failure
+    summary: Mark the payment pending, query the PSP, and let reconciliation against settlement files settle the truth.
+  - title: Sagas and outboxes beat 2PC across services
+    summary: External PSPs never join a distributed transaction, so use a transactional outbox to publish events and compensating steps to undo partial work.
+  - title: Keep card data out of your systems
+    summary: Tokenize cards through the PSP's vault so raw PANs never touch your servers, shrinking PCI-DSS scope dramatically.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why do payment ledgers append entries instead of running UPDATE balance in place?
+    options:
+      - Every change is a durable, auditable entry that can be reconciled
+      - Appends avoid index maintenance, so the database runs much faster
+      - In-place updates are not supported by most relational databases
+      - Appends let each service own its own copy of account balances
+    correct: 0
+    explanation: >
+      An append-only double-entry ledger keeps the full history so any balance can be recomputed and audited against bank statements. Speed is not the main reason; an in-place UPDATE destroys the evidence needed to find and fix discrepancies.
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Double charge on retry
+    scenarioContext: >
+      A mobile client times out after 10 s and retries. The first request had succeeded at the PSP, and the customer is charged twice.
+    prompt: What prevents this end to end?
+    options:
+      - Lower the client timeout so retries happen before the PSP responds
+      - Pass a client idempotency key through the API to the PSP request
+      - Lock the user's account row for the full duration of each request
+      - Deduplicate charges with identical amounts within a 60-second window
+    correct: 1
+    explanation: >
+      A client-generated key stored by the API and forwarded to the PSP makes the retry return the first result at every layer. Amount-based dedup is tempting but blocks a customer who legitimately buys two identical items.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: PSP times out mid-charge
+    scenarioContext: >
+      Your call to the PSP times out after 30 s. You do not know whether the card was charged, and the user is waiting.
+    prompt: What should the payment service do?
+    options:
+      - Mark it failed and let the user try again with the same card
+      - Mark it successful, since most timeouts turn out to be approvals
+      - Mark it pending, query the PSP status, and reconcile if needed
+      - Immediately issue a refund in case the original charge went through
+    correct: 2
+    explanation: >
+      An unknown outcome must be recorded as pending and resolved via status lookup or settlement reconciliation. Marking it failed invites a retry that may double-charge if the original actually succeeded.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Ledger write volume
+    scenarioContext: >
+      The platform processes 50 million payments per day. Each payment writes a debit and a credit entry, plus a fee debit and credit pair.
+    prompt: What average ledger write rate in entries/s results?
+    answer: 2300
+    unit: entries/s
+    tolerance: 0.15
+    explanation: >
+      Four entries per payment is 200M a day, divided by 86,400 seconds is about 2,300 per second. 580 counts only payments, forgetting that each one produces several balanced ledger entries.
+  - id: q05
+    kind: mcq
+    difficulty: hard
+    prompt: Why do payment systems prefer a Saga with an outbox over 2PC across services?
+    options:
+      - External PSPs never join your 2PC, and 2PC blocks on coordinators
+      - Sagas guarantee isolation, so concurrent payments never interleave
+      - 2PC requires every service to share one database schema version
+      - Outboxes deliver each event exactly once without consumer dedup
+    correct: 0
+    explanation: >
+      You cannot enlist a third-party PSP in a distributed transaction, and 2PC holds locks while a coordinator is down. Sagas lack isolation, and outbox delivery is at-least-once, so consumers still need idempotency.
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Event lost after commit
+    scenarioContext: >
+      The service commits a payment row, then publishes to Kafka. The pod crashes in between, and the order service never ships.
+    prompt: What pattern removes this gap?
+    options:
+      - Publish to Kafka first, then commit the payment row to the database
+      - Write the event to an outbox table in the same DB transaction
+      - Retry the Kafka publish three times before returning the response
+      - Have the order service poll the payment table every few minutes
+    correct: 1
+    explanation: >
+      The outbox row commits atomically with the payment, and a relay publishes it later, so neither can exist without the other. Publishing first just moves the gap: the event can go out for a payment that never committed.
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Concurrent wallet withdrawals
+    scenarioContext: >
+      Two withdrawals of 80 hit a wallet holding 100 within 5 ms. Both read 100 and both pass the balance check.
+    prompt: What prevents the overdraft?
+    options:
+      - Read the balance from a cache refreshed every few milliseconds
+      - Add a nightly job that detects negative balances and claws back
+      - Use a version check or serializable transaction on the debit
+      - Rate-limit withdrawals per wallet to one request per second
+    correct: 2
+    explanation: >
+      Optimistic locking or serializable isolation makes the second debit fail its check, so only one withdrawal commits. A per-wallet rate limit narrows the window but two requests can still land within the same second.
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: How does card tokenization reduce PCI-DSS scope?
+    options:
+      - It encrypts PANs in your DB so auditors skip storage controls
+      - It moves card storage onto a separate VPC within your account
+      - It hashes the PAN so it can be compared but never be reversed
+      - Raw card numbers go to the PSP vault and you store only a token
+    correct: 3
+    explanation: >
+      With hosted fields or SDK tokenization, PANs never touch your servers, so most systems fall out of PCI scope. Encrypting PANs yourself still keeps your infrastructure fully in scope because you store and decrypt cardholder data.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Reconciliation mismatch rate
+    scenarioContext: >
+      Daily settlement has 4 million transactions. Reconciliation flags 0.05% as mismatched, and each takes an analyst 3 minutes.
+    prompt: How many analyst-hours per day does manual review need?
+    answer: 100
+    unit: hours/day
+    tolerance: 0.1
+    explanation: >
+      0.05% of 4M is 2,000 mismatches, times 3 minutes is 6,000 minutes, or 100 hours a day. The 10-hour answer slips a decimal, underestimating why automated matching rules are required.
+  - id: q10
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Ledger and PSP disagree
+    scenarioContext: >
+      The nightly PSP settlement file shows a 120 USD charge your ledger has as pending since a timeout three days ago.
+    prompt: What should reconciliation do?
+    options:
+      - Delete the pending entry and re-insert it as a fresh captured charge
+      - Post an entry moving the payment to captured and record the reason
+      - Ignore it, since the ledger is the source of truth for all money
+      - Refund the customer, since the payment state was never confirmed
+    correct: 1
+    explanation: >
+      Reconciliation appends corrective entries so the ledger matches settlement while keeping the audit trail intact. Deleting and re-inserting violates the append-only rule and erases evidence of the original timeout.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Idempotency key reused differently
+    scenarioContext: >
+      A buggy client sends the same idempotency key with a 50 USD body, then a 500 USD body after the user edits the cart.
+    prompt: How should the API respond to the second request?
+    options:
+      - Charge 500 USD, since the latest request reflects the user's intent
+      - Return the stored 50 USD result, as for any repeated key
+      - Reject it with a 422 because the body differs from the stored one
+      - Charge the 450 USD difference so the total matches the new cart
+    correct: 2
+    explanation: >
+      Storing a hash of the request body with the key lets the API detect misuse and reject mismatched reuse. Returning the stored result looks safe but silently tells the client a 500 USD order succeeded at 50.
+  - id: q12
+    kind: mcq
+    difficulty: hard
+    prompt: Why store money amounts as integer minor units rather than floats?
+    options:
+      - Floats use more storage per row than 64-bit integers do in SQL
+      - Integers sort faster, which speeds up ledger balance queries
+      - Floats cannot represent negative values needed for refunds
+      - Floats cannot exactly represent decimals, so sums drift by cents
+    correct: 3
+    explanation: >
+      Binary floating point cannot represent values like 0.10 exactly, so millions of additions accumulate rounding errors that break reconciliation. Storage size and sort speed are minor; correctness is the real reason.

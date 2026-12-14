@@ -1,0 +1,550 @@
+module: aws-storage-and-databases
+
+subskills:
+  - id: s3-architecture
+    title: S3 architecture and limits
+    intro: 'S3 is strongly read-after-write consistent and scales to at least 3,500 writes and 5,500 reads per second per partitioned prefix, so throughput grows by spreading keys across prefixes. Large objects go up in parallel multipart chunks, clients upload directly with presigned URLs, and storage classes plus lifecycle rules trade retrieval speed for price. CRR/SRR replicate new objects asynchronously.'
+  - id: block-and-file
+    title: EBS, instance store, EFS and FSx
+    intro: 'EBS is network block storage locked to one AZ: gp3 sets IOPS and throughput independently of size, io2 Block Express gives sub-millisecond latency up to 256K IOPS, and snapshots are incremental copies in S3. Instance store is fast local NVMe that is lost on stop or host failure. EFS is multi-AZ NFS shared by many clients; FSx gives Windows, Lustre, ONTAP or OpenZFS file systems.'
+  - id: rds-and-aurora
+    title: RDS and Aurora
+    intro: 'RDS Multi-AZ keeps a synchronous standby that serves no reads and takes over in about a minute; read replicas are asynchronous copies for read scaling. Aurora separates compute from a storage layer of 6 copies across 3 AZs with a 4-of-6 write quorum, so replicas share storage and lag is milliseconds. Global Database replicates across regions in under a second, and RDS Proxy pools connections against storms.'
+  - id: dynamodb-modeling
+    title: DynamoDB data modeling
+    intro: 'DynamoDB spreads items by partition key; each partition caps at 3,000 RCU and 1,000 WCU, so a hot key throttles no matter the table total. Design keys around access patterns, use a sort key for ranges, and add GSIs (eventually consistent, separately provisioned) or LSIs (same partition key, created with the table). Streams feed change events; DAX caches eventually consistent reads in microseconds.'
+  - id: elasticache-and-specialized
+    title: ElastiCache and purpose-built databases
+    intro: 'ElastiCache for Redis/Valkey gives rich data structures, replication with Multi-AZ auto-failover, and cluster mode to shard keys across many primaries. Memcached is a multithreaded, non-replicated, simple cache. AWS matches workloads to engines: DocumentDB for JSON documents, Neptune for graphs, Timestream for time series, OpenSearch for search and logs.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [rds-and-aurora]
+    prompt: 'Can your app send read queries to an RDS Multi-AZ standby instance (classic one-standby setup)?'
+    options:
+      - 'Yes, it is a full read replica kept in sync'
+      - 'No, it only exists to take over on failover'
+      - 'Yes, but only during the nightly backup window'
+      - 'Only if you enable Global Database on top'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [dynamodb-modeling]
+    prompt: 'A DynamoDB table has 40,000 WCU but throttles writes. All writes use partition key "status=active". Why?'
+    options:
+      - 'On-demand mode caps tables at 1,000 WCU'
+      - 'The sort key is missing from every write'
+      - 'One key hits the 1,000 WCU per-partition cap'
+      - 'Streams are enabled and halve the write budget'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [block-and-file]
+    prompt: 'A data pipeline writes scratch files to instance store and the instance is stopped for patching. What happens to the files?'
+    options:
+      - 'They are lost when the instance stops'
+      - 'They move to an EBS snapshot automatically'
+      - 'They persist and remount on next start'
+      - 'They are copied to S3 by the hypervisor'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [s3-architecture, elasticache-and-specialized]
+    prompt: 'A leaderboard needs top-100 rankings updated 50,000 times per second with sub-ms reads. Which store fits best?'
+    options:
+      - 'S3 objects rewritten on every new score'
+      - 'Memcached keys holding serialised lists'
+      - 'An RDS table with an index on score'
+      - 'Redis sorted sets in ElastiCache cluster mode'
+    correct: 3
+
+probes:
+  # --- s3-architecture ---
+  - id: s3-1
+    subskill: s3-architecture
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A thumbnail service must sustain 22,000 GET/s against S3. Each partitioned prefix supports 5,500 GET/s. What is the minimum number of prefixes to spread keys across?'
+    answer: 4
+    unit: 'prefixes'
+    tolerance: 0
+    misconceptions:
+      - min: 6
+        max: 7
+        tag: used-put-limit
+        followUp:
+          prompt: 'Is 3,500/s the limit for GETs or for PUTs?'
+          options:
+            - 'For PUTs; GETs get 5,500/s'
+            - 'For GETs; PUTs get 5,500/s'
+          correct: 0
+      - min: 1
+        max: 1
+        tag: bucket-unlimited
+        followUp:
+          prompt: 'Does the per-prefix request rate apply to a single hot prefix?'
+          options:
+            - 'Yes, a single prefix throttles past it'
+            - 'No, the bucket has no limit at all'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Which division gives the prefix count?'
+      options:
+        - '22,000 ÷ 5,500'
+        - '22,000 ÷ 3,500'
+      correct: 0
+    microExplanation: '22,000 ÷ 5,500 = 4 prefixes. S3 scales per prefix and partitions gradually, so add a hashed or date prefix up front and ramp traffic; sudden spikes still see 503 SlowDown until it splits.'
+
+  - id: s3-2
+    subskill: s3-architecture
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Users upload 4 GB videos to our API servers, which stream them to S3 in one PUT. To save money we archive them straight to Glacier Deep Archive and show previews from there."'
+    options:
+      - text: 'S3 single PUT objects cap out at 1 GB today'
+        misconceptionTag: wrong-put-limit
+        followUp:
+          prompt: 'What is the single PUT limit in S3?'
+          options:
+            - '5 GB'
+            - '1 GB'
+          correct: 0
+      - text: 'Proxy uploads and Deep Archive reads that take hours'
+      - text: 'Glacier Deep Archive cannot store video files'
+        misconceptionTag: glacier-format
+        followUp:
+          prompt: 'Does S3 storage class depend on file type?'
+          options:
+            - 'No, any object can use any class'
+            - 'Yes, Glacier is for documents only'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A teammate says: "Intelligent-Tiering always beats picking a class by hand." When is that wrong?'
+      options:
+        - 'Small objects or short-lived data, where monitoring fees outweigh savings'
+        - 'Never; it has no fees and always picks the cheapest storage class'
+      correct: 0
+      explanation: 'Intelligent-Tiering bills a per-object monitoring fee and objects under 128 KB never move tiers. Known patterns (logs deleted after 30 days) are cheaper with lifecycle rules.'
+    microExplanation: 'Use presigned URLs with multipart upload so clients send bytes straight to S3 in parallel parts. Deep Archive restores take up to 12 hours; previews belong in Standard or Glacier Instant Retrieval.'
+
+  - id: s3-3
+    subskill: s3-architecture
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'You enable Cross-Region Replication on a bucket that already holds 2 PB. What happens to the existing objects?'
+    options:
+      - text: 'They copy over within the first 15 minutes'
+        misconceptionTag: rtc-for-backfill
+        followUp:
+          prompt: 'Does Replication Time Control apply to objects written before the rule existed?'
+          options:
+            - 'No, only to new writes'
+            - 'Yes, to everything'
+          correct: 0
+      - text: 'Nothing; only new writes replicate by default'
+      - text: 'They are moved, leaving the source bucket empty'
+        misconceptionTag: replication-moves
+        followUp:
+          prompt: 'Does replication delete the source copy?'
+          options:
+            - 'No, it copies'
+            - 'Yes, it moves'
+          correct: 0
+    correct: 1
+    microExplanation: 'CRR only replicates objects written after the rule. Existing objects need S3 Batch Replication. RTC promises 99.99% of new objects within 15 minutes, for a fee.'
+
+  # --- block-and-file ---
+  - id: blk-1
+    subskill: block-and-file
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A self-managed Postgres on EC2 needs 60,000 IOPS with consistent sub-ms latency and 99.999% volume durability. Which EBS volume type fits?'
+    options:
+      - text: 'gp3 with IOPS raised to the maximum'
+        misconceptionTag: gp3-ceiling
+        followUp:
+          prompt: 'What is the gp3 IOPS ceiling per volume?'
+          options:
+            - '16,000 IOPS'
+            - '256,000 IOPS'
+          correct: 0
+      - text: 'io2 Block Express provisioned IOPS'
+      - text: 'st1 throughput-optimised HDD volume'
+        misconceptionTag: hdd-for-oltp
+        followUp:
+          prompt: 'Is st1 built for random small IOs or large sequential reads?'
+          options:
+            - 'Large sequential reads'
+            - 'Random small IOs'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone suggests io2 Multi-Attach to two instances for a hot standby database. What is the catch?'
+      options:
+        - 'Both nodes need a cluster-aware file system or they corrupt the data'
+        - 'Multi-Attach works across AZs, so the standby gets regional protection'
+      correct: 0
+      explanation: 'Multi-Attach is same-AZ only and does no locking; ordinary file systems like ext4 or XFS will corrupt. It does not replace real replication.'
+    microExplanation: 'gp3 tops out at 16,000 IOPS per volume. io2 Block Express goes to 256,000 IOPS with sub-ms latency and 99.999% durability, which is what large OLTP needs.'
+
+  - id: blk-2
+    subskill: block-and-file
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Twenty containers across three AZs must read and write the same directory of user uploads with POSIX semantics. Which storage fits?'
+    options:
+      - text: 'One EBS gp3 volume mounted by all of them'
+        misconceptionTag: ebs-shared
+        followUp:
+          prompt: 'Can an EBS volume attach to instances in another AZ?'
+          options:
+            - 'No, EBS is locked to one AZ'
+            - 'Yes, it is regional'
+          correct: 0
+      - text: 'Amazon EFS mounted in every AZ over NFS'
+      - text: 'Instance store synced between hosts by rsync'
+        misconceptionTag: ephemeral-shared
+        followUp:
+          prompt: 'What happens to instance store data on host failure?'
+          options:
+            - 'It is lost'
+            - 'It moves to a new host'
+          correct: 0
+    correct: 1
+    microExplanation: 'EFS is a regional NFS file system with mount targets in each AZ and POSIX semantics. Pick elastic throughput for spiky load; bursting mode ties throughput to stored size and can run out of credits.'
+
+  # --- rds-and-aurora ---
+  - id: rds-1
+    subskill: rds-and-aurora
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Aurora storage keeps 6 copies across 3 AZs with a 4/6 write quorum and 3/6 read quorum. An entire AZ fails. What happens?'
+    options:
+      - text: 'Writes stop, since only 4 copies remain'
+        misconceptionTag: quorum-miscount
+        followUp:
+          prompt: 'One AZ holds 2 copies. With 4 left, is the 4/6 write quorum met?'
+          options:
+            - 'Yes, exactly met'
+            - 'No, it falls short'
+          correct: 0
+      - text: 'Reads and writes continue with 4 of 6 copies'
+      - text: 'Aurora must restore the volume from a snapshot'
+        misconceptionTag: snapshot-restore
+        followUp:
+          prompt: 'Does losing 2 of 6 copies lose any data?'
+          options:
+            - 'No, quorum copies still hold it'
+            - 'Yes, a restore is needed'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Your lead says: "Aurora storage is multi-AZ, so we do not need a second instance." What is wrong?'
+      options:
+        - 'Storage survives, but with one instance failover means a slow new instance'
+        - 'Nothing; Aurora always runs a hidden standby instance for every cluster'
+      correct: 0
+      explanation: 'Storage durability is not compute availability. Without a replica, Aurora must create a new writer, which takes minutes; with one it promotes in about 30 seconds.'
+    microExplanation: 'An AZ loss removes 2 copies; 4 remain, which still meets the 4/6 write and 3/6 read quorums. Aurora tolerates an AZ plus one more node for reads.'
+
+  - id: rds-2
+    subskill: rds-and-aurora
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'A Lambda API scales to 3,000 concurrent invocations and the RDS Postgres instance hits "too many connections". What is the targeted fix?'
+    options:
+      - text: 'Add two read replicas behind the primary'
+        misconceptionTag: replicas-for-connections
+        followUp:
+          prompt: 'Do writes and their connections still all go to the primary?'
+          options:
+            - 'Yes, replicas do not take writes'
+            - 'No, replicas take writes too'
+          correct: 0
+      - text: 'Raise max_connections to 10,000 and restart'
+        misconceptionTag: raise-max-conn
+        followUp:
+          prompt: 'Does each Postgres connection use its own process and memory?'
+          options:
+            - 'Yes, so thousands exhaust RAM'
+            - 'No, connections are free'
+          correct: 0
+      - text: 'Put RDS Proxy between Lambda and the database'
+    correct: 2
+    microExplanation: 'RDS Proxy pools and multiplexes thousands of short client connections onto a small set of database connections, and keeps them warm through failover. Replicas do not fix write-side connection storms.'
+
+  # --- dynamodb-modeling ---
+  - id: ddb-1
+    subskill: dynamodb-modeling
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'An orders table receives 500 writes per second of 10 KB items. A write unit covers 1 KB. How many WCU does the table need?'
+    answer: 5000
+    unit: 'WCU'
+    tolerance: 0
+    misconceptions:
+      - min: 500
+        max: 500
+        tag: ignored-item-size
+        followUp:
+          prompt: 'How many WCU does one 10 KB write consume?'
+          options:
+            - '10 WCU'
+            - '1 WCU'
+          correct: 0
+      - min: 1250
+        max: 1250
+        tag: used-read-unit-size
+        followUp:
+          prompt: 'Is the 4 KB unit for reads or for writes?'
+          options:
+            - 'For reads; writes use 1 KB'
+            - 'For writes; reads use 1 KB'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Which product gives the total?'
+      options:
+        - '500 writes × 10 WCU'
+        - '500 writes ÷ 10'
+      correct: 0
+    microExplanation: 'Each write costs one WCU per 1 KB, rounded up: 10 WCU × 500/s = 5,000 WCU. That spans at least 5 partitions at 1,000 WCU each, so the key must spread writes evenly.'
+
+  - id: ddb-2
+    subskill: dynamodb-modeling
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A table is well provisioned, but a GSI on "country" has low WCU and a hot "US" value. Writes to the base table start throttling. Why?'
+    options:
+      - text: 'GSIs are read-only, so they cannot throttle writes'
+        misconceptionTag: gsi-read-only
+        followUp:
+          prompt: 'Does each base-table write also write to the GSI?'
+          options:
+            - 'Yes, it is propagated'
+            - 'No, never'
+          correct: 0
+      - text: 'GSI write throttling back-pressures the base table'
+      - text: 'The base table partition key must equal the GSI key'
+        misconceptionTag: gsi-same-key
+        followUp:
+          prompt: 'Can a GSI use a different partition key than the table?'
+          options:
+            - 'Yes, that is the point'
+            - 'No, it must match'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone says: "Adaptive capacity fixes any hot key, so key design does not matter." What is the counter?'
+      options:
+        - 'It still cannot push one key past the per-partition cap of 1,000 WCU'
+        - 'Adaptive capacity only works on tables in provisioned capacity mode'
+      correct: 0
+      explanation: 'Adaptive capacity shifts unused throughput to hot partitions and can isolate hot items, but a single partition key value is still bounded by the per-partition limits. Shard the key (e.g. US#0..US#9).'
+    microExplanation: 'GSI updates are async but share fate: if a GSI cannot absorb writes, DynamoDB throttles base-table writes. Provision GSIs like tables and avoid low-cardinality GSI keys.'
+
+  - id: ddb-3
+    subskill: dynamodb-modeling
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "We put DAX in front of DynamoDB so our checkout flow can do strongly consistent reads of inventory at microsecond latency."'
+    options:
+      - text: 'DAX passes strong reads through, uncached'
+      - text: 'DAX only caches Query calls, not GetItem calls'
+        misconceptionTag: dax-query-only
+        followUp:
+          prompt: 'Does DAX have both an item cache and a query cache?'
+          options:
+            - 'Yes, both'
+            - 'No, query cache only'
+          correct: 0
+      - text: 'DAX needs a separate Redis cluster to run'
+        misconceptionTag: dax-on-redis
+        followUp:
+          prompt: 'Is DAX its own managed cache cluster?'
+          options:
+            - 'Yes, it is'
+            - 'No, it runs on Redis'
+          correct: 0
+    correct: 0
+    microExplanation: 'DAX serves eventually consistent reads from cache; strongly consistent reads pass straight through to DynamoDB with no speed-up. Inventory checks that need strong reads gain nothing from DAX.'
+
+  # --- elasticache-and-specialized ---
+  - id: ec-1
+    subskill: elasticache-and-specialized
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A Redis cache with cluster mode disabled has one primary at 95% CPU from writes and 300 GB of data that no longer fits in RAM. What is the scaling move?'
+    options:
+      - text: 'Add more read replicas to the replication group'
+        misconceptionTag: replicas-for-writes
+        followUp:
+          prompt: 'Do replicas take writes or add memory for unique keys?'
+          options:
+            - 'No, they copy the primary'
+            - 'Yes, they split the data'
+          correct: 0
+      - text: 'Switch to cluster mode and shard across primaries'
+      - text: 'Swap Redis for Memcached to get multithreading'
+        misconceptionTag: memcached-swap
+        followUp:
+          prompt: 'Does Memcached keep sorted sets, replication and failover?'
+          options:
+            - 'No, it is a plain key-value cache'
+            - 'Yes, the same features'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'After enabling cluster mode, a MULTI transaction across two user keys fails. Why?'
+      options:
+        - 'Multi-key ops need all keys in one hash slot, e.g. via {user1} hash tags'
+        - 'Cluster mode disables MULTI and Lua entirely, on every key in the cluster'
+      correct: 0
+      explanation: 'In cluster mode keys spread across 16,384 hash slots. Multi-key commands only work when keys share a slot; hash tags force related keys together.'
+    microExplanation: 'Replicas scale reads only. Cluster mode enabled splits the keyspace across many primaries, scaling both write throughput and memory.'
+
+  - id: ec-2
+    subskill: elasticache-and-specialized
+    angle: connect
+    difficulty: easy
+    type: choice
+    prompt: 'A fraud team needs "find accounts within 3 hops sharing a device or card" queries in milliseconds. Which AWS database fits?'
+    options:
+      - text: 'Amazon Timestream with a device dimension'
+        misconceptionTag: timeseries-for-graph
+        followUp:
+          prompt: 'Is Timestream optimised for time-ordered metrics or for relationships?'
+          options:
+            - 'Time-ordered metrics'
+            - 'Relationships'
+          correct: 0
+      - text: 'Amazon Neptune with a graph traversal query'
+      - text: 'Amazon DocumentDB with nested account JSON'
+        misconceptionTag: document-for-graph
+        followUp:
+          prompt: 'Is a multi-hop traversal one lookup or many joins in a document store?'
+          options:
+            - 'Many joins'
+            - 'One lookup'
+          correct: 0
+    correct: 1
+    microExplanation: 'Multi-hop relationship queries are a graph workload; Neptune runs Gremlin, openCypher or SPARQL traversals natively. Document and time-series stores would need repeated application-side joins.'
+
+teachIt:
+  s3-architecture:
+    prompt: 'Explain how you design S3 storage for a high-traffic upload and download service.'
+    rubric:
+      - 'Throughput is per prefix: 3,500 PUT and 5,500 GET per second'
+      - 'Clients upload via presigned URLs with multipart for large files'
+      - 'Lifecycle and storage classes trade retrieval time for cost'
+      - 'CRR replicates only new objects; backfill needs Batch Replication'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Spreading keys over more prefixes raises total request throughput'
+        - 'S3 is eventually consistent, so new objects may 404 for a while'
+        - 'Presigned URLs keep large uploads off the API servers'
+      correct: 1
+      explanation: 'S3 has been strongly read-after-write consistent since December 2020.'
+  block-and-file:
+    prompt: 'Explain how you choose between EBS, instance store, EFS and FSx.'
+    rubric:
+      - 'EBS is single-AZ block storage; gp3 for general, io2 for high IOPS'
+      - 'Instance store is fast but lost on stop or host failure'
+      - 'EFS is shared, multi-AZ POSIX NFS'
+      - 'FSx when you need Windows SMB, Lustre HPC or ONTAP features'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'EBS snapshots are stored in S3 and can restore in another AZ'
+        - 'Instance store survives a stop and start of the instance'
+        - 'EFS can be mounted by instances in several AZs at once'
+      correct: 1
+      explanation: 'Instance store is ephemeral: data is lost when the instance stops, hibernates or its host fails.'
+  rds-and-aurora:
+    prompt: 'Explain the difference between Multi-AZ, read replicas and Aurora storage, and when RDS Proxy helps.'
+    rubric:
+      - 'Multi-AZ standby is synchronous for failover and serves no reads'
+      - 'Read replicas are async and scale reads, with replication lag'
+      - 'Aurora keeps 6 copies in 3 AZs with a 4/6 write quorum'
+      - 'RDS Proxy pools connections for serverless or bursty clients'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Aurora replicas share the cluster storage volume, so lag is small'
+        - 'A Multi-AZ standby is a cheap way to double read throughput'
+        - 'RDS Proxy keeps client connections alive across a failover'
+      correct: 1
+      explanation: 'The classic Multi-AZ standby serves no traffic; read scaling needs read replicas.'
+  dynamodb-modeling:
+    prompt: 'Explain how you design DynamoDB keys and indexes so the table scales without throttling.'
+    rubric:
+      - 'High-cardinality partition keys spread load over partitions'
+      - 'Per-partition caps of 3,000 RCU and 1,000 WCU bound hot keys'
+      - 'GSIs need their own capacity; throttled GSIs throttle base writes'
+      - 'DAX speeds eventually consistent reads only'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'A sort key lets one partition key hold ordered ranges of items'
+        - 'Raising table WCU always fixes throttling on a single hot key'
+        - 'An LSI must be created at the same time as the table'
+      correct: 1
+      explanation: 'One key value lives in one partition, capped at 1,000 WCU. More table WCU does not lift that cap; sharding the key does.'
+  elasticache-and-specialized:
+    prompt: 'Explain when to pick Redis/Valkey vs Memcached and how to choose a purpose-built AWS database.'
+    rubric:
+      - 'Redis: data structures, replication, Multi-AZ failover'
+      - 'Cluster mode shards writes and memory across primaries'
+      - 'Memcached: simple multithreaded cache with no replication'
+      - 'Match engine to access pattern: graph, documents, time series, search'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Adding read replicas raises Redis write throughput'
+        - 'Neptune suits multi-hop relationship queries'
+        - 'OpenSearch suits full-text search over log data'
+      correct: 0
+      explanation: 'Replicas only copy the primary. Write scaling needs cluster mode with more shards.'
+
+capstone:
+  title: 'Storage for a social video app'
+  scenario: 'Day 0: a social app stores videos on one EC2 disk and users in a single RDS instance. Day N: 10M users upload clips, read feeds and likes at 50K/s, and the business wants a second region.'
+  subskills: [s3-architecture, rds-and-aurora, dynamodb-modeling, elasticache-and-specialized]
+  stages:
+    - type: choice
+      prompt: 'Day 1: uploads overload the API servers. How should clips reach storage?'
+      options:
+        - 'Presigned multipart uploads straight to S3'
+        - 'Write clips into an EBS volume on each server'
+        - 'Base64 the clips into rows of the RDS database'
+        - 'Mount EFS and copy uploads into it from the API'
+      correct: 0
+      explanation: 'Presigned URLs let clients send parallel parts directly to S3, so API servers never touch the bytes.'
+    - type: numeric
+      prompt: 'Day 60: a likes table gets 4,000 writes per second of 2 KB items. How many WCU is that?'
+      answer: 8000
+      unit: 'WCU'
+      tolerance: 0
+      explanation: 'Each 2 KB write costs 2 WCU: 4,000 × 2 = 8,000 WCU, spread over at least 8 partitions by a high-cardinality key.'
+    - type: choice
+      prompt: 'Day 180: the user database must survive a region loss with under a second of lag. What do you choose?'
+      options:
+        - 'RDS Multi-AZ with a larger standby instance'
+        - 'Nightly snapshots copied to the second region'
+        - 'Aurora Global Database with a secondary region'
+        - 'ElastiCache Redis as the system of record'
+      correct: 2
+      explanation: 'Aurora Global Database replicates storage cross-region with typically under a second of lag and can promote the secondary in about a minute.'

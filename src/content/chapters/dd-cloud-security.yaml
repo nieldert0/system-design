@@ -1,0 +1,293 @@
+id: dd-cloud-security
+title: 'Cloud Security: Threat Modeling, IAM Guardrails & SecOps'
+recap:
+  - title: Threat model before you code
+    summary: STRIDE walks each data flow that crosses a trust boundary and asks how it could be spoofed, tampered with, repudiated, leaked, denied, or used to elevate privilege. Missing audit trails (repudiation) and over-broad roles (elevation) are cheapest to fix on the whiteboard.
+  - title: Effective permission is an intersection
+    summary: An AWS request is allowed only if the SCP, the permission boundary, and the identity or resource policy all allow it, and no policy anywhere explicitly denies it. An identity policy of Action "*" cannot escape an SCP or boundary that omits the action.
+  - title: Envelope encryption keeps KMS off the data path
+    summary: KMS issues a data key, the service encrypts bytes locally with it, and stores only the KMS-wrapped copy beside the ciphertext. Large objects never travel to KMS, the CMK never leaves the HSM, and scheduling the CMK for deletion crypto-erases every object it wrapped.
+  - title: Make exfiltration need a new hole
+    summary: Workloads in private subnets reach AWS APIs through VPC endpoints whose policies pin your org, DNS Firewall and egress allowlists block arbitrary domains, and IMDSv2 with hop limit 1 plus per-pod IRSA roles stops SSRF from turning into node-wide credentials.
+  - title: Logs that attackers cannot rewrite
+    summary: CloudTrail from every account lands in an S3 bucket in a separate security account with Object Lock in compliance mode. Shield and CloudFront absorb L3/L4 floods at the edge, while WAF rate rules and managed rule groups handle L7 abuse that looks like real requests.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Refund approvals nobody can trace
+    scenarioContext: >
+      A payments team draws a data-flow diagram for a refund service. Support agents approve refunds through
+      an internal UI, which calls the service with a shared service account token. No per-agent identity
+      reaches the service, and its logs record only the service account.
+    prompt: Which STRIDE category is the most urgent gap to fix before writing code?
+    options:
+      - Repudiation, since no refund can be tied to the agent who approved it
+      - Tampering, since the refund amount could be altered by the internal UI
+      - Denial of service, since one shared token concentrates all request load
+      - Information disclosure, since the UI could leak refunds to other agents
+    correct: 0
+    explanation: >
+      With one shared token and logs naming only the service account, an agent can approve a fraudulent refund
+      and plausibly deny it: that is repudiation. The fix is propagating the end-user identity across the trust
+      boundary and logging it. Tampering is a real STRIDE category too, but nothing in the flow shows an
+      unprotected channel, whereas the missing attribution is stated outright.
+
+  - id: q02
+    kind: mcq
+    difficulty: hard
+    prompt: >
+      A developer role has an identity policy allowing Action "*" on Resource "*". Its permission boundary
+      allows only s3:* and dynamodb:*. The account's SCP denies dynamodb:DeleteTable. Which call succeeds?
+    options:
+      - iam:CreateUser, because the identity policy grants every action
+      - s3:PutObject, because all three layers permit it and nothing denies it
+      - dynamodb:DeleteTable, because the boundary explicitly allows dynamodb:*
+      - ec2:RunInstances, because SCPs do not restrict identity policy wildcards
+    correct: 1
+    explanation: >
+      Effective permissions are the intersection of the identity policy, the boundary, and the SCP, minus any
+      explicit deny. s3:PutObject survives all three. DeleteTable is the tempting distractor because the
+      boundary allows dynamodb:*, but the SCP's explicit Deny overrides every Allow. iam and ec2 actions fall
+      outside the boundary, so the wildcard identity policy cannot grant them.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: Why does S3 SSE-KMS encrypt a 5 GB object with a data key instead of sending it to KMS?
+    options:
+      - KMS keys are symmetric only, and S3 objects require asymmetric keys
+      - Data keys are stored in plaintext in S3, so reads skip KMS entirely
+      - KMS Encrypt accepts at most 4 KB, so bulk bytes use a local data key
+      - Data keys let S3 rotate the CMK without ever re-encrypting old objects
+    correct: 2
+    explanation: >
+      The KMS Encrypt API takes at most 4 KB of plaintext, and shipping gigabytes to an HSM would be slow and
+      costly anyway. KMS returns a data key; S3 encrypts locally and stores only the wrapped key. Rotation
+      without re-encryption is a true side benefit, but it is not why the data key exists. Plaintext data keys
+      are never stored, so every read still calls KMS Decrypt.
+
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      An admin in account A has kms:* in their IAM policy, but the CMK's key policy names only a security
+      account principal and does not trust account A. What happens when the admin calls kms:Decrypt?
+    options:
+      - It succeeds, because an IAM Allow of kms:* covers every key in the org
+      - It succeeds only if the admin first assumes the OrganizationAccountAccessRole
+      - It fails only for asymmetric keys; symmetric keys fall back to IAM
+      - It fails, because KMS key policies must grant access before IAM counts
+    correct: 3
+    explanation: >
+      KMS is unusual: the key policy is the primary authority, and IAM policies only take effect if the key
+      policy delegates to the account (for example by trusting the account root). Without that, no IAM grant in
+      account A matters. Assuming an org admin role is the tempting fix, but that role still lives in account A,
+      which the key policy never trusts.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: The NAT that ships data anywhere
+    scenarioContext: >
+      Batch workers in private subnets read customer exports from S3 and call a few SaaS APIs. All egress
+      goes through a NAT Gateway with a 0.0.0.0/0 route. A compromised dependency could upload the exports to
+      an attacker's own S3 bucket.
+    prompt: Which control most directly blocks uploads to S3 buckets outside the organization?
+    options:
+      - Security groups that allow outbound 443 only to the NAT Gateway's IP
+      - An S3 gateway endpoint whose policy requires aws:ResourceOrgID to match
+      - Moving workers into public subnets with Elastic IPs and NACL rules
+      - Enabling S3 Block Public Access on every bucket in the organization
+    correct: 1
+    explanation: >
+      A VPC endpoint policy conditioned on aws:ResourceOrgID denies any S3 call whose target bucket lives
+      outside your org, and with the S3 route on the endpoint that traffic never reaches the NAT. Block Public
+      Access is the close distractor, but it protects your buckets from public reads; it does nothing to stop
+      writes into an attacker's private bucket. Security groups see only IPs, not bucket owners.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      EKS nodes enforce IMDSv2 but leave the PUT response hop limit at 2. An SSRF bug in a pod lets an
+      attacker issue arbitrary HTTP requests. What can they obtain?
+    options:
+      - Nothing, since IMDSv2 tokens cannot be requested from inside containers
+      - Only the pod's IRSA token, since IMDS returns per-pod credentials
+      - The node role's credentials, since the token PUT can cross the pod hop
+      - Only instance metadata, since IMDSv2 strips credentials from responses
+    correct: 2
+    explanation: >
+      IMDSv2 defeats simple GET-only SSRF by requiring a PUT for a session token, but a hop limit of 2 lets that
+      token's response survive the extra network hop into a pod network namespace. If the SSRF can send PUTs
+      with headers, it can fetch the node role credentials. IMDS never serves IRSA tokens: those come from a
+      projected ServiceAccount token, which is why hop limit 1 plus IRSA is the hardened pattern.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: Why scope AWS access with IRSA or EKS Pod Identity rather than the EC2 node role?
+    options:
+      - Each pod gets only its ServiceAccount's role, not every pod's union
+      - Node roles cannot call STS, so pods on them fall back to static keys
+      - IRSA credentials never expire, which removes the risk of rotation gaps
+      - Pod Identity encrypts pod traffic, which node roles do not provide
+    correct: 0
+    explanation: >
+      A node role must hold the union of permissions for every pod that might schedule there, so one
+      compromised pod inherits them all. IRSA and Pod Identity hand short-lived credentials for a role mapped to
+      one ServiceAccount. Their credentials do expire and refresh automatically, and neither feature encrypts
+      network traffic, so the other options misdescribe what they do.
+
+  - id: q08
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Same tag, different image
+    scenarioContext: >
+      A deployment references registry.example.com/api:1.4.2. An attacker with push rights to the registry
+      overwrites that tag with a backdoored image. Nodes pull on every new pod start.
+    prompt: Which change makes the cluster refuse the swapped image even if the tag is overwritten?
+    options:
+      - Setting imagePullPolicy to IfNotPresent so nodes reuse cached layers
+      - Scanning the image with Trivy and failing CI on critical CVEs
+      - Running the container as non-root with a read-only root filesystem
+      - Pinning @sha256 digests and admitting only Cosign-signed images
+    correct: 3
+    explanation: >
+      A digest is the hash of the manifest, so a swapped image has a different digest and cannot match; an
+      admission policy that verifies Cosign signatures also rejects anything your pipeline did not sign.
+      IfNotPresent is the near miss: it helps only on nodes that already cached the old image, and any new
+      node pulls the backdoor. CVE scanning would not flag a custom backdoor.
+
+  - id: q09
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      A database password must rotate with zero failed logins, while 40 pods cache the old value for up to 10
+      minutes. What rotation sequence avoids an outage?
+    options:
+      - Change the password, then restart all 40 pods at once to load it
+      - Shorten the pod cache to 1 second, then change the password in place
+      - Add a second valid credential, roll pods to it, then revoke the old one
+      - Keep the old password and add a WAF rule that blocks unknown sources
+    correct: 2
+    explanation: >
+      Dual-active credentials (AWS Secrets Manager's alternating-users rotation) let old and new secrets both
+      work while caches drain, and only then is the old one revoked. A simultaneous restart is the tempting
+      option, but every pod that restarts before the change propagates, or still holds a cached value, fails
+      logins. A 1-second cache still leaves a race and hammers the secret store.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: Which attack does AWS WAF stop that Shield Standard's L3/L4 protection does not?
+    options:
+      - An HTTP flood of valid GET requests to one costly search endpoint
+      - A SYN flood that exhausts the TCP handshake table on the load balancer
+      - A UDP reflection attack that amplifies DNS responses toward the origin
+      - A volumetric 500 Gbps packet flood that saturates the network edge
+    correct: 0
+    explanation: >
+      An L7 HTTP flood uses complete, well-formed requests, so network-layer scrubbing sees normal traffic; WAF
+      rate-based rules and managed bot rules can match on path, IP, and headers. SYN floods, UDP reflection, and
+      volumetric packet floods are exactly what CloudFront and Shield absorb at the edge, so they do not need a
+      WAF rule.
+
+  - id: q11
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: The attacker who deleted the trail
+    scenarioContext: >
+      After a breach, responders find that the intruder, holding admin in the workload account, stopped
+      CloudTrail and deleted the log bucket in the same account. Weeks of evidence are gone.
+    prompt: Which design would have preserved the logs for forensics?
+    options:
+      - Enabling versioning and MFA delete on the bucket in the workload account
+      - Sending CloudTrail to CloudWatch Logs with a 400-day retention policy
+      - Encrypting the log bucket with a customer-managed KMS key in that account
+      - An org trail into a separate security account with Object Lock compliance
+    correct: 3
+    explanation: >
+      An organization trail cannot be stopped from member accounts, and delivering to a bucket in a different
+      account with Object Lock compliance mode means no one, root included, can delete objects before retention
+      ends. Versioning plus MFA delete is the close distractor, but an admin in the same account can still
+      change bucket settings or delete the trail itself. Same-account KMS keys can be scheduled for deletion.
+
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: What does a bucket policy condition on aws:PrincipalOrgID enforce?
+    options:
+      - Only buckets owned by your organization can receive uploaded objects
+      - Objects are encrypted with a key that belongs to your organization
+      - Only principals from accounts in your organization can call the bucket
+      - Requests must arrive through a VPC endpoint owned by your organization
+    correct: 2
+    explanation: >
+      aws:PrincipalOrgID checks the caller: the request is allowed only if the IAM principal belongs to an
+      account in the named organization. Restricting which buckets your principals may write to is the mirror
+      control, aws:ResourceOrgID, typically placed on a VPC endpoint policy. Encryption and endpoint routing are
+      governed by separate keys such as s3:x-amz-server-side-encryption and aws:SourceVpce.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      A compliance team schedules a CMK for deletion to crypto-erase a closed tenant's data. What is true
+      during the 7 to 30 day waiting period?
+    options:
+      - The key still decrypts so apps can migrate, and is disabled on the final day
+      - Ciphertext is deleted at once, and the waiting period only covers backups
+      - The key re-encrypts the data under an AWS-owned key before it is removed
+      - The key is unusable at once, yet deletion can still be cancelled to recover
+    correct: 3
+    explanation: >
+      A key pending deletion cannot encrypt or decrypt, so any app still using it fails immediately, which is
+      the intended canary. Cancelling restores it, and only when the window ends is the key material destroyed,
+      making every object it wrapped permanently unreadable. KMS never touches the ciphertext itself and never
+      silently re-wraps data under another key.
+
+  - id: q14
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A service makes 2,000 KMS GenerateDataKey calls per second. With the AWS Encryption SDK caching each data
+      key for 5 minutes, each of its 20 hosts makes about one call per 5 minutes. By what factor does the KMS
+      call rate drop?
+    answer: 30000
+    unit: x
+    tolerance: 500
+    explanation: >
+      Uncached, the service makes 2,000 calls per second. Cached, 20 hosts make one call per 300 seconds, or
+      20 / 300 ≈ 0.0667 calls per second. 2,000 / 0.0667 = 30,000. That keeps the service far under KMS request
+      quotas and cuts the request bill, at the cost of a single data key protecting up to 5 minutes of objects.
+
+  - id: q15
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A leaked static IAM access key went unnoticed for 90 days. Had the workload used STS credentials with a
+      1-hour session, how many hours at most would a stolen credential have stayed valid?
+    answer: 1
+    unit: hours
+    tolerance: 0
+    explanation: >
+      STS session credentials expire at their session duration regardless of whether anyone notices the leak,
+      so the exposure window is capped at 1 hour against 2,160 hours for the static key. That is a 2,160x
+      smaller window, which is why roles beat long-lived keys even when detection is slow.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A WAF rate-based rule blocks any single IP over 500 requests per 5-minute window. A botnet of 4,000 IPs
+      stays just under the limit. How many requests per second can it still send?
+    answer: 6667
+    unit: requests/s
+    tolerance: 15
+    explanation: >
+      Each IP may send 500 requests per 300 seconds, about 1.67 requests per second. Across 4,000 IPs that is
+      4,000 × 500 / 300 ≈ 6,667 requests per second. Per-IP rate limits alone cannot stop a distributed L7
+      flood, so they are paired with bot control, challenge actions, and caching of hot endpoints.

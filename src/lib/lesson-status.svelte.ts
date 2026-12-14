@@ -1,41 +1,42 @@
-// What the learner has done with each lesson, read from the reactive progress stores.
-import { socraticReady } from './content.js';
+// What the learner has done with each topic, read from the reactive drill and mastery stores.
+// Reading no longer counts: a topic is done when its questions are answered well.
+import { drills } from './drill-state.svelte.js';
 import { mastery } from './mastery-state.svelte.js';
 import { progress } from './progress-state.svelte.js';
 
-export type LessonStatus =
-  | { kind: 'due' }
-  | { kind: 'done'; mastered: boolean }
-  | { kind: 'read' }
-  | { kind: 'level'; percent: number }
-  | { kind: 'tutor' }
+export type TopicStatus =
+  | { kind: 'due'; count: number }
+  | { kind: 'done'; mastered: number }
+  | { kind: 'progress'; pct: number; answered: number }
   | { kind: 'none' };
+/** @deprecated use TopicStatus */
+export type LessonStatus = TopicStatus;
 
-/**
- * Done, for module progress and Continue: read to the end, quiz passed, or
- * mastered in tutor mode. Most lessons have no quiz, so reading must count.
- */
 export const lessonDone = (slug: string) =>
-  progress.isRead(slug) || mastery.isMastered(slug) || progress.isPassed(slug);
+  drills.isTopicComplete(slug) ||
+  mastery.isMastered(slug) ||
+  progress.isPassed(slug);
 
 export const dueLessons = () =>
-  new Set(mastery.getDueReviews().map((r) => r.slug));
+  new Set(drills.getDueQuestions().map((d) => d.slug));
 
-export function lessonStatus(slug: string, due: Set<string>): LessonStatus {
-  if (due.has(slug)) return { kind: 'due' };
-  const mastered = mastery.isMastered(slug);
-  if (mastered || progress.isPassed(slug)) return { kind: 'done', mastered };
-  const m = mastery.getModule(slug);
-  const levels = m?.placed
-    ? Object.values(m.subskills).map((s) => s.level)
-    : [];
-  if (levels.length) {
-    const sum = levels.reduce<number>((a, b) => a + b, 0);
-    return {
-      kind: 'level',
-      percent: Math.round((sum / (levels.length * 5)) * 100),
-    };
+export const dueCounts = () => drills.getDueBySlug();
+
+export function lessonStatus(
+  slug: string,
+  due?: Map<string, number> | Set<string>
+): TopicStatus {
+  const dueMap = due ?? drills.getDueBySlug();
+  if (dueMap.has(slug)) {
+    const count =
+      dueMap instanceof Map
+        ? (dueMap.get(slug) ?? 1)
+        : drills.getTopicStats(slug).due || 1;
+    return { kind: 'due', count };
   }
-  if (progress.isRead(slug)) return { kind: 'read' };
-  return socraticReady.has(slug) ? { kind: 'tutor' } : { kind: 'none' };
+  const stats = drills.getTopicStats(slug);
+  if (lessonDone(slug)) return { kind: 'done', mastered: stats.mastered };
+  if (stats.answered > 0)
+    return { kind: 'progress', pct: stats.pct, answered: stats.answered };
+  return { kind: 'none' };
 }

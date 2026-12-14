@@ -61,6 +61,8 @@ export type DiagnosticQuestion = {
   prompt: string;
   options: string[];
   correct: number;
+  /** Shown after answering in drill mode. */
+  explanation?: string;
 };
 
 type BaseProbe = {

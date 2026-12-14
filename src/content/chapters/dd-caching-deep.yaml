@@ -1,0 +1,282 @@
+id: dd-caching-deep
+title: Caching Incidents, Stampedes & Invalidation
+recap:
+  - title: A hot key expiring is a coordinated attack on your database
+    summary: When one popular key expires, every concurrent miss recomputes it at once. Singleflight or a short Redis lock lets one caller rebuild while the rest wait or serve stale, so a 4,000-RPS miss window costs one query per instance instead of thousands.
+  - title: Spread expiry so keys never die together
+    summary: Identical TTLs set during a deploy or cache warm-up all expire in the same second. Add TTL jitter (for example ±10%) and probabilistic early refresh (XFetch) so popular keys are rebuilt slightly before expiry, one at a time.
+  - title: Misses for keys that do not exist must be cached too
+    summary: Requests for IDs that are not in the database skip the cache every time and hit the primary. Cache a short-lived negative entry, or put a Bloom filter of valid IDs in front so impossible keys are rejected without a database round trip.
+  - title: Delete-after-write still leaves a stale window
+    summary: A reader that missed before the write can repopulate the cache with the old value after your delete. Short TTLs, a delayed second delete, or invalidation driven by the database change log (CDC with Debezium) close the window that a single delete leaves open.
+  - title: CDN caches are keyed on what you tell them
+    summary: stale-while-revalidate hides origin latency, but a Vary on User-Agent fragments the cache into thousands of copies, and unkeyed headers or paths let an attacker store a private or poisoned response under a public key. Define the cache key explicitly.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: >
+      A product page key with a 300s TTL serves 4,000 RPS. At expiry, p99 database latency jumps
+      from 8ms to 2s for about ten seconds. What is the most direct fix?
+    options:
+      - Coalesce misses per key so one request rebuilds while the others wait on it
+      - Retry failed cache reads three times with exponential backoff before the DB
+      - Raise the TTL from 300s to 3,600s so the key expires twelve times less often
+      - Add two more read replicas so the burst spreads across more database nodes
+    correct: 0
+    explanation: >
+      The spike is a dogpile: thousands of concurrent misses all recompute the same value. Request
+      coalescing (singleflight or a short lock) turns them into one query. A longer TTL only makes
+      the stampede rarer, not smaller, and retries add even more load during the miss window.
+
+  - id: q02
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A service handles 50,000 RPS of reads. A bad deploy drops the cache hit ratio from 99% to
+      90%. By what factor does the read load reaching the database multiply?
+    answer: 10
+    unit: x
+    tolerance: 0.1
+    explanation: >
+      At 99% hits the database sees 1% of 50,000 = 500 QPS. At 90% it sees 10% = 5,000 QPS, a 10x
+      jump from a change that looks like a small dip on the hit-ratio graph. This is why you alert
+      on miss rate and database QPS, not on hit ratio alone.
+
+  - id: q03
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Midnight cache avalanche
+    prompt: >
+      After a full Redis flush at 00:00, a warm-up job writes 2M keys, all with TTL 3600s. At
+      01:00 the database falls over. What change best prevents a repeat?
+    options:
+      - Run the warm-up job twice so every key is written with a fresh timestamp
+      - Store keys with no TTL and rely on LRU eviction to drop the stale ones
+      - Add random jitter to each TTL and refresh hot keys early with XFetch
+      - Move the warm-up job to 03:00, the lowest-traffic hour of the whole day
+    correct: 2
+    explanation: >
+      Every key was born in the same minute with the same TTL, so they all expire together.
+      Jittered TTLs spread expiry across a window, and probabilistic early refresh rebuilds hot
+      keys before they die. Moving the job only shifts the avalanche to another hour.
+
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      A scraper requests /users/{id} with random UUIDs at 20,000 RPS. Redis hit ratio for real
+      users is 99%, yet Postgres CPU is pinned. What is going on?
+    options:
+      - Redis is evicting real user keys because the random keys fill its memory up
+      - Each lookup misses cache and DB, so nothing gets cached and all hit Postgres
+      - Postgres builds a fresh query plan for each UUID since none share a prefix
+      - The UUID keys hash to one Redis slot and stall that shard's event loop
+    correct: 1
+    explanation: >
+      This is cache penetration: IDs that do not exist never produce a value to cache, so each
+      request falls through to the database. Cache a short negative entry or check a Bloom filter
+      of valid IDs first. Eviction is not the cause, since nothing is ever written for misses.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: >
+      You put a Bloom filter of all 50M valid user IDs in front of the cache. What does a
+      "maybe present" answer from it guarantee?
+    options:
+      - The ID is definitely in the database, so filling the miss is safe
+      - The ID was added within the last TTL window and may still be in Redis
+      - The ID hashes to a slot owned by the local Redis shard for this request
+      - Nothing; it may be a false positive, though "absent" is always true
+    correct: 3
+    explanation: >
+      A Bloom filter has no false negatives but does have false positives, so "absent" lets you
+      reject the request outright while "maybe present" still needs the real lookup. Treating it
+      as proof of existence is the classic mistake that reopens the penetration hole.
+
+  - id: q06
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Price stuck after update
+    prompt: >
+      Writes update Postgres and then DEL the Redis key. About once a day customers see the old
+      price for a full TTL. Which interleaving explains it?
+    options:
+      - The DEL lands before the commit, so the next reader caches the old row
+      - A reader fetches the old row, the writer commits and DELs, then it SETs
+      - Redis replica lag delivers the DEL after the reader has already SET it
+      - Postgres autovacuum briefly exposes the old tuple version to readers
+    correct: 1
+    explanation: >
+      Delete-after-write still races: a reader that missed and read the old row before the commit
+      writes it into Redis after the DEL, and it stays for the whole TTL. A delayed second delete
+      or CDC-driven invalidation fixes it. The first option describes delete-before-write, a
+      different and more frequent bug that this team already avoided.
+
+  - id: q07
+    kind: mcq
+    difficulty: hard
+    prompt: >
+      Why do teams move cache invalidation to a Debezium consumer reading the Postgres WAL
+      instead of DELs issued by the application?
+    options:
+      - It removes the need for any TTL, since every change is captured
+      - Debezium writes the new values into Redis faster than the app can delete them
+      - Every committed change emits an event, even from scripts and other apps
+      - It makes the database and cache update in one atomic transaction
+    correct: 2
+    explanation: >
+      App-issued DELs miss writes made by migrations, admin scripts, or other services, and are lost
+      if the process crashes after commit. The WAL sees every commit in order. It is still
+      asynchronous, so it is not atomic, and keeping a TTL as a safety net remains good practice.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      A cart service uses write-behind: writes go to Redis and flush to DynamoDB every 5s. The
+      Redis primary dies and a replica is promoted. What can be lost?
+    options:
+      - Nothing; the promoted replica flushes the pending writes on startup
+      - Only reads in flight; writes are safe because Redis acks every write
+      - Only keys that were evicted by maxmemory before the failover happened
+      - Writes not yet flushed and not yet replicated to the promoted replica
+    correct: 3
+    explanation: >
+      With write-behind the cache is the only copy until the flush. Redis replication is async, so
+      writes acked by the old primary but not yet on the replica vanish, along with any unflushed
+      batch. Write-through avoids this by persisting to the database before acknowledging.
+
+  - id: q09
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Celebrity key on one shard
+    prompt: >
+      A viral post key gets 300k reads/s. In Redis Cluster it lives on one slot, so that shard
+      hits 100% CPU while the other 11 idle. What helps most?
+    options:
+      - Add an in-process L1 cache with a 1s TTL and copy the key under N suffixes
+      - Add 12 more shards so the cluster spreads its slots more evenly
+      - Switch that key from a STRING to a HASH so reads split across fields
+      - Turn on Redis I/O threads so that shard uses more of its CPU cores for reads
+    correct: 0
+    explanation: >
+      Resharding cannot split one key, since a key maps to exactly one slot. A short-lived local
+      L1 cache absorbs most reads in the app tier, and replicating the key as post:123#0..N spreads
+      the rest across slots. I/O threads help network parsing but not one key's command load.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: >
+      A CDN response sends Cache-Control: max-age=60, stale-while-revalidate=300. What does a
+      request at t=120s get?
+    options:
+      - A blocking fetch to origin, because the object is now older than max-age
+      - The stale copy at once, while the CDN revalidates with origin behind it
+      - A 504 from the edge, because the object is past max-age and must go
+      - The stale copy only if the origin is down, otherwise a fresh fetch
+    correct: 1
+    explanation: >
+      Between 60s and 360s the object is stale but inside the revalidate window, so the edge serves
+      it immediately and refreshes in the background. Serving stale only when origin is down is
+      stale-if-error, a separate directive that people often confuse with this one.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      After adding Vary: User-Agent to an API behind CloudFront, the hit ratio falls from 95% to
+      under 20%. Why?
+    options:
+      - CloudFront refuses to cache any response that carries a Vary header
+      - User-Agent strings get stripped, so every request looks like a miss
+      - Each distinct User-Agent string becomes its own cache entry per URL
+      - The origin now must compress every response separately per browser
+    correct: 2
+    explanation: >
+      Vary adds the header to the cache key, and there are thousands of distinct User-Agent strings,
+      so each URL is split into thousands of rarely reused copies. Normalize to a small device-class
+      header instead. CloudFront does cache Vary responses; the fragmentation is the problem.
+
+  - id: q12
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Account page served to strangers
+    prompt: >
+      An attacker sends a victim to /account/profile.css. The app ignores the suffix and returns
+      the profile HTML; the CDN caches it. Which fix closes the hole?
+    options:
+      - Cache by path suffix and set Cache-Control private on dynamic routes
+      - Lower the CDN TTL for .css paths from one day to five minutes
+      - Return 404 for unknown paths and never cache authenticated responses
+      - Add the victim's session cookie to the cache key for every .css path
+    correct: 2
+    explanation: >
+      This is web cache deception: the CDN trusts the .css extension while the origin serves private
+      HTML. Rejecting paths that do not match a real route and marking authenticated responses
+      private or no-store closes it. A shorter TTL just shortens how long the data leaks.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: >
+      A pricing page is keyed only on path. An unkeyed X-Forwarded-Host header changes asset URLs
+      in the HTML. What attack does this enable?
+    options:
+      - Cache poisoning that serves attacker-hosted scripts to every visitor
+      - Cache deception that leaks each visitor's private data to the attacker
+      - A stampede, since every forged header forces an origin refetch
+      - Request smuggling, since the CDN and origin parse headers differently
+    correct: 0
+    explanation: >
+      If a header changes the response but is not in the cache key, one poisoned request stores the
+      attacker's version for everyone. Either key on the header or strip it at the edge. Deception
+      is the reverse case: tricking the cache into storing a victim's private response.
+
+  - id: q14
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      You cache 20 million sessions in Redis. Each value is about 300 bytes and per-key overhead
+      (key, dict entry, expiry) is about 100 bytes. Roughly how many GB of memory is needed?
+    answer: 8
+    unit: GB
+    tolerance: 0.5
+    explanation: >
+      20,000,000 × 400 bytes = 8,000,000,000 bytes, about 8 GB before fragmentation. Ignoring the
+      per-key overhead would give 6 GB and leave you short by a quarter. Plan for jemalloc
+      fragmentation and replica buffers too, so provision roughly 12 GB per node.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A hot key misses for 2 seconds while 4,000 RPS hit it across 20 app instances. With
+      per-instance singleflight, how many database queries run during that window?
+    answer: 20
+    unit: queries
+    tolerance: 0
+    explanation: >
+      Without coalescing, 4,000 × 2 = 8,000 requests would each query the database. Per-instance
+      singleflight lets one in-flight rebuild per process, so 20 instances issue 20 queries. A
+      distributed lock in Redis would cut it to 1, at the cost of an extra network round trip.
+
+  - id: q16
+    kind: edge-case
+    difficulty: standard
+    prompt: >
+      You cache "user not found" for 5 minutes to stop penetration. A user signs up right after a
+      failed lookup. What breaks, and what is the usual fix?
+    options:
+      - Their profile 404s for 5 minutes; delete the negative key on signup
+      - Their signup fails since the cache blocks the INSERT; skip the cache
+      - Redis runs out of memory on negative keys; use an allkeys-lfu policy
+      - Their lookup hits the DB twice; serve negative keys from the replica
+    correct: 0
+    explanation: >
+      A negative entry is a cached fact that can go stale like any other. Signup must invalidate it,
+      and negative TTLs are kept short (seconds to minutes). The cache never blocks a database
+      write, so the signup itself succeeds; only reads see the stale "not found".

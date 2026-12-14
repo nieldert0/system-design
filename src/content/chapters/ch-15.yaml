@@ -1,0 +1,284 @@
+id: ch-15
+title: Designing a Web Crawler and Search Engine
+recap:
+  - title: The frontier enforces priority and politeness
+    summary: Front queues rank URLs by importance and freshness; back queues map one host to one queue with a next-allowed-fetch time, so throughput scales across hosts without hammering any single domain.
+  - title: DNS and robots.txt are hidden bottlenecks
+    summary: Synchronous DNS lookups and refetching robots.txt for every URL stall fetchers. A local async DNS cache and per-host robots.txt caching with TTL and crawl-delay keep the fleet busy and polite.
+  - title: Dedup URLs and content separately
+    summary: A Bloom filter cheaply tracks seen URLs at a tunable false-positive rate, SHA-256 catches exact duplicate bodies, and SimHash or MinHash catches near-duplicate pages that differ only in ads or timestamps.
+  - title: Document partitioning beats term partitioning at scale
+    summary: Splitting the index by document makes each query a scatter-gather across all shards with even load; splitting by term makes queries touch fewer shards but sends every query for a hot term to one overloaded shard.
+  - title: Indexes are built in segments and merged
+    summary: New documents go into small immutable segments that are searchable quickly and merged in the background, like Lucene and OpenSearch, while PageRank is recomputed in periodic batch jobs on EMR/Spark.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Crawler knocks over a small site
+    scenarioContext: >
+      500 fetcher workers pull from a single SQS queue. A newly discovered site has 2M linked pages, and its owner
+      reports 400 requests/s from your crawler, taking the site down.
+    prompt: Which frontier change fixes this?
+    options:
+      - Map each host to one back queue with a next-allowed-fetch timestamp
+      - Add a per-worker rate limit of 1 request/s to every outgoing host
+      - Use SQS FIFO queues with MessageGroupId set to the host for ordering only
+      - Shuffle the queue so one host's URLs are spread out across the day
+    correct: 0
+    explanation: >
+      Per-host back queues let only one worker fetch from a host at a time and enforce a delay between requests, so
+      politeness holds no matter how many workers exist. A per-worker limit still allows 500 req/s from 500 workers,
+      and shuffling only lowers the average rate without bounding it.
+
+  - id: q02
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Fetchers idle, CPU low
+    scenarioContext: >
+      A fetcher fleet on ECS achieves 15% of expected pages/s. Profiling shows threads blocked in getaddrinfo, and the
+      VPC resolver reports throttling.
+    prompt: What is the best fix?
+    options:
+      - Add more ECS tasks so more threads are waiting on DNS in parallel
+      - Run a local async DNS resolver with a cache in front of each fetcher
+      - Hardcode IPs for the top 10,000 domains in each container image
+      - Switch fetchers to HTTP/2 so each connection resolves DNS only once
+    correct: 1
+    explanation: >
+      Blocking DNS calls stall threads and the VPC resolver has a per-ENI packet limit, so a local async caching
+      resolver removes most lookups. More tasks make throttling worse. Hardcoded IPs go stale as sites move CDNs, and
+      HTTP/2 does not help when every host is new.
+
+  - id: q03
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Calendar eats the crawl budget
+    scenarioContext: >
+      One site accounts for 30% of fetched URLs, almost all like /calendar?month=2097-04 with a "next month" link that
+      never ends.
+    prompt: Which defense handles this class of trap?
+    options:
+      - Block the domain completely in robots.txt handling for 30 days
+      - Strip all query strings before URLs are added to the frontier queue
+      - Cap per-host URL budget and depth, plus flag repeating patterns
+      - Lower the site's priority so its pages are fetched more slowly
+    correct: 2
+    explanation: >
+      Per-host page budgets, max depth and detection of repeating URL patterns bound any spider trap without blocking
+      the useful part of the site. Stripping query strings breaks legitimate dynamic pages, and lowering priority only
+      delays fetching an infinite set.
+
+  - id: q04
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A Bloom filter tracks 1 billion seen URLs at a 1% false-positive rate. Using m = -n ln(p) / (ln 2)^2, roughly how
+      many gigabytes of memory does it need? (Round to 1 decimal.)
+    answer: 1.2
+    unit: GB
+    tolerance: 0.1
+    explanation: >
+      m = 1e9 x 4.605 / 0.4805 ≈ 9.585e9 bits ≈ 1.2 GB. Storing 1B raw URLs at ~80 bytes each would be ~80 GB. The 1%
+      false positives mean some new URLs are wrongly skipped, which is acceptable for crawling.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Two news pages differ only in ad blocks and a timestamp. What catches them as duplicates?
+    options:
+      - SHA-256 of the raw HTML compared against a set of known digests
+      - Comparing Content-Length headers within a 5% size tolerance
+      - Canonicalizing both URLs and comparing the normalized strings
+      - SimHash fingerprints compared within a small Hamming distance
+    correct: 3
+    explanation: >
+      SimHash maps similar documents to fingerprints that differ in few bits, so near-duplicates are found by Hamming
+      distance. SHA-256 changes completely if a single byte differs, so it only catches exact copies. URL
+      canonicalization misses the same article published at different URLs.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Term shard melts on hot query
+    scenarioContext: >
+      The index is partitioned by term. During a news event, 40% of queries contain "election", and that term's shard
+      saturates at 100% CPU while others idle.
+    prompt: What is the underlying design flaw?
+    options:
+      - Postings for one term live on one shard, so hot terms concentrate load
+      - Replication factor too low; add replicas only to the election shard
+      - The posting list is not compressed, so each read costs extra memory
+      - The shard count is too small; double the number of term-partitioned shards
+    correct: 0
+    explanation: >
+      Term partitioning sends every query for a term to the shard holding it, and hot terms are unpredictable.
+      Document partitioning spreads every query across all shards evenly. Replicas help but must be added reactively
+      per term, and more shards still put "election" on one shard.
+
+  - id: q07
+    kind: mcq
+    difficulty: hard
+    prompt: What is the main cost of a document-partitioned index with 200 shards?
+    options:
+      - Index updates require locking every shard for each new document
+      - Every query fans out to all shards, so tail latency is the slowest
+      - Hot query terms concentrate traffic onto a single overloaded shard
+      - Global IDF stats cannot be computed, so ranking is always wrong
+    correct: 1
+    explanation: >
+      Scatter-gather means each query waits for its slowest shard, so p99 grows with shard count; hedged requests and
+      replicas mitigate this. Hot-term concentration is the term-partitioning problem. IDF is usually approximated per
+      shard or synced periodically rather than impossible.
+
+  - id: q08
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: robots.txt fetched constantly
+    scenarioContext: >
+      Logs show the crawler requests robots.txt before every page, doubling request count to each host and annoying
+      site owners.
+    prompt: What should change?
+    options:
+      - Fetch robots.txt once at crawl start and never refresh it after
+      - Skip robots.txt entirely for hosts that have never blocked you
+      - Cache robots.txt per host with a TTL, honoring crawl-delay rules
+      - Store robots.txt rules in each URL message placed on the frontier queue
+    correct: 2
+    explanation: >
+      A per-host cache with a TTL around 24 hours removes the extra request while still picking up rule changes, and
+      the parsed crawl-delay feeds the politeness queue. Never refreshing ignores new disallow rules, and skipping
+      robots.txt violates the protocol.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Why does BM25 outrank raw TF-IDF for keyword-stuffed pages?
+    options:
+      - BM25 ignores term frequency entirely and counts only matching docs
+      - BM25 weights results by PageRank so stuffed pages rank much lower
+      - BM25 drops rare terms that appear in fewer than 1% of all documents
+      - BM25 saturates term frequency and normalizes for document length
+    correct: 3
+    explanation: >
+      BM25's k1 parameter makes term frequency saturate, so repeating a word 500 times barely helps, and b normalizes
+      for long documents. Raw TF-IDF grows linearly with repetition, rewarding stuffing. PageRank is a separate signal
+      combined at ranking time, not part of BM25.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: New pages invisible for hours
+    scenarioContext: >
+      The index is rebuilt by a full nightly EMR job, so breaking news crawled at 9 am is not searchable until the next
+      day.
+    prompt: Which approach makes fresh pages searchable within minutes?
+    options:
+      - Write new docs to small segments and merge them in the background
+      - Run the full EMR rebuild every hour on a larger Spot cluster
+      - Update existing posting lists in place on each new crawl result
+      - Serve fresh pages from a separate unranked search over raw S3 HTML
+    correct: 0
+    explanation: >
+      Immutable small segments become searchable on refresh and are merged into larger ones in the background, as in
+      Lucene and OpenSearch. In-place updates to compressed posting lists are expensive and break immutability, and
+      hourly rebuilds still lag and waste compute.
+
+  - id: q11
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      The crawler targets 1 billion pages per month. What average fetch rate in pages per second is needed? (Use a
+      30-day month; round to the nearest whole number.)
+    answer: 386
+    unit: pages/s
+    tolerance: 2
+    explanation: >
+      1e9 / (30 x 86,400 s) = 1e9 / 2,592,000 ≈ 386 pages/s. At ~100 KB per page that is about 38.6 MB/s and ~100 TB
+      a month into S3, which sizes the fetcher fleet, bandwidth and storage costs.
+
+  - id: q12
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Same page, many URLs
+    scenarioContext: >
+      One product page is reached via ?utm_source=x, ?ref=y, uppercase hosts and trailing slashes, filling the frontier
+      with copies.
+    prompt: What should happen before a URL enters the frontier?
+    options:
+      - Fetch each variant and dedupe afterwards by hashing the content
+      - Normalize URLs, dropping tracking params, then check the seen set
+      - Drop every URL that has a query string to keep the frontier lean
+      - Store each variant but give lower priority to longer URL strings
+    correct: 1
+    explanation: >
+      Canonicalizing scheme, host case, default ports, trailing slashes and known tracking params collapses variants
+      before any fetch. Fetching first wastes bandwidth and politeness budget on known duplicates, and dropping all
+      query strings loses real pages.
+
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Cheap fetcher fleet on AWS
+    scenarioContext: >
+      The fetcher fleet costs $40k/month on On-Demand EC2. Fetches are idempotent and the frontier is durable.
+    prompt: Which change saves the most with low risk?
+    options:
+      - Move fetchers to Lambda so each URL is one function invocation
+      - Buy 3-year Reserved Instances for the entire peak fleet size
+      - Run fetchers on Spot ECS tasks; unacked messages are redelivered
+      - Shrink the fleet and crawl less often to fit a smaller monthly budget
+    correct: 2
+    explanation: >
+      Idempotent fetches plus a durable queue make interruption harmless, so Spot saves up to ~70-90%. Lambda per URL
+      bills for time spent waiting on slow sites and lacks persistent DNS or connection caches. Reserving peak capacity
+      overpays for off-peak hours.
+
+  - id: q14
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: PageRank job never converges
+    scenarioContext: >
+      A Spark PageRank job on EMR keeps growing rank mass on a cluster of pages that link only to each other, and
+      scores oscillate between iterations.
+    prompt: What is missing from the computation?
+    options:
+      - More iterations, because PageRank always converges given time
+      - Dedup of the link graph so repeated edges count only once each
+      - Removing every page that has more than 100 outbound links
+      - Damping with random teleport and handling of dangling nodes
+    correct: 3
+    explanation: >
+      Without a damping factor (about 0.85) and teleportation, rank sinks absorb mass and the iteration may not
+      converge; dangling pages must redistribute their rank too. More iterations cannot fix a non-ergodic graph, and
+      edge dedup alone leaves the sink intact.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: Where should raw fetched HTML live in an AWS crawler design?
+    options:
+      - In S3 keyed by URL hash, so EMR jobs can reprocess it at any time
+      - In DynamoDB items keyed by URL hash for fast lookups by the indexer
+      - In OpenSearch as stored fields so reindexing reads it directly
+      - In the SQS message body between fetcher and parser for low latency
+    correct: 0
+    explanation: >
+      S3 is cheap, durable storage that Spark on EMR can scan in parallel to rebuild indexes or run new extractors.
+      DynamoDB caps items at 400 KB and costs far more per GB. SQS caps messages at 256 KB and is not a store.
+
+  - id: q16
+    kind: mcq
+    difficulty: hard
+    prompt: How should the frontier decide when to recrawl an already-indexed page?
+    options:
+      - Recrawl every page on a fixed 7-day cycle so freshness is uniform
+      - Track each page's change rate and schedule revisits in proportion
+      - Recrawl only when a sitemap or ping says the page was updated
+      - Recrawl when the page's PageRank falls below a fixed threshold
+    correct: 1
+    explanation: >
+      Pages change at very different rates, so estimating per-page change frequency and weighting by importance spends
+      fetch budget where freshness matters. A fixed cycle wastes fetches on static pages and lags on news. Sitemaps help
+      but most sites do not ping reliably.

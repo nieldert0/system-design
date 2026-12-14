@@ -1,0 +1,259 @@
+id: ch-06
+title: Communication Networks and Protocols
+recap:
+  - title: Head-of-line blocking moved, then disappeared
+    summary: HTTP/2 removed request-level HOL blocking but one lost TCP packet still stalls every stream; QUIC (HTTP/3) runs independent streams over UDP so loss only blocks the affected stream.
+  - title: Handshakes are a latency budget
+    summary: TCP plus TLS 1.3 costs about 2 RTTs before the first byte, session resumption and QUIC cut that to 1 or 0 RTT, and 0-RTT data is replayable so it must be idempotent.
+  - title: DNS TTLs are a promise you cannot recall
+    summary: Resolvers cache answers (and NXDOMAINs) for their TTL, so cutovers need TTLs lowered well in advance, and very short TTLs make you fully dependent on DNS provider availability.
+  - title: API style choices move costs around
+    summary: gRPC buys compact binary framing and streaming but needs proxies for browsers; GraphQL lets clients shape responses but loses simple HTTP caching and invites N+1 and expensive queries.
+  - title: Real-time transports differ in direction and state
+    summary: SSE is a one-way HTTP stream with built-in reconnect via Last-Event-ID; WebSockets are bidirectional but stateful, needing sticky L7 upgrades and a pub/sub backplane to fan out.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: HTTP/2 slow on mobile
+    scenarioContext: >
+      A mobile app moved from HTTP/1.1 (6 connections) to a single HTTP/2 connection. On lossy cellular
+      networks with 2% packet loss, page loads got slower.
+    prompt: What is the most likely cause?
+    options:
+      - HPACK header compression fails and resends full headers on every loss
+      - Server push floods the connection and starves the requested resources
+      - One lost TCP segment stalls every stream on the shared connection
+      - HTTP/2 prioritization is ignored by mobile OSes, so order is random
+    correct: 2
+    explanation: >
+      HTTP/2 multiplexes streams over one TCP connection, so in-order delivery makes a single loss block all
+      streams, while six HTTP/1.1 connections isolated losses. QUIC (HTTP/3) fixes this with per-stream ordering.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    prompt: Why must a server restrict which requests it accepts as TLS 1.3 or QUIC 0-RTT early data?
+    options:
+      - Early data skips encryption, so any observer can read it on the wire
+      - Early data can be replayed by an attacker, so it must be idempotent
+      - Early data is limited to one packet, so large POST bodies get cut off
+      - Early data disables forward secrecy for the rest of the connection too
+    correct: 1
+    explanation: >
+      0-RTT data is encrypted but not protected against replay, so a captured "transfer $100" could execute
+      twice. Allow only safe idempotent requests (GETs) in early data; full forward secrecy still applies after
+      the handshake.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: Why does a new TCP connection underperform on a large download even after the handshake?
+    options:
+      - Slow start opens the congestion window gradually over several RTTs
+      - Nagle's algorithm buffers all of the data until the transfer finishes
+      - The receiver window is fixed at 64 KB for the life of the connection
+      - TCP retransmits the first segments to confirm the path MTU setting
+    correct: 0
+    explanation: >
+      Congestion window starts small (about 10 segments) and doubles per RTT, so short-lived connections never
+      reach full bandwidth. That is why connection reuse and keep-alive matter for latency-sensitive services.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Cutover still hitting old IP
+    scenarioContext: >
+      A team switched a Route 53 A record from the old ALB to a new one and decommissioned the old one
+      10 minutes later. The record's TTL was 86,400 seconds. Errors persisted for hours.
+    prompt: What should the cutover runbook have done?
+    options:
+      - Use a CNAME instead of an A record so resolvers ignore their cache
+      - Flush the Route 53 hosted zone cache so the new record propagates
+      - Lower TTL one old-TTL ahead, then cut over and keep old live
+      - Set TTL to 0 at cutover time so resolvers refetch on every request
+    correct: 2
+    explanation: >
+      Resolvers already cached the record for up to a day; changing TTL at cutover time does not reach them.
+      Drop the TTL at least one old-TTL in advance, then switch, and keep the old target serving until traffic drains.
+
+  - id: q05
+    kind: edge-case
+    difficulty: standard
+    prompt: A client queried a hostname before its record existed. Why does it still fail after creation?
+    options:
+      - The NXDOMAIN answer is cached for the zone's SOA negative TTL
+      - Route 53 takes up to 48 hours to publish brand-new hosted records
+      - Resolvers block new names until DNSSEC signatures are fully issued
+      - The client's browser pins DNS answers for the life of the process
+    correct: 0
+    explanation: >
+      Negative answers are cached according to the SOA minimum/negative TTL, so an early lookup poisons that
+      resolver until it expires. Create records before clients first look them up, and keep negative TTL short.
+
+  - id: q06
+    kind: mcq
+    difficulty: hard
+    prompt: Why does EDNS Client Subnet matter for GeoDNS and latency-based routing?
+    options:
+      - It encrypts queries so ISPs cannot rewrite the geographic answer
+      - It shows the authoritative server the user's subnet, not the resolver's
+      - It forces resolvers to skip caching so each user gets a fresh answer
+      - It adds the client's latency measurement into each outgoing DNS query
+    correct: 1
+    explanation: >
+      Without ECS the authoritative server sees only the recursive resolver's IP, so users of a distant
+      public resolver get routed to the wrong region. ECS passes a truncated client subnet so answers match
+      the actual user location.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    prompt: In a Dyn-style DDoS on your DNS provider, why do very short TTLs hurt you?
+    options:
+      - Short TTLs make the provider's anycast routes flap during attacks
+      - Short TTLs double the query volume that the attacker has to forge
+      - Short TTLs disable DNSSEC validation on most public resolvers
+      - Caches expire in minutes, so users fail as soon as DNS is down
+    correct: 3
+    explanation: >
+      Resolver caches carry you through an outage only for the TTL remaining. Short TTLs give agility but
+      remove that buffer, so pair them with multiple DNS providers or longer TTLs on stable records.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: What is the main friction in exposing gRPC services directly to browsers?
+    options:
+      - Browsers cannot parse Protobuf, so payloads must be JSON over gRPC
+      - gRPC requires UDP, which browsers block for security reasons
+      - Browser APIs lack HTTP/2 trailer control, so gRPC-Web needs a proxy
+      - gRPC disables TLS, so browsers refuse to open mixed-content requests
+    correct: 2
+    explanation: >
+      gRPC relies on HTTP/2 trailers and framing control that fetch/XHR cannot express, so browsers need
+      gRPC-Web through Envoy or a similar proxy. Protobuf decoding in JavaScript is fine.
+
+  - id: q09
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: GraphQL resolver explosion
+    scenarioContext: >
+      A GraphQL query returns 50 orders, each with a customer field. Database logs show 51 queries per
+      request and RDS connections pile up under load.
+    prompt: What is the standard fix?
+    options:
+      - Batch child lookups per tick with a DataLoader-style batching layer
+      - Add a Redis cache in front of each resolver with a one-hour TTL
+      - Convert the schema to REST endpoints with a single nested JSON payload
+      - Increase the RDS max_connections parameter and add a read replica
+    correct: 0
+    explanation: >
+      Per-field resolvers run one customer query per order, the N+1 pattern. DataLoader collects keys within
+      a tick and issues one IN query; caching hides the issue only on warm paths.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    prompt: Why is a public GraphQL endpoint exposed to a cheap DoS that REST mostly is not?
+    options:
+      - GraphQL requires WebSockets, which hold connections open indefinitely
+      - GraphQL disables gzip, so responses are several times larger than REST
+      - GraphQL forbids rate limiting because all calls share one endpoint
+      - Deeply nested queries fan out into huge work from one small request
+    correct: 3
+    explanation: >
+      A short query nesting friends-of-friends ten levels deep can trigger exponential resolver work. Enforce
+      depth and complexity limits or persisted queries; per-request rate limits alone miss the cost.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: What do you give up by moving a read-heavy public REST API to GraphQL over POST?
+    options:
+      - Strongly typed schemas that clients can use for code generation
+      - Plain URL-keyed HTTP and CDN caching of the GET responses
+      - The ability to return multiple related resources per request
+      - Server-side authorization checks on each field returned
+    correct: 1
+    explanation: >
+      POST bodies with arbitrary queries cannot be cached by URL at CloudFront or browsers. Persisted queries
+      over GET restore some caching; typed schemas and multi-resource responses are GraphQL strengths.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Dashboard tabs freeze
+    scenarioContext: >
+      A dashboard opens one SSE stream per widget over HTTP/1.1. Users with 7 widgets see the last widget
+      and normal API calls hang indefinitely.
+    prompt: Why do the seventh widget and other API calls hang?
+    options:
+      - SSE streams time out after 60 s, and the browser waits to reconnect
+      - The ALB idle timeout kills one SSE stream whenever seven are open
+      - Browsers cap HTTP/1.1 at about six connections per origin
+      - SSE requires WebSockets underneath, and the upgrade fails silently
+    correct: 2
+    explanation: >
+      Each open SSE stream consumes one of roughly six HTTP/1.1 connections per origin, so the seventh request
+      queues forever. Multiplex events over one stream or serve over HTTP/2 where streams share a connection.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: Why is SSE often simpler than WebSockets for a live notifications feed?
+    options:
+      - SSE is bidirectional, so clients send acks over the same stream
+      - SSE runs over plain HTTP with auto-reconnect and Last-Event-ID resume
+      - SSE supports binary frames, so payloads are smaller than WebSocket
+      - SSE needs no server memory per client because each event is stateless
+    correct: 1
+    explanation: >
+      SSE is one-way server-to-client over ordinary HTTP, and the EventSource API reconnects and resumes from
+      Last-Event-ID automatically. It still holds a connection per client; it is text-only and unidirectional.
+
+  - id: q14
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Chat messages go missing
+    scenarioContext: >
+      A chat service runs 8 WebSocket servers behind ALB. Users connected to different servers in the
+      same room never see each other's messages.
+    prompt: What is the missing piece?
+    options:
+      - A pub/sub backplane such as Redis or SNS to fan out across servers
+      - Sticky sessions so every member of a room lands on the same server
+      - An NLB in place of the ALB so connections are routed by source IP
+      - A higher ALB idle timeout so connections survive between messages
+    correct: 0
+    explanation: >
+      Each server only knows its own sockets, so a message must be published to a shared channel that every
+      server subscribes to. Stickiness pins a user, not a room, and cannot place all room members together.
+
+  - id: q15
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A client is 100 ms RTT from the server. Using TCP plus a full TLS 1.3 handshake, how many milliseconds
+      pass before the client can send its first HTTP request bytes (ignore DNS and processing time)?
+    answer: 200
+    unit: ms
+    tolerance: 0.01
+    explanation: >
+      TCP SYN/SYN-ACK takes 1 RTT (the ACK rides with ClientHello), and the TLS 1.3 handshake takes 1 RTT,
+      so 2 x 100 = 200 ms. TLS 1.2 adds another RTT; QUIC merges both into 1 RTT, or 0 with resumption.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A WebSocket tier must hold 2 million concurrent connections. Each connection uses 40 KB of kernel plus
+      user-space buffers, and each server has 32 GB usable memory for sockets. How many servers are needed
+      at minimum, rounded up to whole servers, before headroom? (Use 1 GB = 10^6 KB.)
+    answer: 3
+    unit: servers
+    tolerance: 0.05
+    explanation: >
+      Total memory = 2,000,000 x 40 KB = 80,000,000 KB = 80 GB. Servers = 80 / 32 = 2.5, rounded up to 3,
+      plus N+1 headroom for a node loss that forces mass reconnects.

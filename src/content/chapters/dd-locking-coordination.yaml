@@ -1,0 +1,301 @@
+id: dd-locking-coordination
+title: Distributed Locking, Leases & Job Scheduling
+recap:
+  - title: A lock with a TTL is a lease, not a guarantee
+    summary: A Redis SET NX PX lock expires on wall-clock time, so a GC pause or slow network can let two holders believe they own it. For efficiency (avoid duplicate work) that is fine; for correctness the storage layer must reject stale writers.
+  - title: Fencing tokens move safety into the storage layer
+    summary: Each lock grant carries a monotonically increasing token (etcd revision, ZooKeeper zxid, DynamoDB version). The resource rejects any write whose token is lower than the highest it has seen, so a paused ex-holder cannot clobber newer data.
+  - title: Release and renew only what you own
+    summary: Release with an atomic compare-and-delete (a Lua script that checks the random token before DEL) so a worker never frees a lock someone else now holds. Heartbeat well inside the TTL, typically at a third of it, so one missed beat does not lose the lease.
+  - title: Schedulers index by time bucket, not by scanning
+    summary: Storing jobs under bucket = floor(run_at / 60 s), partitioned by hash, turns "what is due" into a point read per bucket instead of a range scan over billions of rows. DB-backed queues use FOR UPDATE SKIP LOCKED so pollers never block on each other.
+  - title: Assume every job runs at least once
+    summary: Workers crash mid-job, leases expire, and retries happen, so handlers must be idempotent and keyed by job id plus attempt. Cap attempts and park poison jobs in a DLQ; add jitter to cron schedules so thousands of tenants do not fire at the same second.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Two writers, one lock
+    scenarioContext: >
+      Worker A takes a Redis lock with SET key token NX PX 10000, then hits a 15 s
+      stop-the-world GC pause. Worker B acquires the expired lock and writes. A wakes
+      and finishes its write to the same S3 object.
+    prompt: What change actually prevents A's stale write from corrupting the object?
+    options:
+      - Raise the lock TTL to 60 s so pauses never outlast the lease
+      - Have the store reject writes carrying a fencing token below the max seen
+      - Switch from a single Redis node to Redlock across five independent masters
+      - Make worker A check that it still holds the lock right before writing
+    correct: 1
+    explanation: >
+      Any time-based lease can expire while its holder is paused, and a check-then-write
+      still races because the pause can land between the check and the write. Only a
+      monotonic fencing token validated by the storage layer rejects A's late write.
+      Redlock spreads the lock across nodes but issues no token, so it has the same hole.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Why must lock release be a Lua script that compares the token before calling DEL?
+    options:
+      - A plain DEL is not replicated to Redis replicas until the next fsync
+      - Lua lets Redis extend the TTL atomically while the lock is deleted
+      - A late worker could otherwise delete a lock another worker now holds
+      - Redis forbids DEL on keys created with NX unless run inside a script
+    correct: 2
+    explanation: >
+      If worker 1's lock expired and worker 2 acquired it, a blind DEL from worker 1
+      frees worker 2's lock and lets a third worker in. Checking that the value still
+      equals your random token and deleting in one atomic script closes that window;
+      replication timing and TTL extension have nothing to do with it.
+
+  - id: q03
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A lease has a 30 s TTL. The team wants to tolerate two consecutive lost
+      heartbeats and still renew before expiry, with heartbeats evenly spaced.
+      What is the largest heartbeat interval in seconds?
+    answer: 10
+    unit: s
+    tolerance: 0
+    explanation: >
+      Surviving two lost beats means the third beat must land before the TTL runs out,
+      so 3 × interval ≤ 30 s, giving 10 s. This is why the common rule is heartbeat at
+      TTL / 3: one interval longer and a brief network blip costs the lease.
+
+  - id: q04
+    kind: mcq
+    difficulty: hard
+    prompt: What is Martin Kleppmann's core objection to Redlock for correctness-critical locking?
+    options:
+      - It assumes bounded clock drift and pauses, which real systems violate
+      - It needs a majority of five nodes, so one AZ outage blocks every lock
+      - It stores locks in memory only, so a restart always loses every lock
+      - It cannot release locks atomically because Lua scripts are per node
+    correct: 0
+    explanation: >
+      Redlock's safety argument depends on timing: clocks that drift little and processes
+      that do not pause longer than the TTL. A clock jump on one master or a long GC pause
+      breaks mutual exclusion, and it produces no fencing token to catch the violation.
+      Quorum availability is a cost, not the safety flaw.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: The billion-row poller
+    scenarioContext: >
+      A scheduler stores 2 billion future jobs in one table and every 5 s each of
+      40 pollers runs SELECT ... WHERE run_at <= NOW() AND status = 'pending' LIMIT 500.
+      Index bloat and lock contention push p99 dispatch delay past 3 minutes.
+    prompt: Which redesign scales dispatch without scanning the whole job table?
+    options:
+      - Add a composite index on (status, run_at) and raise the LIMIT to 5,000 rows
+      - Move the table to a larger instance and add read replicas for pollers
+      - Have pollers sleep a random 0–5 s so they stop colliding on hot rows
+      - Store jobs under a minute bucket plus hash shard and poll only due buckets
+    correct: 3
+    explanation: >
+      Keying jobs by floor(run_at / 60 s) and a shard id turns "what is due" into a point
+      read of one bucket per shard, and each shard can be owned by one poller. A better
+      index still range-scans a huge, churning B-tree, and replicas cannot take the writes
+      that mark jobs claimed.
+
+  - id: q06
+    kind: mcq
+    difficulty: standard
+    prompt: What does SELECT ... FOR UPDATE SKIP LOCKED give a Postgres-backed job queue?
+    options:
+      - Pollers grab disjoint unlocked rows instead of blocking on each other
+      - Rows are locked without a transaction, so claims never need a commit
+      - Pollers wait in FIFO order for row locks so no job is ever starved
+      - Locked rows are retried automatically once the lock timeout has expired
+    correct: 0
+    explanation: >
+      SKIP LOCKED makes each poller skip rows another transaction already holds, so N
+      workers claim N different jobs concurrently with no lock waits. It still needs a
+      transaction and gives no fairness order; plain FOR UPDATE is what makes pollers
+      queue behind each other.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Worker dies after the side effect
+    scenarioContext: >
+      A worker leases a "send invoice email" job, sends the email, then is killed
+      before marking the job done. The lease expires and another worker picks it up.
+    prompt: What design keeps the customer from getting a duplicate email?
+    options:
+      - Pass an idempotency key of job id to the email provider on every send
+      - Extend the lease to 24 hours so expired jobs are never picked up again
+      - Mark the job done before sending, then send the email asynchronously
+      - Have the second worker skip any job whose lease has expired at least once
+    correct: 0
+    explanation: >
+      Leases give at-least-once execution, so the side effect itself must be idempotent:
+      the provider dedupes on the job-id key and the retry becomes a no-op. Marking done
+      first flips the failure into a lost email, and skipping expired jobs drops every
+      job whose worker crashed before sending.
+
+  - id: q08
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A scheduler must dispatch 10 million jobs per minute. Each partition's poller can
+      claim and dispatch 2,500 jobs per second. How many partitions are needed at minimum?
+    answer: 67
+    unit: partitions
+    tolerance: 0
+    explanation: >
+      10,000,000 / 60 ≈ 166,667 jobs/s, and 166,667 / 2,500 ≈ 66.7, so 67 partitions is the
+      floor. In practice you would provision more (often a power of two like 128) so a
+      hot minute or a lost poller does not push dispatch behind schedule.
+
+  - id: q09
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Midnight cron stampede
+    scenarioContext: >
+      Fifty thousand tenants each configure a daily report with cron "0 0 * * *".
+      At 00:00 UTC the warehouse receives 50,000 queries within two seconds and times out.
+    prompt: What is the most effective scheduling fix that keeps each report daily?
+    options:
+      - Put a token bucket in front of the warehouse that rejects the overflow load
+      - Spread runs with a stable per-tenant offset hashed across a time window
+      - Scale the warehouse up for one hour every night just before midnight
+      - Queue every report at midnight and let workers drain them over a day
+    correct: 1
+    explanation: >
+      Hashing tenant id into an offset within, say, a two-hour window keeps each report
+      on a stable daily time while flattening the spike 3,600×. Rejecting overflow just
+      fails reports, and pre-scaling pays for a synchronized peak the scheduler itself
+      created.
+
+  - id: q10
+    kind: mcq
+    difficulty: hard
+    prompt: Why is a DynamoDB conditional write with a version attribute a safe lease primitive?
+    options:
+      - DynamoDB clocks are synced by Amazon Time Sync, so TTLs never drift
+      - Its TTL deletes expired items within one second of their expiry time
+      - Strongly consistent reads let any holder confirm it owns the lease
+      - The version is a monotonic token storage can check on every write
+    correct: 3
+    explanation: >
+      A conditional put that sets version = version + 1 only if the old version matches
+      gives a linearizable compare-and-set and a monotonic number to use as a fencing
+      token. DynamoDB's TTL deletion can lag by hours, so it must never drive lease expiry,
+      and a read-then-act check still races with pauses.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: The leader that did not know
+    scenarioContext: >
+      A ZooKeeper-elected leader for a shard is partitioned from the ensemble. Its
+      session expires and a new leader is elected, but the old one keeps serving writes
+      to the shard's database for 20 seconds.
+    prompt: What stops the old leader's writes from being accepted?
+    options:
+      - The ZooKeeper client kills the process the moment its session expires
+      - The database checks the leader epoch on each write and rejects stale ones
+      - Ephemeral znodes get deleted, which revokes the old leader's database access
+      - The new leader replays its log over the old one's writes once it starts
+    correct: 1
+    explanation: >
+      A partitioned client only learns its session expired once it reconnects, so it can
+      act as leader for a while. Writing the election epoch (or zxid) with every write and
+      having the database reject lower epochs fences it. Deleting znodes changes nothing
+      on a database that does not consult ZooKeeper.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: One-off reminders vs a pipeline
+    scenarioContext: >
+      A team needs two things: a reminder 24 hours after each of 5 million signups,
+      and a nightly five-step ETL with retries, branching, and a failure alert.
+    prompt: Which AWS split fits both workloads best?
+    options:
+      - Step Functions for the reminders and a cron Lambda for the nightly ETL
+      - SQS delay queues for the reminders and EventBridge rules chaining the ETL steps
+      - One-time EventBridge Scheduler entries for reminders; Step Functions for ETL
+      - One EventBridge cron rule per minute scanning DynamoDB for due reminders
+    correct: 2
+    explanation: >
+      EventBridge Scheduler supports millions of one-time schedules natively, so each
+      reminder is a fire-and-forget schedule. Step Functions models the multi-step ETL
+      with retries and branching. SQS delays cap at 15 minutes, and a minute-cron scanner
+      rebuilds the polling problem by hand.
+
+  - id: q13
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Backfilling a daily DAG
+    scenarioContext: >
+      A bug corrupted 30 days of a daily aggregation DAG. The fix is merged, and the team
+      wants to rerun all 30 days without disrupting today's scheduled run.
+    prompt: What makes the 30-day backfill safe to run?
+    options:
+      - Run each day's task once a minute until all 30 partitions are rewritten
+      - Delete the 30 bad partitions first, then trigger the DAG with today's date
+      - Pause the scheduler for the day and rerun every task by hand, one at a time
+      - Date-keyed tasks that overwrite their own partition, run at low concurrency
+    correct: 3
+    explanation: >
+      If each task reads and writes only the partition for its logical date and overwrites
+      it, reruns are idempotent and days can be replayed independently, with a concurrency
+      cap to protect sources. Deleting first leaves a window of missing data, and runs
+      keyed by wall-clock time would recompute the wrong day.
+
+  - id: q14
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A lease uses a 20 s TTL. A holder is frozen by a GC pause right after its last
+      renewal at t = 0; the next owner acquires at expiry. The frozen holder resumes at
+      t = 32 s and writes for 5 s before noticing. How many seconds do both holders write?
+    answer: 5
+    unit: s
+    tolerance: 0
+    explanation: >
+      The new owner holds from t = 20 s onward; the old holder writes from 32 s to 37 s.
+      The overlap is the full 5 s of stale writes, which no TTL choice can prevent once a
+      pause exceeds it. Fencing tokens make those 5 s harmless by rejecting the old token.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: When is a single-node Redis lock without fencing an acceptable choice?
+    options:
+      - When the job moves money but runs on a single region with low traffic
+      - When two holders only waste work, such as a duplicate cache rebuild
+      - When the lock TTL is longer than the job's p99 runtime by a wide margin
+      - When Redis runs with AOF fsync always so the lock survives restarts
+    correct: 1
+    explanation: >
+      For efficiency locks, an occasional double holder only costs duplicate effort, so a
+      cheap Redis lock is fine. Generous TTLs and durable AOF do not stop GC pauses or
+      clock jumps from creating two holders, so anything correctness-critical like money
+      still needs fencing at the storage layer.
+
+  - id: q16
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: The poison job
+    scenarioContext: >
+      One malformed job crashes its worker every time. Each crash expires the lease,
+      the job is reclaimed, and the worker pool spends 30% of its time restarting.
+    prompt: What is the right guardrail?
+    options:
+      - Count attempts on the job and route it to a DLQ after a max with backoff
+      - Shorten the lease TTL so crashed workers release the job much faster
+      - Retry forever on a fixed 1 s delay so the job eventually gets through cleanly
+      - Drop any job whose worker crashes so the pool is protected immediately
+    correct: 0
+    explanation: >
+      Tracking attempts and backing off exponentially, then parking the job in a DLQ after
+      N tries, isolates the poison message while keeping it for inspection. Shorter leases
+      only recycle the crash faster, and dropping on first crash loses jobs whose worker
+      died for unrelated reasons.

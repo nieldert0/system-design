@@ -1,0 +1,286 @@
+id: ch-13
+title: AWS Big Data, Analytics and ML Services
+recap:
+  - title: Shards are the unit of everything in Kinesis
+    summary: Each shard caps writes at 1 MB/s or 1,000 records/s and shares 2 MB/s of reads across classic consumers; Enhanced Fan-Out gives each consumer its own 2 MB/s pipe. Partition key skew can throttle one shard while the stream looks idle.
+  - title: Firehose buffers, Data Streams replays
+    summary: Firehose is a managed delivery pipe to S3, Redshift or OpenSearch with buffering and format conversion but no consumer replay; Data Streams and MSK keep an ordered, re-readable log for multiple independent consumers.
+  - title: Layout decides the Athena bill
+    summary: Athena charges about $5 per TB scanned, so columnar Parquet/ORC plus Hive-style partitions often cut cost 10-50x. Thousands of tiny files ruin both cost and latency, so compaction is part of the design.
+  - title: Redshift for repeated SQL, EMR for elastic jobs
+    summary: Redshift is an MPP warehouse whose distribution and sort keys decide join shuffle and block pruning; RA3 decouples storage. EMR runs transient Spark clusters on S3 with Spot task nodes for bursty batch work.
+  - title: Match SageMaker inference to traffic shape
+    summary: Real-Time endpoints suit steady low-latency traffic, Serverless suits spiky low-volume traffic with cold starts, Async suits large payloads and long runs, and Batch Transform suits offline scoring of whole datasets.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: One shard throttles, stream idle
+    scenarioContext: >
+      A 20-shard Kinesis stream ingests 6 MB/s total, yet producers get ProvisionedThroughputExceeded.
+      CloudWatch shows one shard at 1 MB/s while the rest sit below 0.3 MB/s; the key is tenant_id.
+    prompt: What is the most effective fix?
+    options:
+      - Salt the hot tenant's partition key with a suffix to spread its writes
+      - Enable Enhanced Fan-Out so the hot shard gets dedicated throughput
+      - Double the stream to 40 shards with UpdateShardCount uniform scaling now
+      - Switch the stream to on-demand capacity mode to absorb the hot shard
+    correct: 0
+    explanation: >
+      The limit is per shard and one tenant key hashes to a single shard, so adding shards or going on-demand still
+      routes that key to one shard at 1 MB/s. Salting the key spreads the tenant across shards (consumers re-aggregate).
+      Enhanced Fan-Out only raises read throughput, not write limits.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Five independent consumer apps read one Kinesis stream with classic GetRecords. What breaks first?
+    options:
+      - Writes throttle because each consumer counts against 1 MB/s ingest
+      - Each consumer averages 0.4 MB/s of the shard's shared 2 MB/s read budget
+      - The 5 GetRecords calls per second per shard limit trips immediately
+      - Record ordering breaks because consumers interleave their checkpoints
+    correct: 1
+    explanation: >
+      Classic consumers share 2 MB/s of read throughput per shard, so five apps split it and lag grows under load.
+      Enhanced Fan-Out gives each registered consumer its own 2 MB/s push pipe. The 5 calls/s limit also matters but is
+      a symptom of the same shared budget, and reads never consume write capacity.
+
+  - id: q03
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Bug needs last week's events
+    scenarioContext: >
+      Clickstream lands in S3 via Kinesis Data Firehose with no other consumer. A parsing bug corrupted 3 days of
+      derived tables and the team wants to re-run the new parser over the original events.
+    prompt: Where can they replay from?
+    options:
+      - Firehose's built-in 7-day replay by resetting its delivery position
+      - The Firehose backup bucket, which always stores every source record
+      - Only the raw objects Firehose already wrote to S3, if raw was kept
+      - Firehose's DLQ, which retains all records delivered in the last 24 hours
+    correct: 2
+    explanation: >
+      Firehose is a delivery pipe, not a log: there is no consumer position to rewind. Replay works only if the raw
+      events were persisted, typically the S3 objects themselves. Its backup bucket holds failed or pre-transform
+      records only when configured, so it is not a guaranteed full copy.
+
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Producers send 12,000 records/s averaging 0.5 KB each. With no key skew, what is the minimum number of
+      provisioned Kinesis shards needed for writes?
+    answer: 12
+    unit: shards
+    tolerance: 0
+    explanation: >
+      Bytes: 12,000 x 0.5 KB = 6 MB/s, needing 6 shards at 1 MB/s each. Records: 12,000 / 1,000 per shard = 12 shards.
+      Take the larger, 12. Small records hit the record-count limit before the byte limit, which surprises teams who
+      only size by MB/s.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Athena bill jumps tenfold
+    scenarioContext: >
+      Analysts query a 40 TB CSV log table in Athena, always filtering on a single day and selecting 4 of 60 columns.
+      Monthly scan cost passed $20k.
+    prompt: Which change cuts cost the most?
+    options:
+      - Gzip the CSV files so each scanned byte carries more log data
+      - Add a Glue crawler on a schedule so table stats stay up to date
+      - Raise Athena workgroup limits and use provisioned capacity units instead
+      - Convert to Parquet partitioned by dt so day filters prune folders
+    correct: 3
+    explanation: >
+      Partitioning by date skips all other days, and Parquet reads only 4 of 60 columns, compounding to well over 10x
+      less data scanned. Gzip helps compression but CSV still forces full-row reads and gzip is not splittable.
+      Provisioned capacity changes pricing model, not the bytes you scan.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Partitioned but still slow
+    scenarioContext: >
+      A streaming job writes Parquet every minute into dt/hour partitions, producing ~200,000 files of 50 KB each per
+      day. Athena queries over one day take minutes.
+    prompt: What is the root cause and fix?
+    options:
+      - Small-file overhead; compact files into ~128 MB-1 GB objects daily
+      - Parquet row groups too large; shrink them so each read is smaller
+      - Too few partitions; add a minute-level partition so pruning is finer
+      - Glue catalog lag; run MSCK REPAIR TABLE after every streaming write
+    correct: 0
+    explanation: >
+      Each tiny file costs an S3 GET, footer read and task scheduling, so per-file overhead dominates. Compacting into
+      large files restores throughput. Finer partitions make it worse by creating even more tiny files, which is the
+      tempting but backwards fix.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: A Redshift fact table joins a 50-row dimension and a 2-billion-row orders table. Which DISTSTYLE choice is right?
+    options:
+      - Dimension DISTSTYLE KEY on its id and orders DISTSTYLE EVEN
+      - Dimension DISTSTYLE ALL; orders KEY on the column joining it most
+      - Both tables DISTSTYLE EVEN so storage is balanced on all slices
+      - Both tables DISTSTYLE ALL so every join is local on each node
+    correct: 1
+    explanation: >
+      ALL copies the tiny dimension to every node so joins against it never shuffle, while KEY on the hot join column
+      co-locates large fact-to-fact joins. ALL on a 2-billion-row table multiplies storage and load time by node count,
+      and EVEN on both forces redistribution at query time.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Distribution key skews slices
+    scenarioContext: >
+      A Redshift table uses DISTKEY(customer_id). One enterprise customer owns 35% of rows. Query times vary wildly
+      and one slice shows far more disk use than others.
+    prompt: What is going on?
+    options:
+      - Sort key is missing, so zone maps cannot prune any of the blocks
+      - VACUUM has not run, so deleted rows inflate one slice's storage
+      - Key skew piles rows on one slice, making it the straggler for all
+      - WLM queue is undersized, so queries wait behind the hot customer's jobs
+    correct: 2
+    explanation: >
+      MPP queries finish when the slowest slice finishes, and a skewed DISTKEY puts a third of the data on one slice.
+      Pick a higher-cardinality key or EVEN. A missing sort key slows scans uniformly, but would not explain one slice
+      holding disproportionate disk.
+
+  - id: q09
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Nightly Spark job on a budget
+    scenarioContext: >
+      A 3-hour nightly Spark ETL runs on a permanent 30-node EMR cluster with HDFS that idles 21 hours a day.
+    prompt: Which redesign cuts cost with acceptable risk?
+    options:
+      - Keep HDFS but scale the long-lived cluster down to 10 nodes nightly
+      - Keep the cluster but switch every node, core included, to Spot
+      - Move the ETL into Redshift stored procedures on the existing cluster
+      - Transient EMR per run on S3, On-Demand core, Spot task nodes
+    correct: 3
+    explanation: >
+      Storing data in S3 lets the cluster be transient, so you pay for 3 hours not 24. Spot on task nodes is safe since
+      they hold no HDFS blocks. All-Spot core nodes risk losing HDFS data and the whole run on reclamation.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: When does MSK beat Kinesis Data Streams for a new pipeline?
+    options:
+      - When you need Kafka APIs, Connect, compacted topics or big messages
+      - When you need records kept longer than the 24-hour default window
+      - When you want zero capacity planning and pure per-GB billing only
+      - When producers need per-key ordering that Kinesis cannot guarantee today
+    correct: 0
+    explanation: >
+      MSK wins on Kafka ecosystem compatibility: Kafka Connect, Streams, log compaction and configurable message sizes
+      above Kinesis's 1 MB. Kinesis retention extends to 365 days and it orders per partition key too, so those are
+      not differentiators; zero capacity planning points to Kinesis on-demand.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: OpenSearch cluster goes red
+    scenarioContext: >
+      Daily log indices use 1 primary shard each and reach 180 GB per shard. Merges and recovery after a node restart
+      take hours and the cluster flaps to red.
+    prompt: What sizing change fixes this?
+    options:
+      - Add replicas so each 180 GB shard has more copies to recover from
+      - Use 5 primaries a day so each shard lands near the 10-50 GB range
+      - Split into hourly indices with 1 shard each to keep shards small
+      - Raise JVM heap to 64 GB per node so merges finish faster in memory
+    correct: 1
+    explanation: >
+      Shards in the 10-50 GB range recover and rebalance quickly; 180 GB shards make every relocation slow. Hourly
+      indices with one shard each overshoot into thousands of tiny shards that bloat cluster state. Heap above ~32 GB
+      loses compressed pointers and does not fix recovery time.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Spiky internal model
+    scenarioContext: >
+      An internal fraud-review model gets ~200 requests a day in bursts, payloads under 1 MB, and users tolerate a few
+      seconds of latency. A Real-Time endpoint on ml.m5.xlarge sits idle 98% of the time.
+    prompt: Which inference option fits best?
+    options:
+      - Batch Transform jobs every 15 minutes over the queued requests
+      - Async Inference with an S3 output location and SNS notification
+      - Serverless Inference, accepting occasional cold-start latency
+      - Real-Time endpoint with autoscaling down to one smaller instance
+    correct: 2
+    explanation: >
+      Serverless scales to zero and bills per invocation, matching sparse spiky traffic where seconds of latency are
+      fine. Async targets large payloads or long processing and adds an S3/SNS round trip. A small Real-Time instance
+      still bills 24/7.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Model great offline, bad live
+    scenarioContext: >
+      A churn model scores 0.91 AUC offline but 0.70 live. Training features came from a Spark job; the online service
+      recomputes them in Java with slightly different windowing.
+    prompt: Which design prevents this class of failure?
+    options:
+      - Retrain the model weekly so the live model catches up with the new features
+      - Shadow-deploy new models and compare live and offline AUC first
+      - Use SageMaker Model Monitor to alert once live drift is detected
+      - One feature definition in Feature Store serving offline and online
+    correct: 3
+    explanation: >
+      This is training-serving skew from two feature implementations. A Feature Store writes one definition to both an
+      offline store for training and an online store for inference, eliminating the mismatch. Model Monitor and shadow
+      tests only detect the problem after it ships.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A 100 TB JSON table is scanned fully by a daily query at $5 per TB. After conversion to Parquet with date
+      partitions, the query reads 1 day of 365 at 8x compression and 25% of columns. What is the new cost per query in
+      dollars? (Round to 2 decimals.)
+    answer: 0.04
+    unit: USD
+    tolerance: 0.01
+    explanation: >
+      One day is 100 / 365 = 0.274 TB; 8x compression gives 0.0342 TB; reading 25% of columns gives 0.00856 TB;
+      at $5/TB that is about $0.04. Versus $500 for the full JSON scan, layout alone gives a >10,000x reduction.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: Why use Managed Service for Apache Flink rather than a Lambda consumer for 10-minute session windows?
+    options:
+      - Flink keeps checkpointed keyed state and event-time watermarks
+      - Lambda cannot read from Kinesis Data Streams without a Firehose hop
+      - Lambda reorders records within a shard, breaking all window math
+      - Flink processes records at lower cost per GB than Lambda in all cases
+    correct: 0
+    explanation: >
+      Session windows need durable per-key state across many batches and event-time handling for late data; Flink
+      provides checkpointed state and watermarks. Lambda can read Kinesis directly and preserves shard order, but it is
+      stateless between invocations, so you would rebuild state in DynamoDB yourself.
+
+  - id: q16
+    kind: mcq
+    difficulty: hard
+    prompt: Redshift RA3 nodes and Spectrum both touch S3. What does RA3 change that Spectrum does not?
+    options:
+      - RA3 lets Redshift query external Parquet tables without loading them
+      - RA3 decouples managed storage so compute scales apart from data size
+      - RA3 removes the need for distribution keys by caching all data locally
+      - RA3 bills per TB scanned like Athena instead of per node-hour used
+    correct: 1
+    explanation: >
+      RA3 keeps native tables in Redshift Managed Storage on S3 with a local SSD cache, so you size nodes for compute,
+      not disk. Spectrum is the feature that queries external S3 tables, billed per TB scanned. Distribution keys still
+      matter on RA3 because joins still shuffle across nodes.

@@ -974,4 +974,4 @@
 	{/if}
 </section>
 
-<StateTransferDialog bind:open={transferOpen} {slug} {title} {bank} />
+<StateTransferDialog bind:open={transferOpen} {slug} {title} />

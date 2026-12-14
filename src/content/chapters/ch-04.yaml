@@ -1,0 +1,275 @@
+id: ch-04
+title: Caching Policies and Strategies
+recap:
+  - title: Write strategy decides your failure mode
+    summary: Cache-aside keeps the DB authoritative but races on concurrent read+write; write-through pays write
+      latency for freshness; write-behind buys throughput by risking loss of un-flushed writes on node crash.
+  - title: Invalidate, don't update
+    summary: Deleting the key after the DB commit (plus a short TTL as a safety net) avoids the lost-update race
+      that "set cache to new value" creates when two writers interleave.
+  - title: Expiry is a coordinated event
+    summary: Synchronized TTLs turn one hot key's expiry into a stampede; single-flight locks, jittered TTLs and
+      probabilistic early refresh spread or collapse the rebuild.
+  - title: Misses that never hit are the dangerous ones
+    summary: Cache penetration (lookups for keys that do not exist) bypasses the cache entirely; negative caching
+      and a Bloom filter in front of the DB stop it.
+  - title: Hit ratio is a DB capacity number
+    summary: Origin load equals total traffic times miss ratio, so a drop from 99% to 95% hits is a 5x DB load
+      increase; CDN cache keys, origin shield and eviction policy all move that number.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Stale price after a sale
+    scenarioContext: >
+      A cache-aside service on ElastiCache shows the old price for hours after an update. Logs show a read
+      missed, loaded the old row, then a write committed and deleted the key, then the read populated the
+      cache.
+    prompt: Which change most directly closes this window?
+    options:
+      - Set the cache to the new value after the DB write instead of deleting it
+      - Delay a second delete of the key briefly after commit and keep a short TTL
+      - Move to write-behind so the cache receives every write before the database
+      - Switch eviction from LRU to LFU so the stale key ages out of memory faster
+    correct: 1
+    explanation: >
+      The bug is a slow reader repopulating with a value read before the commit; a delayed second delete (plus
+      a bounded TTL) removes that late write. Updating the cache instead of deleting creates its own
+      interleaving race between two writers, and eviction policy does nothing for correctness.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Write-behind node loss
+    scenarioContext: >
+      Cart updates are written to a Redis primary and flushed to Aurora every 5 seconds. The primary dies; the
+      replica is promoted with async replication lag.
+    prompt: What is the real exposure here?
+    options:
+      - Up to 5 s of buffered writes plus replication lag can vanish silently
+      - Nothing, because the replica is promoted with the full write-back queue
+      - Only reads stall briefly until the replica warms its working set again
+      - Aurora rejects the next flush because sequence numbers no longer match
+    correct: 0
+    explanation: >
+      Write-behind makes the cache the temporary system of record; anything not yet flushed and not yet
+      replicated is gone. Async replica promotion does not carry an un-replicated queue, which is why
+      write-behind needs a durable log (e.g. Kinesis/SQS) when loss is unacceptable.
+
+  - id: q03
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Midnight homepage stampede
+    scenarioContext: >
+      A homepage aggregate is cached with a fixed 1-hour TTL. At each expiry, 4,000 concurrent requests miss
+      together and RDS CPU spikes to 100% for 20 seconds.
+    prompt: Which fix collapses the rebuild to roughly one DB query?
+    options:
+      - Add random jitter of plus or minus 10% to every key's expiry
+      - Single-flight lock so one caller rebuilds and others serve stale
+      - Add RDS read replicas and route cache misses across all of them
+      - Raise the TTL to 24 hours so expiries happen 24x less frequently
+    correct: 1
+    explanation: >
+      This is one hot key, so jitter does nothing; it spreads many keys, not concurrent callers of one key. A
+      single-flight lock (or serve-stale-while-one-refreshes) turns 4,000 misses into one query; replicas and
+      longer TTLs only shrink or delay the spike.
+
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: Why does probabilistic early expiration (XFetch) beat a plain refresh lock under heavy load?
+    options:
+      - It moves rebuild cost to the DB replica so the primary is untouched
+      - It removes the need for any TTL because keys are refreshed forever
+      - It guarantees exactly one refresh per key without any coordination
+      - It refreshes before expiry, so no caller ever sees a hard miss window
+    correct: 3
+    explanation: >
+      XFetch lets a request recompute early with rising probability as expiry nears, weighted by rebuild cost,
+      so the value is usually refreshed before it lapses. It does not guarantee exactly one refresher; it
+      makes duplicates rare without a lock round-trip.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Random-ID enumeration attack
+    scenarioContext: >
+      A bot requests /users/{random-uuid} at 30k req/s. Every lookup misses the cache and hits DynamoDB,
+      burning provisioned capacity while hit ratio for real users is unchanged.
+    prompt: What stops this most cheaply?
+    options:
+      - Cache-aside with a longer TTL on every user key already stored in Redis
+      - Bloom filter of valid IDs checked first, plus short-TTL negative entries
+      - Switch DynamoDB to on-demand so the table absorbs the random-key load
+      - Add DAX in front of DynamoDB so the item cache handles these lookups
+    correct: 1
+    explanation: >
+      This is cache penetration: keys that never exist are never cached, so TTLs and DAX miss every time. A
+      Bloom filter rejects definitely-absent IDs in memory and negative caching absorbs repeats; on-demand
+      just converts the attack into a bill.
+
+  - id: q06
+    kind: edge-case
+    difficulty: standard
+    prompt: What is the hidden hazard of caching "not found" results to stop penetration?
+    options:
+      - Not-found results are never cacheable because they lack an ETag header
+      - Negative entries consume far more memory than the positive entries
+      - Redis cannot store null values, so a sentinel breaks serialization
+      - Negative entries can mask a record created moments after the lookup
+    correct: 3
+    explanation: >
+      A newly created user can be reported missing until the negative entry expires, so negative TTLs must be
+      short or invalidated on create. Memory and serialization are easily handled with a small sentinel value;
+      correctness lag is the real cost.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Celebrity key melts a shard
+    scenarioContext: >
+      One ElastiCache cluster-mode shard hits 100% CPU whenever a viral post's key gets 400k reads/s; the
+      other 11 shards sit at 15%.
+    prompt: Which fix actually spreads the load?
+    options:
+      - Add more shards so the cluster rebalances slots across more nodes
+      - Scale the cluster vertically to a larger node type with more vCPUs
+      - Add an in-process L1 cache with a few-second TTL in each app server
+      - Turn on cluster-mode replicas and send writes to all of the replicas
+    correct: 2
+    explanation: >
+      A single key lives in one slot on one shard, so resharding never splits it. A short-TTL local L1 cache
+      (or key replication like post:123#1..#N) absorbs reads before they reach Redis; replicas help only for
+      reads, and writes to replicas are not how Redis works.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: A nightly analytics job scans every product once. Afterward the hit ratio crashes. Why?
+    options:
+      - LRU let one-time scanned keys evict the genuinely hot working set
+      - LFU frequency counters overflowed and reset every key to the same rank
+      - TTLs on all keys were refreshed, so they expired at the same moment
+      - The scan triggered Redis active defragmentation and flushed memory
+    correct: 0
+    explanation: >
+      Scan pollution is LRU's classic weakness: recency treats a one-time read like a hot one. LFU or
+      admission policies such as TinyLFU require a key to prove frequency before it can evict a hot item.
+
+  - id: q09
+    kind: edge-case
+    difficulty: hard
+    prompt: Why does pure LFU go wrong after a trending topic fades?
+    options:
+      - Frequency counting blocks the event loop when many keys are touched
+      - LFU evicts the newest key first, so a trend is evicted on its first read
+      - LFU requires a TTL on every key and fails on keys without any expiry
+      - High old counts keep dead keys resident while new hot keys get evicted
+    correct: 3
+    explanation: >
+      Without aging, yesterday's high counts dominate and new hot items cannot win a slot. Redis LFU decays
+      counters (lfu-decay-time) and TinyLFU uses periodic halving for exactly this reason.
+
+  - id: q10
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: CloudFront hit ratio at 12%
+    scenarioContext: >
+      Product pages behind CloudFront forward all query strings and cookies. Marketing appends utm_* params
+      and each user carries a unique session cookie.
+    prompt: What is the root cause of the low hit ratio?
+    options:
+      - The default TTL is too low, so objects expire before reuse happens
+      - Origin shield is disabled, so each edge fetches separately from origin
+      - Cache key includes unique cookies and utm params, so nothing is shared
+      - Compression is enabled, so CloudFront stores a variant per encoding
+    correct: 2
+    explanation: >
+      Every distinct cookie and query string forms a new cache key, so each user effectively has a private
+      cache. A cache policy that whitelists only meaningful params and no cookies fixes it; origin shield
+      helps only once objects are actually shareable.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: "What does `Cache-Control: max-age=60, stale-while-revalidate=300` buy you?"
+    options:
+      - Clients may use a 5-minute-old copy only when the origin returns a 5xx
+      - Revalidation happens every 300 s regardless of the 60 s max-age value
+      - After 60 s, serve stale up to 5 min while refetching in the background
+      - Stale data is blocked for 300 s while the cache waits for a fresh copy
+    correct: 2
+    explanation: >
+      SWR hides refresh latency: once fresh time lapses, the cache serves the stale object instantly and
+      revalidates asynchronously. Serving stale only on origin errors is stale-if-error, a separate directive.
+
+  - id: q12
+    kind: mcq
+    difficulty: hard
+    prompt: When does enabling CloudFront Origin Shield pay off most?
+    options:
+      - Single-region traffic where one edge serves nearly all of the users
+      - Fully dynamic responses marked no-store that bypass every cache tier
+      - Many edges worldwide missing the same objects against a weak origin
+      - Static assets already versioned with immutable year-long cache TTLs
+    correct: 2
+    explanation: >
+      Origin Shield adds a regional tier that collapses misses from many edges into one origin fetch. It does
+      nothing for no-store content and adds little when one edge already sees all traffic.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    prompt: Why can write-through still return stale reads in a multi-writer setup?
+    options:
+      - Write-through always skips the database when the cache write succeeds
+      - Cache writes are never acknowledged, so clients read before they land
+      - Two writers can commit DB then cache in opposite orders, so last cache wins
+      - Write-through disables TTLs, so stale values are never evicted at all
+    correct: 2
+    explanation: >
+      DB and cache writes are two non-atomic steps; writer A can commit first but update the cache last,
+      leaving A's older value cached. Versioned writes (compare-and-set on version) or invalidation fix the
+      ordering.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      An API serves 50,000 req/s with a 98% cache hit ratio. A deploy drops the hit ratio to 90%. How many
+      req/s now reach the database?
+    answer: 5000
+    unit: req/s
+    tolerance: 0.02
+    explanation: >
+      DB load = traffic x miss ratio. Before: 50,000 x 0.02 = 1,000 req/s. After: 50,000 x 0.10 = 5,000 req/s.
+      An 8-point hit drop is a 5x DB load increase, which is why hit ratio must be alarmed on.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A Redis cache holds 20 million keys; each value is 1.5 KB and per-key overhead (key, dict entry,
+      metadata) is 100 bytes. How many GB of memory are needed before replication? (Use 1 GB = 10^9 bytes.)
+    answer: 32
+    unit: GB
+    tolerance: 0.05
+    explanation: >
+      Per key = 1,500 + 100 = 1,600 bytes. 20,000,000 x 1,600 = 32,000,000,000 bytes = 32 GB. Leave headroom
+      (about 25%) for fragmentation and fork copy-on-write, so pick nodes larger than 32 GB.
+
+  - id: q16
+    kind: edge-case
+    difficulty: standard
+    prompt: Why can a Vary header quietly destroy a CDN's hit ratio?
+    options:
+      - Vary disables gzip and forces the CDN to store uncompressed copies
+      - Vary forces the CDN to revalidate every request with the origin
+      - CDNs ignore Vary, so users receive the wrong language variant
+      - Vary on User-Agent caches one variant per browser string seen
+    correct: 3
+    explanation: >
+      Each distinct value of a Vary'd header becomes a separate cached variant, and User-Agent has thousands
+      of values. Normalize the header to a few classes (e.g. CloudFront-Is-Mobile-Viewer) instead.

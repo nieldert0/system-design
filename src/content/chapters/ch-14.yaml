@@ -1,0 +1,284 @@
+id: ch-14
+title: Designing a URL Shortener Service
+recap:
+  - title: The redirect code is a product decision
+    summary: A 301 lets browsers and proxies cache the mapping indefinitely, which saves load but loses click analytics and makes link edits invisible. A 302 or 307 sends every click back through your edge, keeping telemetry and editability.
+  - title: Size the keyspace before choosing a length
+    summary: Base62 gives 62^7 ≈ 3.5 trillion keys at 7 characters, enough for decades at billions of links a year. Length also decides how guessable keys are, which matters for private links.
+  - title: Key generation trades collisions for coordination
+    summary: Hash truncation needs a collision check on every write; a counter or Snowflake ID never collides but yields enumerable keys; a Key Generation Service hands out pre-allocated ranges, trading a little waste for no hot path coordination.
+  - title: Keep writes off the redirect path
+    summary: Redirects are read-heavy and latency-sensitive, so click counting goes to an async stream such as Kinesis or SQS feeding S3 and Athena instead of a synchronous database increment per click.
+  - title: Hot links need stampede protection
+    summary: A viral link can expire from cache and send thousands of concurrent misses to DynamoDB at once. Request coalescing, early refresh and CloudFront caching of 302s with short TTLs keep the origin safe.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Marketing loses click data
+    scenarioContext: >
+      After switching redirects to 301 to cut origin load, marketing reports repeat-visitor clicks dropped ~60%, and a
+      customer who edited a link's destination says old visitors still land on the old page.
+    prompt: What explains both symptoms?
+    options:
+      - Browsers cache 301s permanently, skipping your server on repeat clicks
+      - CloudFront ignores Cache-Control on 301 responses at every edge
+      - DynamoDB eventual consistency serves stale mappings after the edit
+      - The analytics stream drops records when shard limits are exceeded
+    correct: 0
+    explanation: >
+      Browsers treat 301 as permanent and reuse the cached target without contacting you, so repeat clicks are
+      invisible and edits never reach them. Eventual consistency would only cause staleness for seconds, not
+      indefinitely for returning visitors. Use 302/307 and let a CDN cache with a short TTL.
+
+  - id: q02
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      The service creates 1 billion new links per month and must not run out of keys for 100 years. What is the
+      minimum Base62 key length?
+    answer: 7
+    unit: characters
+    tolerance: 0
+    explanation: >
+      Total links = 1e9 x 12 x 100 = 1.2e12. 62^6 ≈ 5.7e10 is too small, while 62^7 ≈ 3.5e12 covers 1.2e12 with
+      headroom. So 7 characters; adding an 8th buys sparsity against enumeration rather than capacity.
+
+  - id: q03
+    kind: mcq
+    difficulty: hard
+    prompt: Keys come from an auto-increment counter encoded in Base62. What is the main production risk?
+    options:
+      - Base62 encoding of a counter produces collisions past 62^7 IDs
+      - Sequential keys let anyone enumerate every link, private ones too
+      - Counter values cannot be sharded across DynamoDB partitions evenly
+      - Redirect latency rises because sequential keys defeat CDN caching
+    correct: 1
+    explanation: >
+      Sequential IDs are trivially walkable, exposing private document or invite links to scrapers. Fixes include
+      shuffling with a bijective permutation or using random keys. Encoding a unique counter never collides, and
+      DynamoDB hashes the key, so sequential values still spread across partitions.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: MD5 truncation starts colliding
+    scenarioContext: >
+      The service takes the first 7 Base62 chars of MD5(longURL). At 2 billion stored links, writes start returning
+      someone else's link for new URLs.
+    prompt: What is the correct fix?
+    options:
+      - Use SHA-256 instead of MD5 so the truncated prefix has fewer clashes
+      - Increase to 8 characters and rehash all existing links in a migration
+      - Conditional write; on clash, append a salt and rehash until it fits
+      - Cache recent hashes in Redis so duplicates are caught before writes
+    correct: 2
+    explanation: >
+      Any truncated hash collides by the birthday bound, so the write must be conditional (attribute_not_exists) with a
+      retry that perturbs the input. Switching to SHA-256 changes nothing because the 7-char prefix has the same entropy.
+      A Redis cache misses collisions with older keys.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Why do teams use a Key Generation Service that hands out pre-generated key ranges?
+    options:
+      - Ranges let the redirect path skip DynamoDB and read keys from memory
+      - It guarantees keys are cryptographically random and unguessable
+      - It removes the need for any uniqueness constraint in the database
+      - Each app server gets a block, so writes need no per-key coordination
+    correct: 3
+    explanation: >
+      A KGS leases a block of unused keys to each server, so creation is a local pop with no collision checks. The
+      cost is losing unused keys when a server crashes. Ranges from a counter are not unguessable unless shuffled, and
+      the redirect path still has to look up the mapping.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Celebrity link expires from cache
+    scenarioContext: >
+      A link shared by an account with 80M followers gets 50k RPS. When its ElastiCache TTL expires, DynamoDB throttles
+      and p99 redirect latency spikes to 3 s for ~10 seconds.
+    prompt: Which fix addresses the root cause?
+    options:
+      - Coalesce misses per key so one request refills the cache entry
+      - Raise DynamoDB provisioned capacity to absorb the miss burst
+      - Lower the cache TTL so entries refresh more often under heavy load
+      - Switch the table to on-demand mode so it never throttles bursts
+    correct: 0
+    explanation: >
+      This is a cache stampede: thousands of concurrent misses for one key hit the database at once. Single-flight
+      locking or probabilistic early refresh means one request rebuilds the entry. More capacity helps, but a single
+      hot partition still caps at ~3,000 RCU, and shorter TTLs cause more stampedes.
+
+  - id: q07
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Redirect p99 tracks DB writes
+    scenarioContext: >
+      Each redirect does GetItem for the target then UpdateItem to increment a click counter. Under a viral link,
+      redirects slow and the counter item throttles.
+    prompt: What is the best redesign?
+    options:
+      - Use DynamoDB atomic counters with a write-sharded counter item
+      - Return the redirect, then emit the click event to Kinesis async
+      - Move counters to ElastiCache INCR and flush them to DynamoDB hourly
+      - Batch counter updates in the app server and write them every second
+    correct: 1
+    explanation: >
+      Removing the write from the redirect path keeps latency read-only; events flow via Kinesis or Firehose to S3 and
+      Athena for rich analytics. Sharded counters still put a write on every click. ElastiCache INCR is tempting but
+      loses counts on node failure and still adds a hop to each redirect.
+
+  - id: q08
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Custom alias race
+    scenarioContext: >
+      Two users request the custom alias /launch within the same 50 ms. The service checks existence with GetItem,
+      then writes with PutItem, and both users get success.
+    prompt: What prevents this?
+    options:
+      - Use a strongly consistent GetItem before the PutItem call
+      - Wrap the GetItem and PutItem calls in a DynamoDB transaction
+      - PutItem with a condition that the alias key does not yet exist
+      - Take a Redis lock on the alias around the check-then-write step
+    correct: 2
+    explanation: >
+      A conditional PutItem with attribute_not_exists makes the check and write atomic, so the second request fails
+      cleanly. Strongly consistent reads still leave a race window between read and write. A Redis lock works but adds
+      a dependency and lease-expiry edge cases for no gain.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Links have an expiry date. Which cleanup approach fits DynamoDB best?
+    options:
+      - Write expired keys into an SQS delay queue that deletes on arrival
+      - A nightly Scan job that deletes every item past its expiry date
+      - Keep items forever and filter expired ones in the redirect logic
+      - DynamoDB TTL deletes items in the background; check expiry on read
+    correct: 3
+    explanation: >
+      TTL deletes items for free without consuming write capacity, but deletion can lag by hours or days, so the read
+      path must also reject expired items. A nightly Scan burns read capacity across the whole table. Keeping items
+      forever also prevents reusing aliases.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Going multi-region
+    scenarioContext: >
+      Users in Asia see 250 ms redirects from a us-east-1 stack. Writes are 1% of traffic; reads must be local.
+    prompt: Which AWS design fits?
+    options:
+      - DynamoDB Global Tables plus regional stacks with Route 53 latency
+      - Aurora Global Database with read replicas in each target region
+      - CloudFront with a 1-year TTL on every redirect at the edge
+      - Single-region DynamoDB with DAX clusters deployed in every region
+    correct: 0
+    explanation: >
+      Global Tables replicate writes to every region and Route 53 latency routing sends users to the nearest stack, so
+      reads stay local. A 1-year edge TTL fixes latency but loses analytics and link edits. DAX is regional and cannot
+      cache a table in another region.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Global Tables alias conflict
+    scenarioContext: >
+      With Global Tables active in two regions, users in us-east-1 and ap-south-1 claim the alias /sale within the same
+      second; both conditional writes succeed locally.
+    prompt: What happens and how do you fix it?
+    options:
+      - DynamoDB rejects the later write during replication automatically
+      - Last writer wins; route all alias creation to one home region
+      - Both items persist under the same key with two version attributes
+      - The conditional check runs globally, so neither write succeeds
+    correct: 1
+    explanation: >
+      Global Tables resolve conflicts with last-writer-wins, so one user silently loses the alias they were promised.
+      Conditional checks are evaluated only in the local region. Routing uniqueness-sensitive writes to a single home
+      region restores a single authority for that key.
+
+  - id: q12
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      The service sees 10,000 redirects/s at peak with a 95% CloudFront hit ratio, and ElastiCache absorbs 90% of
+      the remaining requests. How many reads per second reach DynamoDB?
+    answer: 50
+    unit: reads/s
+    tolerance: 0
+    explanation: >
+      CloudFront misses = 10,000 x 0.05 = 500/s reach origin. ElastiCache misses = 500 x 0.10 = 50/s hit DynamoDB.
+      Layered caches multiply, which is why origin can be tiny even at high RPS, and why one cache layer failing
+      changes database load by 10-20x.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: You want CloudFront to absorb redirect load but keep analytics. What setup works?
+    options:
+      - Cache 301s at the edge and read click counts from CloudFront logs
+      - Disable edge caching and log every redirect at the origin instead
+      - Cache 302s with a short s-maxage and analyze CloudFront access logs
+      - Cache redirects in the browser with a 1-day max-age on each 302
+    correct: 2
+    explanation: >
+      Short s-maxage lets the edge cache while browsers still hit CloudFront per click, and CloudFront logs capture each
+      click even on edge hits. 301s with browser caching hide repeat clicks entirely, and browser max-age has the same
+      blind spot.
+
+  - id: q14
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Day-0 MVP architecture
+    scenarioContext: >
+      A startup expects 50 redirects/s at launch, maybe 5,000 in a year, with a 2-person team and no ops staff.
+    prompt: Which stack fits Day 0 best?
+    options:
+      - EKS with Redis Cluster and Aurora in three Availability Zones
+      - ECS on Fargate with ElastiCache and DynamoDB Global Tables everywhere
+      - Single EC2 instance with PostgreSQL and Nginx serving redirects
+      - API Gateway plus Lambda plus DynamoDB on-demand, CloudFront ahead
+    correct: 3
+    explanation: >
+      Serverless scales from 50 to 5,000 RPS with no servers and bills per request, and adding ElastiCache or ALB/ECS
+      later is cheap. A single EC2 box is a single point of failure, while EKS plus Aurora buys operational load the
+      team cannot staff.
+
+  - id: q15
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Shortener used for phishing
+    scenarioContext: >
+      Security finds attackers creating thousands of short links to credential-phishing pages, and mail providers start
+      blocking the domain.
+    prompt: Which control addresses this best?
+    options:
+      - Scan targets on creation and re-check async; block flagged keys
+      - Switch to 301 redirects so mail scanners see the real target
+      - Require CAPTCHA only on the custom alias creation endpoint
+      - Lengthen keys to 10 characters so attackers cannot guess them
+    correct: 0
+    explanation: >
+      Checking destinations against threat feeds such as Safe Browsing at creation, and re-scanning since targets
+      change, lets you disable bad keys before reputation damage spreads. Key length and redirect codes do nothing
+      about malicious destinations, and CAPTCHA only slows bulk creation.
+
+  - id: q16
+    kind: mcq
+    difficulty: standard
+    prompt: Why choose 307 over 302 for an API shortener that forwards POST requests?
+    options:
+      - 307 is cacheable by browsers and 302 is never cacheable anywhere
+      - 307 preserves method and body; clients may turn 302 into a GET
+      - 307 is permanent and lets proxies skip the shortener after one hit
+      - 307 carries the query string while 302 strips it on every redirect
+    correct: 1
+    explanation: >
+      With 302, many clients historically switch POST to GET and drop the body; 307 guarantees the same method and
+      body. 307 is temporary, unlike 308, and both codes preserve the target URL as given, including query strings.

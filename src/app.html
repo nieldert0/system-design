@@ -4,16 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <script>
-      // Set the theme before paint. Storage may be blocked, so fall back to the OS.
+      // Set the theme before paint. Dark-first; a saved 'light' or 'dark' choice wins.
       (function () {
         var t = null;
         try {
           t = localStorage.getItem('theme');
         } catch (e) {}
-        if (t !== 'light' && t !== 'dark')
-          t = matchMedia('(prefers-color-scheme: dark)').matches
-            ? 'dark'
-            : 'light';
+        if (t !== 'light' && t !== 'dark') t = 'dark';
         document.documentElement.classList.toggle('dark', t === 'dark');
       })();
     </script>

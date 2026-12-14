@@ -1,0 +1,562 @@
+module: storage-engines
+
+subskills:
+  - id: btree-in-place
+    title: B-trees and update in place
+    sectionAnchor: b-tree-update-in-place
+    intro: 'A B-tree keeps sorted keys in fixed-size pages (8 KB in PostgreSQL, 16 KB in InnoDB) and overwrites the page that holds a key. Reads cost a few page hops, but every small change rewrites a whole page, at a random spot on disk.'
+  - id: lsm-write-path
+    title: The LSM write and read path
+    sectionAnchor: lsm-tree-append-then-merge
+    intro: 'An LSM-tree appends each write to the WAL, inserts it into an in-memory memtable, flushes full memtables as immutable sorted SSTables, and merges them in the background. Reads check newest data first and use per-file Bloom filters to skip files that cannot hold the key.'
+  - id: compaction
+    title: Compaction strategies
+    sectionAnchor: compaction-strategies
+    intro: 'Size-tiered compaction merges similar-sized files: low write amplification, but more files per read and up to 2× disk during big merges. Leveled compaction keeps one file per key range per level: reads and space stay tight, at the cost of rewriting data ~10× per level.'
+  - id: amplification-math
+    title: The three amplifications
+    sectionAnchor: the-three-amplifications
+    intro: 'Write amplification is disk bytes written ÷ app bytes written, read amplification is disk reads per lookup, and space amplification is disk bytes ÷ live bytes. No engine minimises all three; pick the one your workload pays for.'
+  - id: engine-choice
+    title: Choosing an engine
+    sectionAnchor: trade-offs
+    intro: 'Pick B-tree engines (PostgreSQL, InnoDB) for read-heavy OLTP, range scans and stable latency. Pick LSM engines (RocksDB, Cassandra, DynamoDB-style stores) for heavy write ingest, and budget disk and I/O for compaction.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [lsm-write-path]
+    prompt: 'In an LSM-tree, what must happen before a write is acknowledged to the client?'
+    options:
+      - 'It is merged into the last SSTable level'
+      - 'It is appended to the WAL and memtable'
+      - 'It overwrites its page in the buffer pool'
+      - 'It is added to every SSTable Bloom filter'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [btree-in-place, amplification-math]
+    prompt: 'InnoDB updates one 100-byte row on a 16 KB page, and the page is flushed before anything else on it changes. Roughly what is the write amplification from the page alone?'
+    options:
+      - 'About 1×, only the row is written'
+      - 'About 10×, from the redo log'
+      - 'About 160×, a whole page per row'
+      - 'About 2×, from the doublewrite'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [compaction]
+    prompt: 'A read-heavy table runs short on disk. Which compaction strategy usually keeps space overhead lowest?'
+    options:
+      - 'Size-tiered, since it merges less often'
+      - 'Leveled, about 10% space overhead'
+      - 'No compaction, since files are immutable'
+      - 'Time-window, for any kind of data'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [engine-choice, lsm-write-path]
+    prompt: 'A team moves a delete-heavy work queue onto Cassandra. Reads get slower every day. What is the most likely cause?'
+    options:
+      - 'Bloom filters fill up and stop working'
+      - 'B-tree page splits ripple up the tree'
+      - 'The WAL grows without being truncated'
+      - 'Reads scan piles of unexpired tombstones'
+    correct: 3
+
+probes:
+  # --- btree-in-place ---
+  - id: bt-1
+    subskill: btree-in-place
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why does a B-tree reach 100 million keys with a tree only 3 levels deep?'
+    options:
+      - text: 'Each page holds hundreds of keys, so fan-out is ~500'
+      - text: 'It keeps all keys in memory, so depth never matters'
+        misconceptionTag: btree-all-in-memory
+        followUp:
+          prompt: 'If 100 GB of keys sat only in RAM, would the engine need disk pages at all?'
+          options:
+            - 'Yes, the data lives in pages on disk'
+            - 'No, it could skip disk entirely'
+          correct: 0
+      - text: 'It is a binary tree, so depth grows only as log2(n)'
+        misconceptionTag: binary-tree-confusion
+        followUp:
+          prompt: 'log2 of 100 million is about 27. Does that match a depth of 3?'
+          options:
+            - 'No, each node must branch far more'
+            - 'Yes, 27 and 3 are close enough'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A colleague says: "Depth 3 means every lookup costs 3 disk reads." What is the strongest correction?'
+      options:
+        - 'Upper levels are small and cached, so ~1 read'
+        - 'Depth is 3 only for keys near the root page'
+        - 'Each level is read from SSD in parallel'
+      correct: 0
+      explanation: 'The root plus ~500 second-level pages is about 8 MB, which stays in the buffer pool. Only the leaf usually hits disk, so a lookup is about one read.'
+    microExplanation: 'With ~500 pointers per page, depth 3 addresses 500³ = 125 million keys. High fan-out keeps the tree shallow, and caching the top levels makes a lookup about one disk read.'
+    referenceAnchor: b-tree-update-in-place
+
+  - id: bt-2
+    subskill: btree-in-place
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "InnoDB writes are cheap because each update only touches the bytes of the row that changed."'
+    options:
+      - text: 'Rows are never updated; InnoDB only appends'
+        misconceptionTag: innodb-append-only
+        followUp:
+          prompt: 'Does InnoDB rewrite the page that holds the row, or append a new file?'
+          options:
+            - 'It rewrites the page in place'
+            - 'It appends a new sorted file'
+          correct: 0
+      - text: 'The unit of write is a 16 KB page, not the row'
+      - text: 'Only the WAL is written; pages never are'
+        misconceptionTag: wal-only
+        followUp:
+          prompt: 'What happens to dirty pages at a checkpoint?'
+          options:
+            - 'They are written back to disk'
+            - 'They are dropped from memory'
+          correct: 0
+    correct: 1
+    microExplanation: 'The disk unit is the page, so changing 100 bytes can cost a 16 KB page write. InnoDB also writes pages to the doublewrite buffer first, nearly doubling it.'
+    referenceAnchor: b-tree-update-in-place
+
+  # --- lsm-write-path ---
+  - id: lsm-1
+    subskill: lsm-write-path
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A RocksDB node crashes 0.8 seconds after acknowledging a write that is still only in the memtable. What happens on restart?'
+    options:
+      - text: 'The write is lost; it was never on disk'
+        misconceptionTag: forgot-wal
+        followUp:
+          prompt: 'What did the engine append to disk before acknowledging?'
+          options:
+            - 'The WAL record for the write'
+            - 'Nothing until the next flush'
+          correct: 0
+      - text: 'The WAL is replayed to rebuild the memtable'
+      - text: 'Compaction recovers it from older SSTables'
+        misconceptionTag: compaction-recovery
+        followUp:
+          prompt: 'Could an older SSTable hold a value written 0.8 s ago?'
+          options:
+            - 'No, it was never flushed'
+            - 'Yes, SSTables hold everything'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'To cut latency, someone disables WAL fsync and says "the memtable flushes every second anyway." What is the risk?'
+      options:
+        - 'Acknowledged writes since the last flush can vanish'
+        - 'Reads must scan the WAL instead of the memtable'
+      correct: 0
+      explanation: 'Without a durable log, everything only in the memtable is lost on a crash, even though the client was told it succeeded.'
+    microExplanation: 'The WAL makes the write durable, the memtable makes it readable. On restart the engine replays the WAL to rebuild any memtable that had not been flushed.'
+    referenceAnchor: lsm-tree-append-then-merge
+
+  - id: lsm-2
+    subskill: lsm-write-path
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'How does an LSM-tree handle an update to a key that already exists in an old SSTable?'
+    options:
+      - text: 'It rewrites the old SSTable with the new value'
+        misconceptionTag: mutable-sstable
+        followUp:
+          prompt: 'Are SSTables ever modified after they are written?'
+          options:
+            - 'No, they are immutable'
+            - 'Yes, on each update'
+          correct: 0
+      - text: 'It locks the key until compaction runs'
+        misconceptionTag: lock-until-compaction
+        followUp:
+          prompt: 'Does an LSM write need to touch older files at all?'
+          options:
+            - 'No, it just writes a newer version'
+            - 'Yes, it must find the old version'
+          correct: 0
+      - text: 'It writes a newer version; reads take the newest'
+    correct: 2
+    microExplanation: 'The new version goes into the memtable with a higher sequence number. Reads check newest first, and compaction later discards the stale version.'
+    referenceAnchor: lsm-tree-append-then-merge
+
+  - id: lsm-3
+    subskill: lsm-write-path
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'A lookup for a missing key checks 8 SSTables, each with a Bloom filter at a 1% false-positive rate. What is the expected number of disk reads?'
+    answer: 0.08
+    unit: 'reads'
+    tolerance: 0.1
+    misconceptions:
+      - min: 7
+        max: 9
+        tag: ignored-bloom
+        followUp:
+          prompt: 'How often does a filter wrongly say "maybe" for an absent key?'
+          options:
+            - '1% of the time'
+            - 'Every time'
+          correct: 0
+      - min: 0.7
+        max: 0.9
+        tag: ten-percent-fpr
+        followUp:
+          prompt: 'Is 1% written as 0.1 or 0.01?'
+          options:
+            - '0.01'
+            - '0.1'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Each file costs a read only on a false positive. What do you multiply?'
+      options:
+        - 'Files × false-positive rate'
+        - 'Files × bits per key'
+      correct: 0
+    microExplanation: 'Each filter says "maybe" for an absent key 1% of the time, so 8 × 0.01 = 0.08 expected reads. Without filters it would be 8 reads.'
+    referenceAnchor: lsm-tree-append-then-merge
+
+  # --- compaction ---
+  - id: cmp-1
+    subskill: compaction
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A Cassandra cluster with size-tiered compaction has disks 70% full. A big compaction of the largest tier starts. What happens?'
+    options:
+      - text: 'It finishes fine; old files are deleted as it goes'
+        misconceptionTag: in-place-merge
+        followUp:
+          prompt: 'Can input files be deleted before the merged output is complete?'
+          options:
+            - 'No, both exist until it finishes'
+            - 'Yes, inputs are freed as read'
+          correct: 0
+      - text: 'It needs free space equal to its inputs and fails'
+      - text: 'It switches to leveled compaction automatically'
+        misconceptionTag: auto-strategy-switch
+        followUp:
+          prompt: 'Is the compaction strategy a table setting or decided per merge?'
+          options:
+            - 'A table setting you choose'
+            - 'Picked per merge automatically'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone proposes leveled compaction everywhere "because it uses less disk." When is that a bad call?'
+      options:
+        - 'Write-heavy tables, where ~10× rewrites per level hurt'
+        - 'Read-heavy tables, where one file per level hurts'
+      correct: 0
+      explanation: 'Leveled trades write amplification for read and space efficiency. On write-heavy data you rarely read by key, size-tiered keeps disk bandwidth for ingest.'
+    microExplanation: 'Size-tiered merges write a new file the size of all inputs before deleting them, so the largest merge needs equal free space. At 70% full, it cannot fit.'
+    referenceAnchor: compaction-strategies
+
+  - id: cmp-2
+    subskill: compaction
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A time-series table stores sensor readings with a 30-day TTL. Which compaction strategy fits best, and why?'
+    options:
+      - text: 'Leveled, since reads are spread across all keys'
+        misconceptionTag: leveled-default
+        followUp:
+          prompt: 'If whole days expire together, what would ideally happen to their files?'
+          options:
+            - 'Drop the whole file at once'
+            - 'Merge it into the next level'
+          correct: 0
+      - text: 'Size-tiered, since it merges files most rarely'
+        misconceptionTag: stcs-for-ttl
+        followUp:
+          prompt: 'Does size-tiered group data by when it was written?'
+          options:
+            - 'No, only by file size'
+            - 'Yes, by time window'
+          correct: 0
+      - text: 'Time-window, so whole files expire together'
+    correct: 2
+    microExplanation: 'Time-window compaction groups data written in the same window into one file. When every row in it passes the TTL, the file is dropped whole, with no tombstone merging.'
+    referenceAnchor: compaction-strategies
+
+  # --- amplification-math ---
+  - id: amp-1
+    subskill: amplification-math
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A service writes 50 MB/s of user data to RocksDB with a write amplification of 20. How many MB/s does the SSD absorb?'
+    answer: 1000
+    unit: 'MB/s'
+    tolerance: 0.1
+    misconceptions:
+      - min: 2
+        max: 3
+        tag: divided-amplification
+        followUp:
+          prompt: 'Does amplification make the disk write more or fewer bytes than the app?'
+          options:
+            - 'More bytes'
+            - 'Fewer bytes'
+          correct: 0
+      - min: 45
+        max: 55
+        tag: ignored-amplification
+        followUp:
+          prompt: 'Compaction rewrites data several times. Is 50 MB/s all the disk sees?'
+          options:
+            - 'No, multiply by the amplification'
+            - 'Yes, compaction is free'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Disk bytes = app bytes × what?'
+      options:
+        - 'The write amplification'
+        - 'The number of levels'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'An SSD is rated for 10 PB of writes. A teammate says "at 50 MB/s it lasts six years, no problem." What did they miss?'
+      options:
+        - 'At 1 GB/s real writes it lasts about four months'
+        - 'SSD ratings already include amplification'
+      correct: 0
+      explanation: '1 GB/s is ~86 TB a day, so 10,000 TB lasts ~116 days. Rate SSD wear on amplified bytes, not app bytes.'
+    microExplanation: '50 MB/s × 20 = 1,000 MB/s, about 1 GB/s of real writes. That is what drives compaction bandwidth and SSD wear.'
+    referenceAnchor: the-three-amplifications
+
+  - id: amp-2
+    subskill: amplification-math
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '100 million keys get Bloom filters at 10 bits per key. How many MB of RAM do the filters need?'
+    answer: 125
+    unit: 'MB'
+    tolerance: 0.15
+    misconceptions:
+      - min: 900
+        max: 1100
+        tag: bits-as-bytes
+        followUp:
+          prompt: '1 billion bits: how many bits are in a byte?'
+          options:
+            - '8'
+            - '1'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Total bits = keys × bits per key. Then divide by what?'
+      options:
+        - '8 bits per byte'
+        - 'The false-positive rate'
+      correct: 0
+    microExplanation: '100,000,000 × 10 = 1 billion bits = 125 million bytes, about 125 MB. Halving to 5 bits per key saves memory but raises false positives to ~10%.'
+    referenceAnchor: the-three-amplifications
+
+  - id: amp-3
+    subskill: amplification-math
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why can you not minimise write, read and space amplification all at once?'
+    options:
+      - text: 'Disks cap total bytes per second, shared by all three'
+        misconceptionTag: bandwidth-cap
+        followUp:
+          prompt: 'Is the conflict about bandwidth, or about when stale data is cleaned up?'
+          options:
+            - 'When stale data is cleaned up'
+            - 'Total disk bandwidth'
+          correct: 0
+      - text: 'Cleaning stale versions costs writes; deferring costs reads'
+      - text: 'Bloom filters trade read cost for extra space on disk'
+        misconceptionTag: bloom-tradeoff-only
+        followUp:
+          prompt: 'Would the trade-off still exist with no Bloom filters at all?'
+          options:
+            - 'Yes, it comes from merging'
+            - 'No, filters cause it'
+          correct: 0
+    correct: 1
+    microExplanation: 'Updating in place keeps reads and space tight but writes whole pages. Appending makes writes cheap but leaves stale versions, paid for in reads if left or in writes if merged eagerly.'
+    referenceAnchor: the-three-amplifications
+
+  # --- engine-choice ---
+  - id: ec-1
+    subskill: engine-choice
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A sensor platform ingests 50,000 small writes/s with random keys and rarely reads old data. Which engine family fits?'
+    options:
+      - text: 'B-tree, for its predictable one-read lookups'
+        misconceptionTag: btree-for-ingest
+        followUp:
+          prompt: 'What does a B-tree do for each random small write?'
+          options:
+            - 'Rewrites a page at a random place'
+            - 'Appends to a sorted file'
+          correct: 0
+      - text: 'LSM-tree, turning random writes sequential'
+      - text: 'Either; engines do not affect write speed'
+        misconceptionTag: engine-irrelevant
+        followUp:
+          prompt: 'Do random page writes and sequential appends cost the disk the same?'
+          options:
+            - 'No, sequential is much cheaper'
+            - 'Yes, they cost the same'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A teammate says "LSM-trees are faster, so use them for everything." What is the sharpest pushback?'
+      options:
+        - 'Faster to write; range scans and latency can suffer'
+        - 'LSM-trees cannot be used for key-value lookups'
+      correct: 0
+      explanation: 'With Bloom filters point reads are similar, but range scans merge every overlapping file and compaction causes latency spikes. B-trees win for read-heavy OLTP.'
+    microExplanation: 'LSM-trees batch random writes into sequential flushes and merges, so they ingest far more writes per second. B-trees rewrite random pages per write.'
+    referenceAnchor: trade-offs
+
+  - id: ec-2
+    subskill: engine-choice
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'RocksDB write latency spikes and logs show "stalling writes because of too many L0 files." What is going on?'
+    options:
+      - text: 'The WAL disk is full, so writes block'
+        misconceptionTag: wal-full
+        followUp:
+          prompt: 'Does the message mention the log or the level-0 file count?'
+          options:
+            - 'The L0 file count'
+            - 'The log disk'
+          correct: 0
+      - text: 'Bloom filters are too small, so reads block writes'
+        misconceptionTag: bloom-blocks-writes
+        followUp:
+          prompt: 'Do read-side filters gate the write path?'
+          options:
+            - 'No, they only speed up reads'
+            - 'Yes, writes wait on filters'
+          correct: 0
+      - text: 'Compaction is behind, so the engine throttles ingest'
+    correct: 2
+    microExplanation: 'When compaction cannot keep up, L0 files pile up and reads check more files. RocksDB deliberately slows, then stops, writes until compaction catches up.'
+    referenceAnchor: trade-offs
+
+teachIt:
+  btree-in-place:
+    prompt: 'Explain in 2–3 sentences how a B-tree writes and reads a key, and where its cost is.'
+    rubric:
+      - 'Keys sit sorted in fixed-size pages with high fan-out, so the tree is shallow'
+      - 'A write changes the page in place (buffer pool + WAL), flushed later'
+      - 'Cost: whole-page, random writes, so small updates have high write amplification'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A write updates its leaf page in memory, logs it, and flushes the page later."'
+        - '"A write appends to a sorted file, so the B-tree avoids random disk writes."'
+        - '"Top levels stay cached, so a lookup usually costs about one disk read."'
+      correct: 1
+      explanation: 'Appending sorted files is the LSM design. A B-tree overwrites pages in place, which is why its writes are random.'
+  lsm-write-path:
+    prompt: 'Walk through the LSM write path and how a read finds the newest value.'
+    rubric:
+      - 'WAL append, then memtable insert, then acknowledge'
+      - 'Full memtables flush to immutable SSTables; compaction merges them'
+      - 'Reads go newest-first, using Bloom filters to skip files'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Writes go to the WAL and memtable, and flush later as SSTables."'
+        - '"Reads check SSTables oldest first, since they hold the most data."'
+        - '"A delete writes a tombstone that compaction removes later."'
+      correct: 1
+      explanation: 'Reads check newest first, memtable then newer SSTables, because the first version found wins.'
+  compaction:
+    prompt: 'Contrast size-tiered and leveled compaction in 2–3 sentences.'
+    rubric:
+      - 'Size-tiered merges similar-sized files: low write amplification'
+      - 'Size-tiered costs more files per read and up to 2× disk'
+      - 'Leveled keeps one file per range per level: tight reads and space, high write amplification'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Leveled rewrites data ~10× per level but reads touch one file per level."'
+        - '"Size-tiered needs free disk equal to the tier it is merging."'
+        - '"Leveled has the lowest write amplification, so it suits heavy ingest."'
+      correct: 2
+      explanation: 'Leveled has the highest write amplification; size-tiered suits write-heavy ingest.'
+  amplification-math:
+    prompt: 'Define the three amplifications and say what each one costs you.'
+    rubric:
+      - 'Write: disk bytes ÷ app bytes, driving bandwidth and SSD wear'
+      - 'Read: disk reads per lookup, driving latency'
+      - 'Space: disk bytes ÷ live bytes, driving disk spend'
+    flawCheck:
+      prompt: 'Which estimate is flawed?'
+      options:
+        - '"50 MB/s at 20× write amplification is about 1 GB/s on the SSD."'
+        - '"100M keys at 10 bits per key is about 1 GB of filter memory."'
+        - '"Leveled data of 100 GB uses about 111 GB on disk."'
+      correct: 1
+      explanation: '1 billion bits is 125 MB, not 1 GB; the flawed estimate forgot to divide by 8.'
+  engine-choice:
+    prompt: 'Explain how you would choose between a B-tree and an LSM engine for a new service.'
+    rubric:
+      - 'Read-heavy, range scans, stable latency: B-tree (Postgres, InnoDB)'
+      - 'Write-heavy ingest: LSM (RocksDB, Cassandra)'
+      - 'Budget compaction I/O, disk headroom and tombstone costs for LSM'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Write-heavy time series suits an LSM engine like Cassandra."'
+        - '"LSM deletes free space immediately, so queues fit them well."'
+        - '"Read-heavy OLTP with range scans suits a B-tree engine."'
+      correct: 1
+      explanation: 'A delete writes a tombstone; space returns only after compaction, and queues on LSM stores pile up tombstones.'
+
+capstone:
+  title: 'Choose and size the engine for an IoT metrics store'
+  scenario: 'You run a metrics service on EC2 with local NVMe SSDs. It holds 100 GB of live data as 100 million 1 KB keys and ingests 50,000 writes/s (50 MB/s). The team is choosing between self-managed PostgreSQL and RocksDB, and must size disks and RAM.'
+  subskills:
+    [btree-in-place, lsm-write-path, compaction, amplification-math, engine-choice]
+  stages:
+    - type: choice
+      prompt: 'Writes are random keys, mostly appended, rarely read back by key. Which engine family do you pick?'
+      options:
+        - 'PostgreSQL, a B-tree with one-read lookups'
+        - 'RocksDB, an LSM-tree with sequential writes'
+        - 'Either one; the engine does not affect ingest'
+      correct: 1
+      explanation: 'Random small writes on a B-tree rewrite whole pages at random places; an LSM-tree batches them into sequential flushes and merges.'
+    - type: numeric
+      prompt: 'With leveled compaction and a write amplification of 20, how many TB per day does the SSD absorb? (1 GB/s ≈ 86 TB/day)'
+      answer: 86
+      unit: 'TB/day'
+      tolerance: 0.15
+      explanation: '50 MB/s × 20 = 1 GB/s; × 86,400 s ≈ 86 TB a day. A 10 PB-rated SSD lasts about four months, so amplification drives hardware budget.'
+    - type: choice
+      prompt: 'Disks are 75% full and you want to cut write amplification. What is the safest change?'
+      options:
+        - 'Switch to size-tiered compaction right away'
+        - 'Add disk headroom before trying size-tiered'
+        - 'Turn off compaction until the disks drain'
+      correct: 1
+      explanation: 'Size-tiered lowers write amplification but its big merges need free space equal to their inputs, up to 2× the data. Add headroom first.'

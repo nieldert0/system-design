@@ -1,0 +1,288 @@
+id: dd-iac-and-resilience
+title: 'Infrastructure as Code & Resilience Patterns'
+recap:
+  - title: State is the source of truth, so guard it
+    summary: Terraform state maps code to real resource IDs and often holds secrets in plaintext. Keep it in an encrypted, versioned S3 bucket with locking (S3 native lockfile or DynamoDB), tight IAM, and separate state per environment and layer so one bad apply has a small blast radius.
+  - title: Immutable beats hand-patched
+    summary: An SSH hotfix creates a snowflake that the next deploy silently wipes or that drifts forever. Bake changes into images and code, run drift detection, and let GitOps reconciliation pull live state back to what Git declares.
+  - title: Deploy is not release
+    summary: Canaries expose a small slice of traffic and roll back automatically on error-rate or p99 regressions. Feature flags turn code on separately from shipping it, and expand-and-contract migrations keep old and new pods working against the same schema throughout a rollout.
+  - title: Contain slow dependencies
+    summary: Per-dependency circuit breakers fail fast once a dependency is unhealthy and probe it in half-open state; bulkheads give each dependency or tenant its own pool so one slow partner cannot drain the threads checkout needs. Load shedding rejects excess early with 503 and Retry-After.
+  - title: Static stability survives control-plane outages
+    summary: Pre-provision enough capacity in each zone to absorb a zone loss without launching anything, because the control plane that launches instances may be impaired during the same event. Game days and chaos experiments prove those assumptions before a real outage does.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Two applies, one state file
+    scenarioContext: >
+      Two engineers run terraform apply against the same production stack within seconds of each other. The
+      backend is an S3 bucket with no locking configured. Afterwards, plans show resources that exist in AWS
+      but are missing from state.
+    prompt: What caused the damage, and what prevents it?
+    options:
+      - Concurrent writes raced on state; enable S3 lockfile or DynamoDB locking
+      - S3 versioning overwrote state; disable versioning on the state bucket
+      - The provider cache was stale; run terraform init before every apply
+      - Plans were not saved; always pass a saved plan file to terraform apply
+    correct: 0
+    explanation: >
+      Without a lock, both applies read the same state, created resources, and the last writer overwrote the
+      other's state, orphaning real resources. A lock (use_lockfile on S3, or a DynamoDB table) makes the second
+      apply wait. Saved plan files are the near miss: they pin what one apply does, but they do not stop a
+      second apply from writing state at the same time.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Why must a Terraform state bucket be encrypted and tightly access-controlled?
+    options:
+      - State files are executable and run when terraform plan is invoked
+      - State stores resource attributes, often including secrets in plaintext
+      - AWS refuses to store unencrypted objects larger than 1 MB in S3
+      - Terraform cannot read state that lacks a customer-managed KMS key
+    correct: 1
+    explanation: >
+      State records every managed attribute, including generated database passwords and private keys, even if
+      the variable was marked sensitive in output. Anyone who can read the bucket can read those secrets. State
+      is data, not code, and Terraform reads unencrypted state without complaint, so the other options describe
+      constraints that do not exist.
+
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      One state file manages the VPC, the EKS cluster, and 40 microservice deployments. A service team's apply
+      now needs a 9-minute refresh and the same IAM rights as the network team. What is the better layout?
+    options:
+      - Keep one state but run with -target so each team touches its own resources
+      - Raise refresh parallelism to 100 so the shared state refreshes faster
+      - Split state by layer and environment, wired together with remote outputs
+      - Move all resources into one workspace per developer to avoid contention
+    correct: 2
+    explanation: >
+      Separate state per layer (network, cluster, services) and per environment shrinks refresh time, narrows
+      IAM to what each layer needs, and limits what one bad apply can destroy. -target is the tempting option,
+      but HashiCorp documents it for exceptional use; routine targeting leaves the rest of the state unchecked
+      and still requires full-state permissions.
+
+  - id: q04
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: The hotfix that disappeared
+    scenarioContext: >
+      During an incident an engineer SSHes into six EC2 instances and edits an nginx timeout. A week later an
+      Auto Scaling instance refresh replaces them from the launch template, and the timeouts return.
+    prompt: What is the root cause, and the lasting fix?
+    options:
+      - The ASG rolled back the edit; mark the instances as protected from scale-in
+      - The edit lived only on disposable hosts; bake it into the image or config
+      - nginx reloaded its defaults; add the setting to a cron job on each host
+      - SSH sessions were not saved; snapshot each EBS volume after manual edits
+    correct: 1
+    explanation: >
+      Immutable infrastructure treats hosts as replaceable, so a change that exists only on running instances
+      dies with them. The setting belongs in the AMI, user data, or a config pipeline driven from Git. Scale-in
+      protection is the near miss, but instance refreshes and AZ rebalancing still replace hosts, and it turns
+      those hosts into long-lived snowflakes.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: What does a GitOps controller do that a scheduled drift report alone does not?
+    options:
+      - It blocks every change made through the cloud console in real time
+      - It signs each manifest so the API server rejects unreviewed changes
+      - It replaces Terraform state with Kubernetes etcd as the source of truth
+      - It continuously converges live state back to what Git declares
+    correct: 3
+    explanation: >
+      A drift report tells you live state diverged; a reconciler like Argo CD or Flux also acts, re-applying the
+      Git version until they match. It does not intercept console or kubectl calls as they happen, so a change
+      can exist briefly before it is reverted. Manifest signing is a separate supply-chain control.
+
+  - id: q06
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Canary that looked fine on average
+    scenarioContext: >
+      A canary takes 5% of traffic for 10 minutes. Its overall error rate is 0.4% against 0.3% for the
+      baseline, but its p99 latency is 1,900 ms against 450 ms. The gate checks only error rate above 1%.
+    prompt: What should the analysis do?
+    options:
+      - Promote, since the error rate is below the 1% absolute threshold
+      - Extend the canary to 50% of traffic to gather a larger sample size
+      - Fail and roll back, since p99 regressed far beyond the baseline
+      - Promote, then file a ticket to investigate the latency after release
+    correct: 2
+    explanation: >
+      Canary analysis should compare the canary against the baseline on several signals, including tail
+      latency; a 4x p99 regression will exhaust client timeouts and threads at full rollout. Extending to 50%
+      is the tempting choice for more data, but it multiplies the users exposed to a regression that is already
+      clear at 5%.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      A release renames column email to email_address. Old pods still read email during a 20-minute rolling
+      deploy. Which migration plan avoids errors?
+    options:
+      - Rename the column first, then deploy pods that read email_address
+      - Add email_address, dual-write, backfill, and drop email after rollout
+      - Deploy new pods first, then rename the column in a single transaction
+      - Rename the column and add a view named email that maps to the new one
+    correct: 1
+    explanation: >
+      Expand and contract keeps both schemas valid: add the new column, write both, backfill, switch reads, and
+      only drop the old column once no running code references it. The rename-plus-view option is the close
+      distractor, but a view cannot sit inside the same table as a column, so old pods querying users.email
+      still fail; renaming in either order breaks whichever pods are on the other version.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: What does a circuit breaker do in its half-open state?
+    options:
+      - It lets a few trial requests through to test whether recovery happened
+      - It routes all traffic to a fallback region until an operator resets it
+      - It doubles the timeout for each request so slow calls can still finish
+      - It queues every request until the dependency reports healthy again
+    correct: 0
+    explanation: >
+      After the open timeout expires, the breaker goes half-open and allows a limited number of probe requests.
+      If they succeed it closes; if they fail it opens again. Queueing until healthy is the subtle distractor:
+      it piles up threads and memory, which is the cascading failure the breaker exists to prevent.
+
+  - id: q09
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: One flaky partner, total outage
+    scenarioContext: >
+      A checkout service calls a payment provider and a recommendations API through one shared 200-thread pool.
+      Recommendations starts timing out at 30 seconds, and within minutes checkout returns 503s.
+    prompt: Which change most directly keeps checkout alive next time?
+    options:
+      - Raise the shared pool to 2,000 threads so slow calls cannot fill it
+      - Add retries with jitter on recommendation calls to smooth the spikes
+      - Put one global circuit breaker in front of all outbound dependencies
+      - Give each dependency its own bounded pool and its own circuit breaker
+    correct: 3
+    explanation: >
+      A bulkhead caps how many threads recommendations can hold, and its own breaker fails it fast, so payment
+      calls keep their pool. A global breaker is the tempting option, but it trips for every dependency when one
+      fails, taking payments down with recommendations. Retries add load, and a larger pool just takes longer to
+      fill at 30-second timeouts.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    prompt: >
+      At 3x normal load, a FIFO request queue grows until every request waits past the client's 2-second timeout.
+      Which shedding policy keeps goodput highest?
+    options:
+      - Serve requests FIFO but double the queue size to absorb the burst
+      - Shed by sojourn time with LIFO, and reject low-priority tiers first
+      - Accept everything and let the clients' own timeouts clean up the queue
+      - Return 500 errors at random to one third of all incoming requests
+    correct: 1
+    explanation: >
+      When the queue is long, FIFO serves only requests whose clients already gave up, so goodput collapses.
+      CoDel-style shedding on queue sojourn time with LIFO serves fresh requests that can still succeed, and
+      priority tiers drop recommendations before checkout. Shed with 503 and Retry-After, not 500. A larger FIFO
+      queue only increases how stale every served request is.
+
+  - id: q11
+    kind: mcq
+    difficulty: hard
+    prompt: During a regional EC2 control-plane impairment, which design keeps serving at full capacity?
+    options:
+      - Target-tracking Auto Scaling that launches instances as load rises
+      - A Lambda function that recreates failed instances from a launch template
+      - Capacity pre-provisioned in every AZ so no launch calls are needed
+      - A runbook that switches instance types if the preferred type fails
+    correct: 2
+    explanation: >
+      Static stability means the data plane (running instances, load balancers) keeps working without calls to
+      the control plane (RunInstances, scaling APIs), which can be impaired during the same event. Auto Scaling
+      is the tempting answer, but it depends on exactly those launch APIs. Pre-provisioned headroom trades cost
+      for not needing anything new during the outage.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Game day before Black Friday
+    scenarioContext: >
+      A team plans its first chaos experiment: terminating instances in one AZ of the production order service
+      a month before peak season. They have dashboards but no defined stop conditions.
+    prompt: What should be in place before injecting the fault?
+    options:
+      - Disable alerting during the test so on-call is not paged by expected errors
+      - Run it on the day of peak traffic so results reflect real conditions
+      - Inject faults into all three AZs at once to test the worst case first
+      - A steady-state hypothesis, a small blast radius, and automatic abort alarms
+    correct: 3
+    explanation: >
+      Chaos engineering starts from a measurable steady state, limits the blast radius, and wires stop
+      conditions (for example AWS FIS stop alarms) so the experiment halts if customer impact exceeds a
+      threshold. Silencing alerts hides exactly the signal you are testing, and peak traffic or all-AZ faults
+      remove the margin that makes a first experiment safe.
+
+  - id: q13
+    kind: mcq
+    difficulty: standard
+    prompt: Why do teams ship dark code behind feature flags rather than releasing at deploy time?
+    options:
+      - Turning a feature on or off becomes a config change, with no new deploy
+      - Flags compile out unused code, so binaries become smaller and faster
+      - Flags remove the need for canaries because no new code ever executes
+      - Flags let every user test the feature before the code reaches production
+    correct: 0
+    explanation: >
+      Decoupling deploy from release means risky code can sit in production switched off, then be enabled for a
+      cohort and disabled in seconds if metrics degrade. Canaries still matter because the deploy itself can
+      break shared code paths, which flags do not guard; and runtime flags add code rather than compiling it out.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Checkout calls a fraud API at 300 requests per second, and each call holds a thread for 200 ms on average.
+      Using Little's Law, how many threads must the fraud-API bulkhead hold at minimum?
+    answer: 60
+    unit: threads
+    tolerance: 0
+    explanation: >
+      Little's Law: concurrency = arrival rate × time in system = 300 × 0.2 = 60 threads. Size the bulkhead a
+      bit above that for p99 latency, but keep it bounded: if the API slows to 2 seconds, demand jumps to 600
+      threads, and the cap is what stops that slowdown from draining the threads checkout needs.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A service needs 600 instances of capacity at peak, spread evenly across 3 AZs. To survive losing one AZ
+      with no new launches, how many instances must run in total?
+    answer: 900
+    unit: instances
+    tolerance: 0
+    explanation: >
+      After losing one AZ, the remaining two must carry all 600, so each AZ needs 300 instances, and three AZs
+      run 900 in total: 50% overprovisioning. Planning on autoscaling to refill the lost AZ assumes the control
+      plane works during the outage, which static stability refuses to assume.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A canary gets 2% of 1.5 million daily active users for a 6-hour bake, assuming users spread evenly over
+      the day. How many distinct users does the canary expose at most during the bake?
+    answer: 7500
+    unit: users
+    tolerance: 100
+    explanation: >
+      Users exposed = 1,500,000 × 2% × (6 / 24) = 7,500. Sticky routing keeps that cohort stable, so a bad
+      build harms at most about 7,500 people before automatic rollback, against 1.5 million for a full rollout.
+      That ceiling is why canaries start small and gate promotion on error and latency metrics.

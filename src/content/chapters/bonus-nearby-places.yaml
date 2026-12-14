@@ -1,0 +1,177 @@
+id: bonus-nearby-places
+title: Design a nearby places service
+recap:
+  - title: Always search the neighbor cells
+    summary: Two points a meter apart can sit in different geohash cells, so a radius query must scan the target cell plus its 8 neighbors.
+  - title: Pick the index for the data's shape
+    summary: Fixed geohash grids are simple to shard, quadtrees adapt to density, S2 gives uniform cells on a sphere, and PostGIS R-trees suit rich spatial queries at modest scale.
+  - title: Static places and moving drivers are different systems
+    summary: Businesses change rarely and fit a read-optimized index with caching; driver pings arrive every few seconds and belong in an in-memory store like Redis GEO.
+  - title: Expand the radius when results are sparse
+    summary: Start at a small precision and widen to coarser cells until enough candidates appear, then rank by true distance.
+  - title: Precision is a latency knob
+    summary: Coarser cells return more candidates to filter, finer cells need more cell lookups; choose precision so the radius spans a handful of cells.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why must a geohash radius search query the 8 neighboring cells too?
+    options:
+      - A nearby point can fall across a cell edge with a different prefix
+      - Neighbor cells hold replica copies in case the main cell is stale
+      - Geohash cells overlap, so each place is stored in up to 9 cells
+      - Querying 9 cells averages out precision loss from the base32 code
+    correct: 0
+    explanation: >
+      A user near a cell boundary has close places in adjacent cells whose geohashes share no prefix, so prefix search alone misses them. Cells do not overlap; each point maps to exactly one cell, which is why the neighbors must be added explicitly.
+  - id: q02
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Dense city, empty desert
+    scenarioContext: >
+      A fixed geohash precision returns 40,000 candidates per query in Manhattan but zero results in rural Nevada.
+    prompt: Which index adapts best to this uneven density?
+    options:
+      - A fixed geohash grid at one precision chosen from the global average
+      - A quadtree that splits a cell once it holds more than N places
+      - A B-tree on latitude with a range filter applied on longitude after
+      - A hash index on city name with a fallback to the country's centroid
+    correct: 1
+    explanation: >
+      A quadtree subdivides dense areas until each leaf holds a bounded count, keeping candidate sets small everywhere. A single geohash precision is easier to shard but is exactly what produces the 40,000-versus-zero imbalance.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Driver updates swamp the DB
+    scenarioContext: >
+      500k drivers send GPS every 4 seconds into a PostGIS table with a GiST index. Write latency climbs and vacuum falls behind.
+    prompt: What is the best storage change for live driver locations?
+    options:
+      - Partition the PostGIS table by city and keep the same GiST index
+      - Batch driver updates into one bulk INSERT per city every minute
+      - Keep live positions in Redis GEO and persist history asynchronously
+      - Switch to an R-tree index, which handles updates better than GiST
+    correct: 2
+    explanation: >
+      Live positions are overwritten constantly and only the latest matters, so an in-memory geospatial set absorbs 125k updates/s cheaply. Minute-long batching relieves the DB but makes driver locations up to a minute stale, which breaks matching.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Driver ping throughput
+    scenarioContext: >
+      1.2 million online drivers each send a location update every 4 seconds.
+    prompt: What average write rate must the location store sustain?
+    answer: 300000
+    unit: writes/s
+    tolerance: 0.1
+    explanation: >
+      1.2M drivers divided by a 4-second interval is 300k writes per second, which is why in-memory stores fit live location. 4.8M multiplies instead of divides by the interval, a common sizing slip.
+  - id: q05
+    kind: mcq
+    difficulty: hard
+    prompt: What is a key advantage of S2 cells over geohash for a global service?
+    options:
+      - Cells keep near-uniform area worldwide, avoiding pole distortion
+      - S2 stores places in a B-tree, so it needs no extra spatial index
+      - S2 cells are human-readable strings that are easy to debug in logs
+      - S2 supports only fixed precision, which simplifies shard planning
+    correct: 0
+    explanation: >
+      S2 projects the sphere onto a cube and uses a Hilbert curve, keeping cell areas similar from equator to poles. Geohash cells shrink badly in width at high latitude, so the same precision covers very different distances.
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Sparse search returns nothing
+    scenarioContext: >
+      A user in a small town searches for coffee within 1 km. The 9 cells at precision 6 hold zero matching places.
+    prompt: What should the service do next?
+    options:
+      - Return an empty list and let the user change the search radius
+      - Retry at a coarser precision and expand until K results are found
+      - Fall back to a full table scan sorted by distance from the user
+      - Return the top-rated coffee shops nationally as a substitute list
+    correct: 1
+    explanation: >
+      Stepping down precision widens the search area cheaply until enough candidates exist, then results are ranked by true distance. A full table scan finds them too but costs millions of rows per sparse query.
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Antimeridian gap
+    scenarioContext: >
+      Users in Fiji near 180 degrees longitude see places only on one side of the meridian, missing a resort 2 km away.
+    prompt: What is the root cause?
+    options:
+      - GPS readings near 180 degrees are less accurate on many devices
+      - The geohash precision was set too fine for island regions
+      - Bounding box math does not wrap longitude across plus/minus 180
+      - Redis GEO rejects coordinates with longitude beyond 179 degrees
+    correct: 2
+    explanation: >
+      A naive min/max longitude box breaks when it crosses 180, so one side is excluded; the query must split into two boxes or use a spherical library. GPS accuracy does not change at the antimeridian, which makes that answer tempting but irrelevant.
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: When is PostGIS with an R-tree (GiST) index the right choice over a custom grid?
+    options:
+      - When millions of objects move every few seconds across the map
+      - When you need sub-millisecond lookups at hundreds of thousands QPS
+      - When the data must be sharded across hundreds of stateless nodes
+      - When places change rarely and you need rich polygon queries
+    correct: 3
+    explanation: >
+      PostGIS excels at mostly static data with complex predicates like polygons and joins, at moderate QPS behind a cache. High-frequency moving objects are the case where its index maintenance and vacuum costs hurt the most.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Geohash precision choice
+    scenarioContext: >
+      Precision 5 cells are about 4.9 km wide, precision 6 about 1.2 km, precision 7 about 150 m. Queries use a 500 m radius.
+    prompt: What is the finest geohash precision where a 3x3 neighbor block still covers the 500 m radius?
+    answer: 6
+    unit: precision
+    tolerance: 0
+    explanation: >
+      A 3x3 block of 1.2 km cells spans about 3.6 km, comfortably containing a 500 m circle from anywhere in the center cell. Precision 7 covers only about 450 m across, so a 500 m radius would leak beyond the neighbor block.
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Stadium hot cell
+    scenarioContext: >
+      During a concert, 60k riders request cars from one geohash cell; that cell's Redis shard saturates while others idle.
+    prompt: What mitigates the hot spatial shard?
+    options:
+      - Increase the geohash precision globally so cells become smaller
+      - Split hot cells into finer sub-cells spread across extra shards
+      - Cache rider queries for 60 seconds at the API gateway layer
+      - Move the hot cell's data into the relational database for the event
+    correct: 1
+    explanation: >
+      Dynamically splitting only the hot cell spreads load while leaving the rest of the map at normal precision. Raising precision globally multiplies neighbor lookups everywhere to fix a problem that exists in one place.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Ghost drivers on the map
+    scenarioContext: >
+      Drivers who lose signal in a tunnel or close the app still appear available for 20 minutes, causing failed matches.
+    prompt: What is the cleanest fix?
+    options:
+      - Ask riders to report missing drivers so they are removed manually
+      - Run a nightly job that deletes drivers with no trips that day
+      - Give each live entry a short TTL refreshed by every location ping
+      - Require drivers to press an offline button before closing the app
+    correct: 2
+    explanation: >
+      A TTL of a few ping intervals expires silent drivers automatically, so availability reflects real heartbeats. An offline button helps the honest case but never fires when the phone dies or loses signal.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Why cache nearby-place results by geohash cell rather than by exact coordinates?
+    options:
+      - Exact coordinates leak user privacy if stored as cache keys
+      - Cell keys allow the cache to sort results by rating automatically
+      - Exact coordinates exceed the maximum key size in most caches
+      - Many users share a cell, so cell keys raise the cache hit rate
+    correct: 3
+    explanation: >
+      Floating-point coordinates are nearly unique per request, so caching on them yields almost zero hits; cells group nearby users. Privacy is a real concern for logs, but it is not why cell keys win for caching.

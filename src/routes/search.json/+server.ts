@@ -1,50 +1,51 @@
-// Build-time search index: modules, lesson titles and headings, and glossary terms.
+// Build-time search index: tracks, book chapters, deep dives, topics and glossary terms.
 import { json } from '@sveltejs/kit';
-import { allModules, outline } from '#lib/outline.js';
+import { allModules } from '#lib/outline.js';
+import {
+  bookChapters,
+  bookParts,
+  deepDiveModules,
+  tracks,
+} from '#lib/book-map.js';
 import { glossary } from '#lib/glossary.js';
-import type { DocumentText } from 'mdsvex';
 
 export const prerender = true;
 
 export type SearchEntry = {
-  kind: 'module' | 'lesson' | 'heading' | 'term';
+  kind: 'track' | 'chapter' | 'deep-dive' | 'topic' | 'term';
   label: string;
   context: string;
   href: string;
 };
 
-const texts = import.meta.glob<DocumentText>('/src/content/modules/*.md', {
-  query: '?text',
-  import: 'default',
-  eager: true,
-});
-
 export function GET() {
-  const entries: SearchEntry[] = outline.map((s) => ({
-    kind: 'module',
-    label: s.title,
-    context: `${s.modules.length} lessons`,
-    href: `/modules/${s.slug}`,
+  const entries: SearchEntry[] = tracks.map((t) => ({
+    kind: 'track',
+    label: t.title,
+    context: `${t.units.length} units`,
+    href: `/tracks/${t.id}`,
   }));
-  for (const m of allModules) {
-    const text = texts[`/src/content/modules/${m.slug}.md`];
-    if (!text) continue; // unwritten modules have no page to link to
-    const href = `/modules/${m.slug}`;
+  for (const c of bookChapters)
     entries.push({
-      kind: 'lesson',
+      kind: 'chapter',
+      label: `Ch. ${c.number}: ${c.title}`,
+      context: bookParts.find((p) => p.id === c.part)?.title ?? '',
+      href: `/chapters/${c.id}`,
+    });
+  for (const d of deepDiveModules)
+    entries.push({
+      kind: 'deep-dive',
+      label: d.title,
+      context: `Deep dive · ${d.tag}`,
+      href: `/deep-dives/${d.id}`,
+    });
+  for (const m of allModules)
+    entries.push({
+      kind: 'topic',
       label: m.title,
       context: m.sectionTitle,
-      href,
+      href: `/modules/${m.slug}`,
     });
-    for (const s of text.sections)
-      if (s.id && s.depth >= 2)
-        entries.push({
-          kind: 'heading',
-          label: s.heading,
-          context: m.title,
-          href: `${href}#${s.id}`,
-        });
-  }
   for (const g of glossary)
     entries.push({
       kind: 'term',

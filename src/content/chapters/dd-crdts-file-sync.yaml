@@ -1,0 +1,285 @@
+id: dd-crdts-file-sync
+title: 'Real-Time Sync: CRDTs, OT & File Chunking'
+recap:
+  - title: OT needs a referee, CRDTs do not
+    summary: Operational transformation rewrites concurrent operations against each other, which is simplest with one server that fixes a total order. CRDTs make merges commutative, associative, and idempotent, so replicas converge in any order, offline or peer-to-peer, at the cost of extra metadata.
+  - title: Tombstones are the CRDT tax
+    summary: Sequence CRDTs such as RGA or Yjs keep deleted characters as tombstones so concurrent inserts still have anchors. Long-lived documents bloat unless the server periodically snapshots state and garbage-collects tombstones every replica has already seen.
+  - title: Separate durable ops from ephemeral presence
+    summary: Route all editors of a document to the same room server so ops apply in memory without cross-node chatter. Send cursors and presence on a lossy channel that is never persisted, and append only document ops to the durable log.
+  - title: Content-defined chunking survives inserts
+    summary: Fixed-size blocks shift every boundary after an insert, so one byte at the front of a file invalidates every block. A rolling hash cuts chunks where the content matches a pattern, so boundaries move with the data and only the edited chunk changes.
+  - title: Metadata and blobs live apart
+    summary: A metadata database holds the file tree, versions, and each version's chunk manifest, while chunks go straight to object storage keyed by their SHA-256 hash via presigned multipart uploads. Cross-user dedup on hashes saves space but leaks file existence, so dedup per tenant when that matters.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why is operational transformation usually deployed with one central server per document?
+    options:
+      - It needs one authority to order concurrent ops before transforming
+      - Its operations are too large to send over peer-to-peer connections
+      - Its merge function is idempotent only when a server deduplicates ops
+      - It stores the full document history, which clients cannot hold
+    correct: 0
+    explanation: >
+      OT transforms each incoming operation against the concurrent ones it missed, and correctness is far
+      easier to prove when a single server fixes the order. That makes multi-region or offline-first designs
+      hard. Operation size is not the constraint; ops are small edits in both OT and CRDTs.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Offline field notes app
+    scenarioContext: >
+      Field engineers edit shared inspection notes on tablets that are offline for days, then sync
+      through whichever regional server they reach first. No edit may be silently lost.
+    prompt: Which collaboration model fits best?
+    options:
+      - OT with a single primary region that orders every operation globally
+      - A text CRDT whose replicas merge in any order once they reconnect
+      - Last-write-wins on the whole document using the device clock time
+      - Pessimistic locking that checks out a note to one tablet at a time
+    correct: 1
+    explanation: >
+      A CRDT gives strong eventual consistency: any replicas that have seen the same ops converge, regardless
+      of order or which server relays them, which suits long offline periods. OT through one primary region
+      cannot transform days of offline edits reliably, and last-write-wins drops whole sessions of work.
+
+  - id: q03
+    kind: mcq
+    difficulty: hard
+    prompt: Why must a sequence CRDT like RGA keep deleted characters around as tombstones?
+    options:
+      - So the undo stack can restore deleted text after the session ends
+      - So the server can bill storage by the total number of edits made
+      - So concurrent inserts anchored to a deleted character still merge
+      - So the client can rebuild the document from scratch on each load
+    correct: 2
+    explanation: >
+      Inserts reference the identifier of the element they follow. If a peer deletes that element while
+      another inserts after it, the tombstone keeps the anchor resolvable so both replicas place the insert
+      identically. Undo is a separate feature and does not require tombstones.
+
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Year-old document loads slowly
+    scenarioContext: >
+      A heavily edited design doc has 40 KB of visible text but its CRDT state is 90 MB, and opening it
+      takes several seconds on mobile clients.
+    prompt: What is the best long-term fix?
+    options:
+      - Switch the document to OT so the state shrinks to the visible text
+      - Compress the CRDT state with gzip before sending it to each client
+      - Load only the last 1,000 operations and skip the older history
+      - Snapshot state and garbage-collect tombstones all peers have seen
+    correct: 3
+    explanation: >
+      The bloat is tombstones and history. Periodic snapshots plus compaction of tombstones that every replica
+      has acknowledged bound the size while preserving convergence. Gzip helps transfer but not memory or
+      parse time, and dropping old operations loses anchors and corrupts the merge.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Editors spread across nodes
+    scenarioContext: >
+      A collaborative editor load-balances WebSockets round-robin across 20 nodes. Ten people in one
+      document land on ten different nodes, and every op fans out through Redis pub/sub.
+    prompt: Which routing change helps most?
+    options:
+      - Switch WebSockets to long polling so any node can answer any request
+      - Add more Redis shards so each document's pub/sub channel scales out
+      - Route by document ID so a room's editors share one server in memory
+      - Pin each user to one node by user ID so their sessions stay together
+    correct: 2
+    explanation: >
+      Room affinity, for example consistent hashing on the document ID, puts all editors of a document on one
+      node, which applies and broadcasts ops in memory and persists them once. Pinning by user ID keeps a user
+      together but still scatters a document's editors across nodes.
+
+  - id: q06
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A 1 GB file (1,000 MB) is split by content-defined chunking with an average chunk size of 4 MB.
+      About how many entries does its chunk manifest hold?
+    answer: 250
+    unit: chunks
+    tolerance: 5
+    explanation: >
+      1,000 MB ÷ 4 MB ≈ 250 chunks, each listed in the manifest as a hash, offset, and length. At about 40 bytes
+      per entry the manifest is roughly 10 KB, tiny next to the data, which is why sync clients can diff
+      manifests cheaply before uploading anything.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: One byte breaks dedup
+    scenarioContext: >
+      A sync client splits files into fixed 4 MB blocks. A user inserts one byte at the start of a 100 MB
+      file, and the client re-uploads all 25 blocks.
+    prompt: Which change limits the upload to the edited region?
+    options:
+      - Use a smaller 1 MB fixed block so less data shifts after an insert
+      - Hash each block with SHA-256 instead of MD5 to avoid false misses
+      - Compress every block before hashing so their contents line up again
+      - Cut chunk boundaries with a rolling hash over the file's content
+    correct: 3
+    explanation: >
+      The insert shifts every fixed boundary, so every block hash changes. Content-defined chunking finds
+      boundaries from a rolling hash of the bytes themselves, so after the edit the boundaries resynchronise
+      and only one chunk differs. Smaller fixed blocks still all shift by one byte.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: What is the main benefit of using a chunk's SHA-256 hash as its object storage key?
+    options:
+      - Identical chunks are stored once and uploads can skip known hashes
+      - The hash makes object keys sortable by upload time for lifecycle rules
+      - Hashed keys encrypt the chunk contents without a separate KMS call
+      - S3 requires hashed keys to accept multipart uploads above 5 GB in size
+    correct: 0
+    explanation: >
+      Content addressing makes storage deduplicating by construction: a client asks which hashes already exist
+      and uploads only the missing ones. The hash also verifies integrity on download. It does not encrypt
+      anything, and multipart uploads work with any key name.
+
+  - id: q09
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Global dedup leaks secrets
+    scenarioContext: >
+      A file service deduplicates chunks across all customers. A security review shows an attacker can tell
+      whether any customer holds a given file by timing how fast an upload of that file completes.
+    prompt: What is the most appropriate mitigation?
+    options:
+      - Add random delay to every upload so timings no longer reveal a match
+      - Encrypt chunks with a per-customer key and dedup only within tenants
+      - Hide the upload progress bar so the client cannot measure completion
+      - Keep global dedup but limit the attacker to 100 uploads per day
+    correct: 1
+    explanation: >
+      Cross-tenant dedup is a side channel: instant completion confirms that someone already has the content.
+      Scoping dedup to a tenant, with per-tenant keys so identical plaintext produces different ciphertext,
+      removes the oracle at some storage cost. Random delays only add noise an attacker can average out.
+
+  - id: q10
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A 400 MB file synced with content-defined chunking at an average of 4 MB per chunk is edited so
+      exactly one chunk changes. Ignoring manifest overhead, what percent of the upload bandwidth is saved
+      versus re-uploading the whole file?
+    answer: 99
+    unit: '%'
+    tolerance: 0.1
+    explanation: >
+      The file has 400 ÷ 4 = 100 chunks, and only one is uploaded: 4 MB instead of 400 MB, a 99% saving.
+      With fixed-size blocks an insert near the start would shift every boundary and the saving could fall to
+      zero, which is the whole reason sync clients use CDC.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: Why should file uploads go to S3 through presigned multipart URLs rather than through the API servers?
+    options:
+      - Presigned URLs let S3 enforce the file tree's folder permissions
+      - API servers stay off the data path and failed parts retry alone
+      - Multipart uploads update the metadata database in the same request
+      - S3 rejects uploads from EC2 instances without a presigned signature
+    correct: 1
+    explanation: >
+      Clients stream bytes straight to S3, so API servers only issue URLs and commit metadata, and a failed part
+      is retried without restarting the file. Folder permissions still live in the metadata service; S3 knows
+      nothing about the user's file tree.
+
+  - id: q12
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Two laptops edit a spreadsheet
+    scenarioContext: >
+      Two offline laptops each edit the same binary spreadsheet file, then both come online and sync to a
+      file storage service that has no format-aware merge.
+    prompt: How should the service resolve the conflict?
+    options:
+      - Keep the version with the later device clock and discard the other
+      - Interleave chunks from both versions by their byte offsets in the file
+      - Keep one as the main version and save the other as a conflict copy
+      - Reject both uploads and ask the users to edit online in the future
+    correct: 2
+    explanation: >
+      Without a semantic merge for the format, the safe choice is to keep both: one wins the path and the other
+      is saved as a named conflict copy for the user to reconcile. Last-write-wins by device clock silently
+      destroys a session of work, and clocks on offline laptops are unreliable anyway.
+
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Cursor updates flood the log
+    scenarioContext: >
+      A whiteboard app writes every operation, including cursor moves sent 30 times a second, to its durable
+      op log. The log grows by gigabytes per day and replays are slow.
+    prompt: What is the right design change?
+    options:
+      - Send presence on an ephemeral channel and persist only document ops
+      - Throttle cursor updates to once per second and keep persisting them
+      - Move the op log to a larger database instance with faster disks
+      - Compress the op log nightly and archive older entries to Glacier
+    correct: 0
+    explanation: >
+      Cursors and presence are ephemeral state that nobody needs to replay, so they belong on a lossy broadcast
+      channel kept in memory. Only document ops go to the durable log. Throttling reduces volume but still
+      stores useless data that slows every replay.
+
+  - id: q14
+    kind: mcq
+    difficulty: hard
+    prompt: Which property makes a state-based CRDT merge safe when the network duplicates or reorders messages?
+    options:
+      - Merges are serialized by a lock held on the document's primary replica
+      - Each replica applies a message only after its vector clock is complete
+      - Merge is commutative, associative, and idempotent over replica states
+      - The network layer guarantees exactly-once delivery between all replicas
+    correct: 2
+    explanation: >
+      A join-semilattice merge gives the same result in any order (commutative, associative) and applying it
+      twice changes nothing (idempotent), so duplicates and reordering are harmless. Causal delivery with vector
+      clocks is what op-based CRDTs need, not state-based ones.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A text CRDT stores each inserted character with 24 bytes of metadata (ID plus anchor) and keeps
+      deletions as tombstones. A document received 2 million character inserts over its life. About how
+      many MB of metadata does it carry before compaction?
+    answer: 48
+    unit: MB
+    tolerance: 1
+    explanation: >
+      2,000,000 × 24 bytes = 48,000,000 bytes, about 48 MB, even if the visible document is only a few kilobytes
+      after deletions. This is why snapshotting and tombstone garbage collection, or run-length encoding of
+      consecutive inserts as in Yjs, matter for long-lived documents.
+
+  - id: q16
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Manifest commit ordering
+    scenarioContext: >
+      A sync service writes a file's new version row with its chunk manifest to the metadata database, then
+      uploads the chunks. A client crash mid-upload leaves versions pointing at missing chunks.
+    prompt: Which ordering fixes this?
+    options:
+      - Write the manifest first, then retry missing chunks on the next read
+      - Upload chunks and the manifest together in one S3 multipart request
+      - Store chunks inside the metadata database so both commit atomically
+      - Upload every chunk first, then commit the version and its manifest
+    correct: 3
+    explanation: >
+      Committing metadata only after all chunks exist means a visible version never references missing data;
+      orphaned chunks from a crash are cleaned up later by garbage collection. Writing the manifest first and
+      repairing on read exposes broken versions to other devices in the meantime.
