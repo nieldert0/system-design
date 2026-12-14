@@ -73,11 +73,11 @@
 
 <svelte:head><title>{track.title} · {SITE_NAME}</title></svelte:head>
 
-<a href={resolve('/')} class="inline-flex items-center gap-1.5 text-sm font-medium text-brand-ink hover:underline max-md:py-3"
+<a href={resolve('/')} class="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-brand-ink hover:underline sm:min-h-0"
 	>← Back to tracks</a
 >
 
-<section class="dot-grid mt-4 rounded-xl border border-ink-6 bg-raised p-6 sm:p-7">
+<section class="dot-grid mt-3 rounded-xl border border-ink-6 bg-raised p-5 sm:mt-4 sm:p-7">
 	<div class="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
 		<div class="flex items-start gap-4">
 			<span class="grid size-12 shrink-0 place-items-center rounded-xl bg-brand text-brand-on">
@@ -105,7 +105,7 @@
 			</div>
 		</div>
 		{#if nextUnit}
-			<a href={unitHref(nextUnit)} class="btn-brand shrink-0"
+			<a href={unitHref(nextUnit)} class="btn-brand shrink-0 max-md:w-full"
 				>{started > 0 ? 'Continue' : 'Start'} {nextUnit.title}<ArrowRight class="size-4" aria-hidden="true" /></a
 			>
 		{/if}
@@ -116,7 +116,7 @@
 	{#each track.units as u, i (u.id)}
 		{@const s = stats[i]}
 		{@const read = u.kind === 'chapter' && drills.isChapterRead(u.id)}
-		<li class="unit-card flex flex-col p-5">
+		<li class="unit-card relative flex flex-col p-5">
 			<div class="flex items-center gap-2">
 				<span class="font-mono text-xs font-semibold text-brand-ink tabular-nums">Unit {String(u.number).padStart(2, '0')}</span>
 				<span class="pill-sky font-mono text-2xs uppercase">{u.level}</span>
@@ -126,7 +126,7 @@
 						onclick={() => drills.toggleChapterRead(u.id)}
 						aria-pressed={read}
 						aria-label="Mark chapter {u.chapterNumber ?? ''} read in book"
-						class="ml-auto max-md:min-h-11 {read
+						class="relative z-10 ml-auto max-md:min-h-11 max-md:px-3.5 {read
 							? 'pill-green'
 							: 'rounded-full border border-ink-6 bg-raised px-2.5 py-0.5 text-xs font-medium text-ink-11 transition-colors hover:border-ink-7 hover:text-ink-12'}"
 					>
@@ -155,7 +155,7 @@
 				</li>
 			</ol>
 
-			<a href={unitHref(u)} class="group mt-auto flex items-center gap-3 pt-4">
+			<a href={unitHref(u)} class="group mt-auto flex items-center gap-3 pt-4 after:absolute after:inset-0">
 				<div class="h-1.5 flex-1 overflow-hidden rounded-full bg-ink-5" aria-hidden="true">
 					<div class="h-full rounded-full bg-green-11" style="width: {s.accuracy ?? 0}%"></div>
 				</div>

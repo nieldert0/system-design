@@ -12,13 +12,13 @@
 	}: CommandPrimitive.InputProps = $props();
 </script>
 
-<div data-slot="command-input-wrapper" class="p-1 pb-0">
-	<InputGroup.Root class="bg-input/30 border-input/30 h-8! rounded-lg! shadow-none! *:data-[slot=input-group-addon]:pl-2!">
+<div data-slot="command-input-wrapper" class="p-1.5 pb-0 sm:p-1 sm:pb-0">
+	<InputGroup.Root class="bg-input/30 border-input/30 h-11! sm:h-9! rounded-lg! shadow-none! *:data-[slot=input-group-addon]:pl-2.5!">
 		<CommandPrimitive.Input
 			{value}
 			data-slot="command-input"
 			class={cn(
-				"w-full text-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
+				"w-full text-base sm:text-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
 				className
 			)}
 			{...restProps}

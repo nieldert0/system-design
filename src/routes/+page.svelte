@@ -131,8 +131,8 @@
 			aria-controls="browse-panel"
 			onclick={() => (view = tab.id)}
 			class={active
-				? 'rounded-lg bg-raised py-2.5 text-sm font-semibold text-ink-12 shadow-xs'
-				: 'rounded-lg bg-transparent py-2.5 text-sm font-medium text-ink-11 hover:text-ink-12'}
+				? 'min-h-11 select-none rounded-lg bg-raised py-2.5 text-sm font-semibold text-ink-12 shadow-xs'
+				: 'min-h-11 select-none rounded-lg bg-transparent py-2.5 text-sm font-medium text-ink-11 hover:text-ink-12'}
 		>
 			{tab.label} <span class="font-mono text-xs text-ink-10 tabular-nums">{tab.n}</span>
 		</button>
@@ -145,7 +145,7 @@
 			{#each tracks as track (track.id)}
 				{@const s = trackStats(track)}
 				{@const Icon = ICONS[track.icon]}
-				<article class="track-card flex flex-col p-5 {s.started > 0 ? 'border-brand-border' : ''}">
+				<article class="track-card relative flex flex-col p-5 {s.started > 0 ? 'border-brand-border' : ''}">
 					<div class="flex items-start justify-between gap-3">
 						<div class="min-w-0">
 							<h2 class="text-lg font-semibold tracking-tight text-ink-12">{track.title}</h2>
@@ -174,7 +174,7 @@
 						</div>
 						{#if s.due > 0}<span class="shrink-0 font-mono text-2xs text-red-11 tabular-nums">{s.due} due</span>{/if}
 					</div>
-					<a href={resolve('/tracks/[id]', { id: track.id })} class="btn-brand mt-4 w-full"
+					<a href={resolve('/tracks/[id]', { id: track.id })} class="btn-brand mt-4 w-full after:absolute after:inset-0"
 						>{s.started > 0 ? 'Continue' : 'Explore track'}<ArrowRight class="size-4" aria-hidden="true" /></a
 					>
 				</article>
@@ -189,7 +189,7 @@
 					bind:value={query}
 					aria-label="Search units"
 					placeholder="Search units, like caching, security, kubernetes…"
-					class="h-11 w-full rounded-xl border border-ink-6 bg-raised pr-4 pl-10 text-sm text-ink-12 outline-none placeholder:text-ink-10 focus:border-brand"
+					class="h-12 w-full rounded-xl border border-ink-6 bg-raised pr-4 pl-10 text-base text-ink-12 outline-none placeholder:text-ink-10 focus:border-brand sm:h-11 sm:text-sm"
 				/>
 			</div>
 			<div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="Difficulty">
@@ -199,8 +199,8 @@
 						aria-pressed={level === l.id}
 						onclick={() => (level = l.id)}
 						class={level === l.id
-							? 'rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-brand-on max-md:min-h-11'
-							: 'rounded-full border border-ink-6 bg-raised px-3.5 py-1.5 text-xs font-medium text-ink-11 hover:border-ink-7 hover:text-ink-12 max-md:min-h-11'}
+							? 'min-h-11 select-none rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-brand-on sm:min-h-8 sm:px-3.5'
+							: 'min-h-11 select-none rounded-full border border-ink-6 bg-raised px-4 py-1.5 text-xs font-medium text-ink-11 hover:border-ink-7 hover:text-ink-12 sm:min-h-8 sm:px-3.5'}
 						>{l.label}</button
 					>
 				{/each}
@@ -211,7 +211,7 @@
 					{#each filtered as u (u.id)}
 						{@const s = unitStats(u)}
 						{@const Icon = ICONS[u.icon]}
-						<a href={unitHref(u)} class="unit-card group flex items-center gap-3.5 px-4 py-3.5">
+						<a href={unitHref(u)} class="unit-card group flex min-h-16 items-center gap-3.5 px-4 py-3.5">
 							<span class="grid size-10 shrink-0 place-items-center rounded-lg bg-brand text-brand-on">
 								<Icon class="size-4" aria-hidden="true" />
 							</span>

@@ -219,9 +219,22 @@
   html {
     @apply font-sans;
     font-weight: 450;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
   }
   body {
     @apply bg-background text-foreground antialiased;
+    overflow-x: clip;
+  }
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [role='button'],
+  [role='tab'] {
+    touch-action: manipulation;
   }
   :focus-visible {
     outline-width: 2px;
@@ -289,13 +302,22 @@
     font-size: 0.875rem;
     letter-spacing: var(--tracking-ui);
     box-shadow: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       background-color 120ms var(--ease-out),
+      transform 100ms var(--ease-out),
       opacity 120ms var(--ease-out);
     cursor: pointer;
   }
-  .btn-brand:hover:not(:disabled) {
+  @media (hover: hover) and (pointer: fine) {
+    .btn-brand:hover:not(:disabled) {
+      background: var(--brand-hover);
+    }
+  }
+  .btn-brand:active:not(:disabled) {
     background: var(--brand-hover);
+    transform: scale(0.98);
   }
   .btn-brand:disabled {
     opacity: 0.5;
@@ -317,14 +339,24 @@
     letter-spacing: var(--tracking-ui);
     border: 1px solid var(--ink-6);
     box-shadow: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       background-color 120ms var(--ease-out),
-      border-color 120ms var(--ease-out);
+      border-color 120ms var(--ease-out),
+      transform 100ms var(--ease-out);
     cursor: pointer;
   }
-  .btn-tactile:hover:not(:disabled) {
+  @media (hover: hover) and (pointer: fine) {
+    .btn-tactile:hover:not(:disabled) {
+      background: var(--ink-5);
+      border-color: var(--ink-7);
+    }
+  }
+  .btn-tactile:active:not(:disabled) {
     background: var(--ink-5);
     border-color: var(--ink-7);
+    transform: scale(0.98);
   }
   .btn-tactile:disabled {
     opacity: 0.5;
@@ -337,7 +369,8 @@
     width: 100%;
     align-items: center;
     gap: 0.875rem;
-    padding: 0.9375rem 1.125rem;
+    min-height: 3.375rem;
+    padding: 0.875rem 1rem;
     border-radius: 0.75rem;
     background: var(--raised);
     color: var(--ink-12);
@@ -346,15 +379,25 @@
     line-height: 1.45;
     border: 1px solid var(--ink-6);
     box-shadow: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       border-color 140ms var(--ease-out),
       background-color 140ms var(--ease-out),
+      transform 100ms var(--ease-out),
       opacity 140ms var(--ease-out);
     cursor: pointer;
   }
-  .choice-card:hover:not(:disabled) {
+  @media (hover: hover) and (pointer: fine) {
+    .choice-card:hover:not(:disabled) {
+      background: var(--ink-5);
+      border-color: var(--brand-border);
+    }
+  }
+  .choice-card:active:not(:disabled) {
     background: var(--ink-5);
     border-color: var(--brand-border);
+    transform: scale(0.985);
   }
   .choice-card:disabled {
     cursor: default;
@@ -363,8 +406,8 @@
   .choice-key {
     display: grid;
     place-items: center;
-    width: 1.75rem;
-    height: 1.75rem;
+    width: 1.875rem;
+    height: 1.875rem;
     flex-shrink: 0;
     border-radius: 0.45rem;
     border: 1px solid var(--ink-6);
@@ -378,7 +421,14 @@
       border-color 140ms var(--ease-out),
       color 140ms var(--ease-out);
   }
-  .choice-card:hover:not(:disabled) .choice-key {
+  @media (hover: hover) and (pointer: fine) {
+    .choice-card:hover:not(:disabled) .choice-key {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: var(--brand-on);
+    }
+  }
+  .choice-card:active:not(:disabled) .choice-key {
     background: var(--brand);
     border-color: var(--brand);
     color: var(--brand-on);
@@ -420,17 +470,42 @@
     background: var(--raised);
     border: 1px solid var(--ink-6);
     box-shadow: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       background-color 140ms var(--ease-out),
-      border-color 140ms var(--ease-out);
+      border-color 140ms var(--ease-out),
+      transform 100ms var(--ease-out);
   }
-  .unit-card:hover {
-    border-color: var(--ink-7);
+  @media (hover: hover) and (pointer: fine) {
+    .unit-card:hover {
+      border-color: var(--ink-7);
+      background: var(--ink-5);
+    }
+    .chapter-card:hover,
+    .track-card:hover {
+      border-color: var(--brand-border);
+    }
+  }
+  .unit-card:active {
     background: var(--ink-5);
-  }
-  .chapter-card:hover,
-  .track-card:hover {
     border-color: var(--brand-border);
+    transform: scale(0.99);
+  }
+  .track-card:active {
+    border-color: var(--brand-border);
+  }
+  @media (max-width: 767px) {
+    .btn-brand,
+    .btn-tactile {
+      min-height: 2.875rem;
+      padding: 0 1.125rem;
+      font-size: 0.9375rem;
+    }
+    .choice-card {
+      min-height: 3.5rem;
+      padding: 0.9375rem 1rem;
+    }
   }
 
   /* Slide-in feedback banners */

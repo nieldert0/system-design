@@ -78,7 +78,7 @@
 <section id="quick-recap" class="mt-8 overflow-hidden rounded-xl border border-ink-6 bg-raised">
 	<button
 		type="button"
-		class="flex w-full items-center gap-3 bg-raised px-5 py-4 text-left text-sm font-semibold text-ink-12 transition-colors hover:text-brand-ink max-md:min-h-11"
+		class="flex min-h-14 w-full select-none items-center gap-3 bg-raised px-4 py-3.5 text-left text-sm font-semibold text-ink-12 transition-colors hover:text-brand-ink sm:px-5 sm:py-4"
 		aria-expanded={open}
 		aria-controls={panelId}
 		onclick={handleToggle}
@@ -106,7 +106,7 @@
 	</button>
 
 	{#if open}
-		<div id={panelId} class="border-t border-ink-6 px-5 pt-5 pb-6">
+		<div id={panelId} class="border-t border-ink-6 px-4 pt-4 pb-5 sm:px-5 sm:pt-5 sm:pb-6">
 			<h2 class="sr-only">Quick recap: {title}</h2>
 
 			{#if entries.length > 1}
@@ -152,8 +152,8 @@
 			{/if}
 
 			{#if DocComponent}
-				<details class="mt-6 rounded-lg border border-ink-6 bg-background px-4 py-3" bind:open={showNotes}>
-					<summary class="cursor-pointer text-sm font-medium text-ink-12 max-md:py-2">Full reference notes</summary>
+				<details class="mt-6 rounded-lg border border-ink-6 bg-background px-4 py-2 sm:py-3" bind:open={showNotes}>
+					<summary class="flex min-h-11 cursor-pointer select-none items-center text-sm font-medium text-ink-12 sm:min-h-0">Full reference notes</summary>
 					{#if showNotes}
 						<div class="prose mt-4 max-w-none prose-h2:mt-8"><DocComponent /></div>
 					{/if}

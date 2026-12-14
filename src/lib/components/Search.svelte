@@ -56,8 +56,8 @@
 	<kbd class="ml-2 inline-flex h-5 items-center rounded-md border border-ink-5 px-1.5 font-mono text-2xs text-ink-10 max-md:hidden">⌘K</kbd>
 </button>
 
-<Command.Dialog bind:open title="Search" description="Search chapters, topics and terms…">
-	<Command.Input placeholder="Search chapters, topics and terms…" />
+<Command.Dialog bind:open showCloseButton title="Search" description="Search tracks, chapters, topics and terms…">
+	<Command.Input placeholder="Search tracks, chapters, topics and terms…" />
 	<Command.List>
 		<Command.Empty>No results.</Command.Empty>
 		{#each groups as [kind, heading] (kind)}

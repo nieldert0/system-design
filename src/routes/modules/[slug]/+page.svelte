@@ -39,19 +39,19 @@
 <svelte:head><title>{data.title} · {SITE_NAME}</title></svelte:head>
 
 <article class="mx-auto max-w-3xl">
-	<div class="flex flex-wrap items-center gap-3">
-		<a class="inline-flex items-center gap-1.5 text-sm font-medium text-brand-ink hover:underline max-md:py-3" href={resolve('/')}
+	<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+		<a class="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-brand-ink hover:underline sm:min-h-0" href={resolve('/')}
 			>← Back to tracks</a
 		>
 		{#if trackUnit}
 			<a
-				class="inline-flex items-center gap-1.5 text-sm font-medium text-ink-11 hover:text-ink-12 max-md:py-3"
+				class="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-ink-11 hover:text-ink-12 sm:min-h-0"
 				href={resolve('/tracks/[id]', { id: trackUnit.trackId })}>{trackUnit.trackTitle}</a
 			>
 		{/if}
 		<span class="pill-sky">{data.sectionTitle}</span>
 	</div>
-	<h1 class="mt-4 text-2xl font-semibold tracking-tight text-ink-12 sm:text-3xl">{data.title}</h1>
+	<h1 class="mt-3 text-2xl font-semibold tracking-tight text-ink-12 sm:mt-4 sm:text-3xl">{data.title}</h1>
 
 	{#key data.slug}
 		<DrillSession
