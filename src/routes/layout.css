@@ -8,27 +8,53 @@
 @custom-variant dark (&:is(.dark *));
 
 /* Design tokens: the single source of truth, documented in docs/design-system.md.
-   Tactile design on a warm paper neutral with slate ink; shadcn names map onto the ink roles. */
+   Devmaxx engineering workbench: cool slate ink with a royal/sky blue brand; green and red only for right and wrong. */
 :root {
-  --ink-1: #f6f5f2;
-  --ink-2: #ecebe6;
-  --ink-3: #e4e2dc;
-  --ink-4: #dddbd4;
-  --ink-5: #d5d3cc;
-  --ink-6: #cbc9c2;
-  --ink-7: #bdbbb4;
-  --ink-8: #a6a5a0;
-  --ink-9: #7c8180;
-  --ink-10: #6f7473;
-  --ink-11: #545a5a;
-  --ink-12: #20282a;
+  --ink-1: #ffffff;
+  --ink-2: #f8f9fc;
+  --ink-3: #f0f2f7;
+  --ink-4: #e9edf4;
+  --ink-5: #e6e7ee;
+  --ink-6: #d8dfe9;
+  --ink-7: #bec9dc;
+  --ink-8: #a9b3c5;
+  --ink-9: #7e899d;
+  --ink-10: #606b7c;
+  --ink-11: #505d73;
+  --ink-12: #14142b;
+
   --ground: var(--ink-2);
-  --raised: #f5f4f0;
-  --control: var(
-    --raised
-  ); /* buttons and the current nav row: white in light */
-  --shadow-ink: 32 40 42;
-  --shadow-button: inset 0 0 0 1px var(--ink-6); /* outlined, flat: no drop shadow */
+  --raised: #ffffff;
+  --control: #ffffff;
+
+  --brand: #2563eb;
+  --brand-hover: #1d4ed8;
+  --brand-on: #ffffff;
+  --brand-depth: #1e40af;
+  --brand-soft: #eff4ff;
+  --brand-tint: #e4eeff;
+  --brand-ink: #2257af;
+  --brand-border: #bfd1ec;
+
+  --sky-soft: #f0f2f7;
+  --sky-ink: #505d73;
+  --sky-border: #d8dfe9;
+
+  /* Hue only for meaning: green right, red wrong. */
+  --green-3: #d9f4e9;
+  --green-11: #087355;
+  --green-depth: #087355;
+  --green-border: color-mix(in srgb, var(--green-11) 30%, transparent);
+
+  --red-3: #fee8eb;
+  --red-11: #b73739;
+  --red-depth: #b73739;
+  --red-border: color-mix(in srgb, var(--red-11) 30%, transparent);
+
+  --dot-color: #14142b1a;
+
+  --shadow-ink: 20 20 43;
+  --shadow-button: inset 0 0 0 1px var(--ink-6);
   --shadow-card:
     0 0 0 1px rgb(var(--shadow-ink) / 0.07),
     0 1px 2px 0 rgb(var(--shadow-ink) / 0.12),
@@ -37,24 +63,9 @@
     0 0 0 1px rgb(var(--shadow-ink) / 0.08),
     0 1px 2px 0 rgb(var(--shadow-ink) / 0.12),
     0 4px 8px -4px rgb(var(--shadow-ink) / 0.16);
-  --ease-out: cubic-bezier(
-    0.23,
-    1,
-    0.32,
-    1
-  ); /* UI: presses, hovers, popovers */
-  --ease-move: cubic-bezier(
-    0.65,
-    0,
-    0.35,
-    1
-  ); /* diagrams: objects that travel */
-  --tracking-ui: -0.01em; /* buttons and headings */
-  /* Hue only for meaning: green right, red wrong (Radix green/red 3 and 11). */
-  --green-3: #e6f6eb;
-  --green-11: #1b7a4f;
-  --red-3: #feebec;
-  --red-11: #ce2c31;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+  --tracking-ui: -0.01em;
 
   --background: var(--ground);
   --foreground: var(--ink-12);
@@ -62,40 +73,55 @@
   --card-foreground: var(--ink-12);
   --popover: var(--raised);
   --popover-foreground: var(--ink-12);
-  --primary: var(--ink-12);
-  --primary-foreground: var(--ink-1);
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-on);
   --secondary: var(--raised);
   --secondary-foreground: var(--ink-12);
   --muted: var(--ink-3);
   --muted-foreground: var(--ink-11);
   --accent: var(--ink-3);
   --accent-foreground: var(--ink-12);
-  --destructive: #ce2c31;
+  --destructive: var(--red-11);
   --border: var(--ink-6);
   --input: var(--ink-3);
-  --ring: var(--ink-10);
-  --radius: 0.5rem;
+  --ring: var(--brand);
+  --radius: 0.625rem;
 }
 
-/* Dark: warm charcoal ground, raised one step lighter with a 0.5px outline. Colours only. */
+/* Dark: Devmaxx dark workbench, raised one step lighter. Colours only. */
 .dark {
-  --ink-1: #161b1c;
-  --ink-2: #1c2224;
-  --ink-3: #222a2c;
-  --ink-4: #283133;
-  --ink-5: #2e3739;
-  --ink-6: #353f41;
-  --ink-7: #414b4d;
-  --ink-8: #56605f;
-  --ink-9: #6b7473;
-  --ink-10: #7c8483;
-  --ink-11: #a9aeac;
-  --ink-12: #e9e7e2;
-  --ground: #1e2426;
-  --raised: #252d2f;
-  --control: var(
-    --ink-5
-  ); /* dark: three steps above the ground so the current row reads, outlined in ink-7 */
+  --ink-1: #0b0d12;
+  --ink-2: #0f1116;
+  --ink-3: #13161d;
+  --ink-4: #181c24;
+  --ink-5: #202530;
+  --ink-6: #2c323e;
+  --ink-7: #414b60;
+  --ink-8: #65728a;
+  --ink-9: #808ca3;
+  --ink-10: #9aa6bb;
+  --ink-11: #afb8c8;
+  --ink-12: #eff2f9;
+
+  --ground: #0f1116;
+  --raised: #181c24;
+  --control: #202530;
+
+  --brand: #90b8ff;
+  --brand-hover: #a8c7ff;
+  --brand-on: #0b2041;
+  --brand-depth: #5b8ce6;
+  --brand-soft: #152440;
+  --brand-tint: #1c2c46;
+  --brand-ink: #90b8ff;
+  --brand-border: #324568;
+
+  --sky-soft: #13161d;
+  --sky-ink: #afb8c8;
+  --sky-border: #2c323e;
+
+  --dot-color: #324568;
+
   --shadow-button: inset 0 0 0 1px var(--ink-7);
   --shadow-card:
     0 0 0 0.5px var(--ink-6), 0 1px 2px 0 rgb(0 0 0 / 0.5),
@@ -103,14 +129,22 @@
   --shadow-popover:
     0 0 0 0.5px var(--ink-7), 0 1px 2px 0 rgb(0 0 0 / 0.5),
     0 4px 8px -4px rgb(0 0 0 / 0.5);
+
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-on);
+  --ring: var(--brand);
   --muted: var(--ink-4);
   --accent: var(--ink-4);
   --input: var(--ink-4);
-  --destructive: #ff9592;
-  --green-3: #132d21;
-  --green-11: #3dd68c;
-  --red-3: #3b1219;
-  --red-11: #ff9592;
+  --destructive: var(--red-11);
+  --green-3: #14352d;
+  --green-11: #62d6b4;
+  --green-depth: #34b891;
+  --green-border: color-mix(in srgb, var(--green-11) 32%, #000);
+  --red-3: #431f29;
+  --red-11: #ff958e;
+  --red-depth: #e0625b;
+  --red-border: color-mix(in srgb, var(--red-11) 32%, #000);
   color-scheme: dark;
 }
 
@@ -134,8 +168,21 @@
   --color-ink-12: var(--ink-12);
   --color-raised: var(--raised);
   --color-control: var(--control);
+  --color-brand: var(--brand);
+  --color-brand-on: var(--brand-on);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ink: var(--brand-ink);
+  --color-brand-border: var(--brand-border);
+  --color-sky-soft: var(--sky-soft);
+  --color-sky-ink: var(--sky-ink);
+  --color-sky-border: var(--sky-border);
+  --color-green-3: var(--green-3);
   --color-green-11: var(--green-11);
+  --color-green-border: var(--green-border);
+  --color-red-3: var(--red-3);
   --color-red-11: var(--red-11);
+  --color-red-border: var(--red-border);
   --shadow-button: var(--shadow-button);
   --shadow-card: var(--shadow-card);
   --shadow-popover: var(--shadow-popover);
@@ -195,14 +242,11 @@
   --tw-prose-quote-borders: var(--ink-6);
   --tw-prose-code: var(--ink-12);
   --tw-prose-pre-code: var(--ink-12);
-  --tw-prose-pre-bg: var(
-    --ink-3
-  ); /* code blocks are wells, not a foreign navy */
+  --tw-prose-pre-bg: var(--ink-3);
   --tw-prose-th-borders: var(--ink-6);
   --tw-prose-td-borders: var(--ink-5);
   --tw-prose-captions: var(--ink-11);
 }
-/* Code blocks: scroll sideways inside their well, smaller on phones so tables fit more. */
 .prose :where(pre) {
   overflow-x: auto;
   border-radius: var(--radius);
@@ -215,13 +259,255 @@
   }
 }
 .prose :where(h2, h3) {
-  scroll-margin-top: 4rem; /* clear the sticky header when linked */
+  scroll-margin-top: 4rem;
   font-weight: 550;
   letter-spacing: var(--tracking-ui);
 }
 
-/* Status badges: hue-3 fill, hue-11 text, edge from its own colour. */
+/* Devmaxx workbench primitives: flat, crisp 1px borders, no ledge shadows. */
 @layer components {
+  .dot-grid {
+    background-image: radial-gradient(
+      circle,
+      var(--dot-color) 1px,
+      transparent 1px
+    );
+    background-size: 22px 22px;
+  }
+
+  .btn-brand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0 1.125rem;
+    border-radius: 0.625rem;
+    background: var(--brand);
+    color: var(--brand-on);
+    font-weight: 600;
+    font-size: 0.875rem;
+    letter-spacing: var(--tracking-ui);
+    box-shadow: none;
+    transition:
+      background-color 120ms var(--ease-out),
+      opacity 120ms var(--ease-out);
+    cursor: pointer;
+  }
+  .btn-brand:hover:not(:disabled) {
+    background: var(--brand-hover);
+  }
+  .btn-brand:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn-tactile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.375rem;
+    padding: 0 0.875rem;
+    border-radius: 0.625rem;
+    background: var(--raised);
+    color: var(--ink-12);
+    font-weight: 500;
+    font-size: 0.875rem;
+    letter-spacing: var(--tracking-ui);
+    border: 1px solid var(--ink-6);
+    box-shadow: none;
+    transition:
+      background-color 120ms var(--ease-out),
+      border-color 120ms var(--ease-out);
+    cursor: pointer;
+  }
+  .btn-tactile:hover:not(:disabled) {
+    background: var(--ink-5);
+    border-color: var(--ink-7);
+  }
+  .btn-tactile:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* A/B/C/D answer option cards */
+  .choice-card {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 0.9375rem 1.125rem;
+    border-radius: 0.75rem;
+    background: var(--raised);
+    color: var(--ink-12);
+    text-align: left;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    border: 1px solid var(--ink-6);
+    box-shadow: none;
+    transition:
+      border-color 140ms var(--ease-out),
+      background-color 140ms var(--ease-out),
+      opacity 140ms var(--ease-out);
+    cursor: pointer;
+  }
+  .choice-card:hover:not(:disabled) {
+    background: var(--ink-5);
+    border-color: var(--brand-border);
+  }
+  .choice-card:disabled {
+    cursor: default;
+  }
+
+  .choice-key {
+    display: grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    flex-shrink: 0;
+    border-radius: 0.45rem;
+    border: 1px solid var(--ink-6);
+    background: var(--ink-3);
+    color: var(--ink-11);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 550;
+    transition:
+      background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out),
+      color 140ms var(--ease-out);
+  }
+  .choice-card:hover:not(:disabled) .choice-key {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--brand-on);
+  }
+
+  .choice-right,
+  .choice-right:hover {
+    background: var(--green-3);
+    color: var(--green-11);
+    border: 1.5px solid var(--green-depth);
+    box-shadow: none;
+  }
+  .choice-right .choice-key {
+    background: var(--green-depth);
+    border-color: var(--green-depth);
+    color: #ffffff;
+  }
+
+  .choice-wrong,
+  .choice-wrong:hover {
+    background: var(--red-3);
+    color: var(--red-11);
+    border: 1.5px solid var(--red-depth);
+    box-shadow: none;
+  }
+  .choice-wrong .choice-key {
+    background: var(--red-depth);
+    border-color: var(--red-depth);
+    color: #ffffff;
+  }
+
+  /* Catalog cards: chapters, units and tracks */
+  .chapter-card,
+  .unit-card,
+  .track-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: 0.75rem;
+    background: var(--raised);
+    border: 1px solid var(--ink-6);
+    box-shadow: none;
+    transition:
+      background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out);
+  }
+  .unit-card:hover {
+    border-color: var(--ink-7);
+    background: var(--ink-5);
+  }
+  .chapter-card:hover,
+  .track-card:hover {
+    border-color: var(--brand-border);
+  }
+
+  /* Slide-in feedback banners */
+  .feedback-right,
+  .feedback-wrong {
+    border-radius: 0.875rem;
+    padding: 1.125rem;
+    border: 1.5px solid;
+    animation: feedback-pop 180ms var(--ease-out) both;
+  }
+  .feedback-right {
+    background: var(--green-3);
+    border-color: var(--green-border);
+  }
+  .feedback-wrong {
+    background: var(--red-3);
+    border-color: var(--red-border);
+  }
+  @keyframes feedback-pop {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* Mono blue brand pill and neutral category pill */
+  .pill-brand,
+  .pill-sky {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: 9999px;
+    padding: 0.2rem 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+  .pill-brand {
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+    border: 1px solid var(--brand-border);
+    font-family: var(--font-mono);
+  }
+  .pill-sky {
+    background: var(--sky-soft);
+    color: var(--sky-ink);
+    border: 1px solid var(--sky-border);
+  }
+  .pill-green {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: 9999px;
+    padding: 0.2rem 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 550;
+    background: var(--green-3);
+    color: var(--green-11);
+    border: 1px solid var(--green-border);
+  }
+  .pill-red {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: 9999px;
+    padding: 0.2rem 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 550;
+    background: var(--red-3);
+    color: var(--red-11);
+    border: 1px solid var(--red-border);
+  }
+
+  /* Status badges: hue-3 fill, hue-11 text, edge from its own colour. */
   .badge-green,
   .badge-red {
     box-shadow:
@@ -271,7 +557,6 @@
   fill: var(--ink-11);
   font-size: 12px;
 }
-/* Arrow labels: a halo in the card colour so a crossing line never runs through the text. */
 .diagram .d-label {
   paint-order: stroke;
   stroke: var(--raised);
@@ -288,15 +573,12 @@
 .diagram .d-wait {
   fill: var(--red-11);
 }
-/* Walkthrough motion: one in-out curve so objects accelerate and settle like physical things,
-   rather than the snappy UI ease-out that makes a travelling dot look like it teleports. */
 .walkthrough .diagram * {
   transition:
     transform 550ms var(--ease-move),
     opacity 250ms ease 150ms,
     fill 300ms ease;
 }
-/* FlowWalkthrough: arrows fade in, then the dot rides the arrow; the inline transform is the end state. */
 .walkthrough .diagram .flow-arrow {
   animation: flow-fade 250ms ease both;
 }
@@ -312,11 +594,9 @@
     opacity: 0;
   }
 }
-/* Standing links from earlier steps: present but quieter than this step's moves. */
 .walkthrough .diagram .d-link {
   opacity: 0.45;
 }
-/* A box that just appeared gets a brief outline so the eye finds what changed. */
 .walkthrough .diagram .d-new {
   animation: box-new 1600ms ease both;
 }
@@ -327,7 +607,6 @@
     stroke-width: 2;
   }
 }
-/* The dot appears at the source, rides the arrow, and is absorbed by the box it reaches, leaving the arrow. */
 @keyframes flow-move {
   from {
     transform: translate(var(--fx), var(--fy));
@@ -374,8 +653,6 @@
     animation-iteration-count: 1 !important;
   }
 }
-/* Phones: walkthroughs go edge to edge and fit the width (so the motion stays in view),
-   with labels drawn larger in SVG units so they still read after scaling down. */
 @media (max-width: 639px) {
   .walkthrough .diagram-card {
     margin-inline: -1rem;
@@ -390,7 +667,6 @@
   }
 }
 
-/* Wide tables scroll inside the column instead of pushing the page sideways on phones. */
 .prose table {
   display: block;
   width: max-content;

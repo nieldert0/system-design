@@ -1,0 +1,245 @@
+id: ch-12
+title: AWS Messaging, Orchestration, Monitoring and IAM
+recap:
+  - title: SQS semantics are set by queue type and timeout
+    summary: Standard queues are at-least-once with best-effort order, FIFO adds dedup and per-group order, and a visibility timeout shorter than processing time guarantees duplicates.
+  - title: Fan-out versus routing
+    summary: SNS to SQS gives cheap low-latency fan-out with per-subscriber backpressure, while EventBridge adds content routing, schema registry, archive and replay at higher latency.
+  - title: Pick the Step Functions workflow by duration and volume
+    summary: Standard runs up to a year with exactly-once steps, audit history and task-token callbacks; Express handles huge volumes for up to five minutes at-least-once and far cheaper.
+  - title: Metrics, traces and audit are different signals
+    summary: CloudWatch EMF emits metrics from logs, X-Ray traces latency across services, and CloudTrail records who called which AWS API.
+  - title: IAM denies by default and Deny always wins
+    summary: An explicit Deny anywhere beats any Allow, SCPs and permission boundaries only limit, and KMS envelope encryption with data-key caching avoids per-request KMS throttling.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Orders charged twice
+    scenarioContext: >
+      Workers on a Standard SQS queue take up to 90 s to charge a card. The queue's visibility timeout is 30 s, and finance reports double charges.
+    prompt: What is the root cause and best fix?
+    options:
+      - Standard queues duplicate on delivery; switch to FIFO to stop them all fully
+      - Timeout expires mid-work; extend visibility via heartbeat plus idempotency
+      - Workers crash after charging; add a DLQ with maxReceiveCount set to 1
+      - Long polling is off; set WaitTimeSeconds to 20 to stop redelivery
+    correct: 1
+    explanation: >
+      When work outlasts the visibility timeout, the message reappears and another worker processes it. Heartbeats that extend visibility plus an idempotency key fix it; FIFO dedup only covers the 5-minute send window, not slow consumers.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: One customer stalls the FIFO queue
+    scenarioContext: >
+      A FIFO queue uses MessageGroupId=tenantId. One large tenant's message fails repeatedly, and that tenant's backlog grows to hours while others are fine.
+    prompt: What explains the stall?
+    options:
+      - The FIFO queue hit its 300 TPS limit for that tenant's specific group
+      - Deduplication rejects the retries because the dedup ID was reused
+      - FIFO queues pause all groups whenever any one consumer is throttled
+      - Head-of-line blocking; a group waits until its failing message clears
+    correct: 3
+    explanation: >
+      FIFO delivers a group's messages strictly in order, so an unprocessable message blocks the rest of that group until it succeeds or moves to the DLQ. A low maxReceiveCount bounds the stall; other groups are unaffected.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: Which FIFO setup reaches several thousand messages per second?
+    options:
+      - A single message group with batching of ten per SendMessage
+      - Content-based deduplication with a longer retention period
+      - High-throughput mode with many distinct message group IDs
+      - Standard queue features enabled on top of the FIFO queue
+    correct: 2
+    explanation: >
+      FIFO throughput scales by partitioning across message groups, so high-throughput mode needs many groups. A single group is serialized no matter how you batch.
+
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      20 consumers short-poll an idle queue nonstop, each making 10 ReceiveMessage calls per second. With WaitTimeSeconds=20, each makes one call per 20 s. By what factor do requests drop?
+    answer: 200
+    unit: x
+    tolerance: 0
+    explanation: >
+      Short polling issues 10 calls/s per consumer; long polling issues 1 per 20 s = 0.05/s. 10 / 0.05 = 200, so the empty-receive bill falls roughly 200x.
+
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Three teams, one order event
+    scenarioContext: >
+      Billing, shipping and analytics each need every OrderPlaced event. Analytics is often slow and must not delay billing.
+    prompt: Which design fits best?
+    options:
+      - SNS topic fanning out to one SQS queue per consuming team
+      - One shared SQS queue that all three teams poll for each order
+      - Kinesis stream with each team reading from a separate shard
+      - Step Functions Map state invoking each team's API in parallel
+    correct: 0
+    explanation: >
+      SNS to per-team SQS queues gives each consumer independent buffering, retries and DLQs, so a slow analytics team never backs up billing. A shared queue delivers each message to only one consumer.
+
+  - id: q06
+    kind: mcq
+    difficulty: standard
+    prompt: When is EventBridge clearly better than SNS for an event bus?
+    options:
+      - Lowest latency fan-out of millions of messages to mobile push devices
+      - Partner SaaS events, content routing and replay of past events
+      - Strict ordering of events per key with exactly-once delivery
+      - Cheapest fan-out to a fixed set of SQS queues at high volume
+    correct: 1
+    explanation: >
+      EventBridge adds rich content rules, schema registry, archive and replay, and SaaS partner buses. SNS wins on latency and cost for simple high-volume fan-out.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Loan approval waits for a human
+    scenarioContext: >
+      A loan workflow must call a credit bureau, then wait up to 10 days for an underwriter to approve, and keep a full audit trail.
+    prompt: Which approach fits?
+    options:
+      - Express workflow that polls a DynamoDB status flag every minute
+      - Lambda that sleeps between checks and re-invokes itself daily
+      - SQS delay queue holding the request until the underwriter acts
+      - Standard workflow with .waitForTaskToken for the approval step
+    correct: 3
+    explanation: >
+      Standard workflows run up to a year and pause on a task token until a callback, without paying for idle time, and keep full history. Express workflows cap at five minutes.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Express workflow double-ships
+    scenarioContext: >
+      A team moved a 30-second fulfillment workflow to Express to save cost. Occasionally a warehouse gets the same shipment request twice.
+    prompt: Why are duplicate shipment requests reaching the warehouse?
+    options:
+      - Express workflows silently retry when they exceed five minutes
+      - Express has no history, so the retry policy defaults to unlimited
+      - Express is at-least-once, so steps can repeat without idempotency
+      - Express runs every step in parallel unless order is enforced
+    correct: 2
+    explanation: >
+      Asynchronous Express workflows are at-least-once, so side-effecting steps must be idempotent. Standard gives exactly-once execution at a higher per-transition cost.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: A saga books flight, hotel and car; the car fails. How should Step Functions react?
+    options:
+      - Catch the error and run compensating cancel steps in reverse order
+      - Retry the car step indefinitely until the rental API succeeds
+      - Wrap all three bookings in a single distributed transaction lock
+      - Let the execution fail so that the on-call operator can clean up manually
+    correct: 0
+    explanation: >
+      Sagas replace distributed transactions with compensating actions, triggered from Catch blocks, that undo completed steps. Infinite retries stall the order, and 2PC is not available across external APIs.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: A security team must find who deleted a production S3 bucket. Where do they look?
+    options:
+      - X-Ray traces for the service that last accessed the bucket
+      - CloudTrail management events for the DeleteBucket API call
+      - CloudWatch metrics on the bucket's NumberOfObjects series
+      - VPC Flow Logs for traffic between the caller and S3 endpoint
+    correct: 1
+    explanation: >
+      CloudTrail records AWS API calls with caller identity, so DeleteBucket shows who acted and when. X-Ray traces app latency, and metrics show the effect but not the actor.
+
+  - id: q11
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Custom metrics throttle Lambda
+    scenarioContext: >
+      A Lambda calls PutMetricData synchronously for every request at 2,000 RPS. Latency rises and the API is throttled.
+    prompt: What is the best replacement?
+    options:
+      - Batch PutMetricData calls in memory and flush them out every single minute
+      - Send metrics to X-Ray annotations and query them from there
+      - Write metrics to DynamoDB and aggregate them via scheduled jobs
+      - Emit Embedded Metric Format logs and let CloudWatch extract them
+    correct: 3
+    explanation: >
+      EMF writes structured logs that CloudWatch turns into metrics asynchronously, removing API calls from the hot path. In-memory batching loses data when environments are recycled.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Admin still denied
+    scenarioContext: >
+      A user has AdministratorAccess, yet s3:DeleteObject fails. The account sits in an OU whose SCP allows everything except s3:Delete* in production.
+    prompt: Why is the call denied?
+    options:
+      - The admin policy lacks an explicit Allow on object resources
+      - S3 bucket policies always take precedence over IAM policies
+      - The SCP's explicit Deny overrides the identity-based Allow
+      - SCPs apply only to root users, so a boundary must be involved
+    correct: 2
+    explanation: >
+      Policy evaluation denies if any applicable policy explicitly denies, and SCPs set the maximum permissions for every principal in the account. No identity policy can override that Deny.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: What does a permission boundary on a developer-created role actually do?
+    options:
+      - Caps the role's effective permissions to the boundary's intersection
+      - Grants the role every permission in the boundary policy by default
+      - Overrides SCPs so the developer can exceed the organization limits
+      - Applies only to cross-account access made through STS AssumeRole
+    correct: 0
+    explanation: >
+      Boundaries never grant; effective permissions are the intersection of identity policy and boundary, still filtered by SCPs. This lets developers create roles without escalating.
+
+  - id: q14
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A service encrypts 50,000 objects/s, calling KMS GenerateDataKey for each. With a data-key cache reused for 1,000 messages per key, how many KMS calls per second remain?
+    answer: 50
+    unit: calls/s
+    tolerance: 0
+    explanation: >
+      Without caching, every object costs one KMS call: 50,000/s, far above typical request quotas. Reusing each data key for 1,000 messages cuts it to 50,000 / 1,000 = 50 calls/s.
+
+  - id: q15
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Database password rotation
+    scenarioContext: >
+      An RDS password must rotate every 30 days with zero downtime, and the team already keeps feature flags in SSM Parameter Store.
+    prompt: Where should the password live?
+    options:
+      - SSM SecureString with a cron Lambda that updates it monthly
+      - Secrets Manager with managed rotation for RDS credentials
+      - SSM standard parameter encrypted with a customer KMS key
+      - An environment variable updated through redeploys each month
+    correct: 1
+    explanation: >
+      Secrets Manager has built-in RDS rotation with alternating users for zero downtime. Parameter Store is cheaper for config but you would have to build rotation yourself.
+
+  - id: q16
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: DLQ fills, nobody notices
+    scenarioContext: >
+      A queue has maxReceiveCount=3 and a DLQ. A bug sends 40% of messages to the DLQ for a week, and the 14-day retention clock keeps running.
+    prompt: What prevents silent loss here?
+    options:
+      - Raise maxReceiveCount to 100 so messages rarely reach the DLQ
+      - Remove the DLQ so failed messages stay in the source queue
+      - Lower DLQ retention so old failures clear out automatically
+      - Alarm on DLQ depth and redrive messages after deploying the fix
+    correct: 3
+    explanation: >
+      A DLQ without an alarm is a slow data-loss path; alarm on ApproximateNumberOfMessagesVisible and redrive after the fix. Raising maxReceiveCount just delays and multiplies retries.

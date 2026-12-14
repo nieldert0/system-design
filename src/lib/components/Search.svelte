@@ -1,9 +1,10 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
-	import FileText from '@lucide/svelte/icons/file-text';
-	import Layers from '@lucide/svelte/icons/layers';
-	import Hash from '@lucide/svelte/icons/hash';
+	import BookMarked from '@lucide/svelte/icons/book-marked';
+	import Compass from '@lucide/svelte/icons/compass';
+	import Zap from '@lucide/svelte/icons/zap';
 	import BookA from '@lucide/svelte/icons/book-a';
+	import Layers from '@lucide/svelte/icons/layers';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import * as Command from '#lib/components/ui/command/index.js';
@@ -11,11 +12,12 @@
 
 	let open = $state(false);
 	let entries = $state<SearchEntry[]>([]);
-	const icons = { module: Layers, lesson: FileText, heading: Hash, term: BookA };
+	const icons: Record<string, typeof Layers> = { track: Layers, chapter: BookMarked, 'deep-dive': Compass, topic: Zap, term: BookA };
 	const groups = [
-		['module', 'Modules'],
-		['lesson', 'Lessons'],
-		['heading', 'Sections'],
+		['track', 'Tracks'],
+		['chapter', 'Book chapters'],
+		['deep-dive', 'Deep dives'],
+		['topic', 'Topics'],
 		['term', 'Glossary']
 	] as const;
 
@@ -46,20 +48,20 @@
 <button
 	type="button"
 	onclick={() => (open = true)}
-	class="inline-flex h-8 items-center gap-2 rounded-md bg-control pr-1.5 pl-2.5 text-sm tracking-ui text-ink-11 shadow-button transition-[color,transform] duration-150 ease-out hover:text-ink-12 focus-visible:outline-2 focus-visible:outline-ink-10 active:scale-[.97] motion-reduce:transition-none max-md:size-11 max-md:justify-center max-md:bg-transparent max-md:px-0 max-md:shadow-none"
+	class="inline-flex h-9 items-center gap-2 rounded-lg border border-ink-6 bg-raised px-3 text-sm text-ink-11 transition-colors duration-150 hover:border-ink-7 hover:text-ink-12 focus-visible:outline-2 focus-visible:outline-ink-10 max-md:size-11 max-md:justify-center max-md:px-0"
 	aria-label="Search"
 >
 	<SearchIcon class="size-4" aria-hidden="true" />
 	<span class="max-md:hidden">Search</span>
-	<kbd class="ml-3 inline-flex h-[18px] items-center rounded bg-ink-3 px-1 font-sans text-2xs text-ink-10 max-md:hidden">⌘K</kbd>
+	<kbd class="ml-2 inline-flex h-5 items-center rounded-md border border-ink-5 px-1.5 font-mono text-2xs text-ink-10 max-md:hidden">⌘K</kbd>
 </button>
 
-<Command.Dialog bind:open title="Search" description="Search modules, lessons, sections and glossary terms">
-	<Command.Input placeholder="Search modules, lessons and terms…" />
+<Command.Dialog bind:open title="Search" description="Search chapters, topics and terms…">
+	<Command.Input placeholder="Search chapters, topics and terms…" />
 	<Command.List>
 		<Command.Empty>No results.</Command.Empty>
 		{#each groups as [kind, heading] (kind)}
-			{@const items = entries.filter((e) => e.kind === kind)}
+			{@const items = entries.filter((e) => (e.kind as string) === kind)}
 			{#if items.length}
 				<Command.Group {heading}>
 					{#each items as e (e.href)}

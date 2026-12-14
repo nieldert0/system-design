@@ -5,6 +5,9 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  optimizeDeps: {
+    include: ['bits-ui', 'yaml'],
+  },
   plugins: [
     mdsvex({ extensions: ['.md'], heading_ids: true }),
     tailwindcss(),

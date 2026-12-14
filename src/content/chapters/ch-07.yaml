@@ -1,0 +1,243 @@
+id: ch-07
+title: Containerization, Orchestration and Deployments
+recap:
+  - title: Containers are namespaces plus cgroups
+    summary: Namespaces decide what a process can see; cgroups decide what it can use. CPU limits throttle per CFS period, memory limits kill, and the two fail in very different ways.
+  - title: Probes answer different questions
+    summary: Startup gates slow boots, readiness removes a pod from Service endpoints, liveness restarts it. Wiring a dependency check into liveness turns a downstream blip into a fleet-wide crash loop.
+  - title: Autoscaling is layered and laggy
+    summary: HPA adds pods from metrics, Cluster Autoscaler adds nodes only when pods go Pending, and node boot adds minutes. Headroom or over-provisioning pods covers the gap.
+  - title: Deploy strategy follows rollback cost
+    summary: Rolling is cheap but mixes versions, blue-green doubles capacity for instant cutover, canary limits blast radius. All of them need schema changes that both versions can read.
+  - title: Expand, migrate, contract
+    summary: Add new columns or tables first, dual-write and backfill, switch reads, then drop the old shape in a later release. Any destructive DDL in the same release as the code makes rollback impossible.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Latency spikes at 30% CPU
+    scenarioContext: >
+      A Go API pod has a 500m CPU limit and runs 8 goroutine-heavy threads. Dashboards show 30% average CPU, yet p99 jumps from 40 ms to 400 ms every few seconds.
+    prompt: What is the most likely cause of the p99 spikes?
+    options:
+      - Kernel OOM killer reclaiming page cache from the container
+      - CFS quota used up early in each 100 ms period, then throttled
+      - Readiness probe briefly pulling the pod out of the Service
+      - Garbage collector pausing because GOMAXPROCS is set too low
+    correct: 1
+    explanation: >
+      A 500m limit grants 50 ms of CPU per 100 ms CFS period across all threads; 8 busy threads burn it in about 6 ms and then sit throttled for the rest of the period, which averages out to low CPU but awful tail latency. GOMAXPROCS matters, but too low a value would reduce parallelism, not cause periodic throttling stalls; check container_cpu_cfs_throttled_periods_total.
+
+  - id: q02
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Pods evicted under pressure
+    scenarioContext: >
+      A node runs pods with memory requests of 256Mi but limits of 2Gi. Under a traffic surge the node runs low on memory.
+    prompt: Which pods does the kubelet evict first under node memory pressure?
+    options:
+      - Pods using the most memory above their request, BestEffort first
+      - Pods with the newest creation timestamp, regardless of QoS class
+      - Pods with the highest memory limit, since limits are reserved
+      - Pods whose containers restarted most often in the last hour
+    correct: 0
+    explanation: >
+      Kubelet eviction ranks by QoS and by usage above request, so Burstable pods with tiny requests and big real usage go early, after BestEffort. Limits are never reserved on the node; the scheduler packs by requests, which is exactly why low requests with high limits overcommit memory and invite eviction.
+
+  - id: q03
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Database blip restarts fleet
+    scenarioContext: >
+      Every pod's liveness probe hits /health, which runs SELECT 1 against RDS. RDS fails over for 40 s and all 60 pods restart, then crash-loop on cold caches.
+    prompt: What is the right probe design?
+    options:
+      - Raise liveness failureThreshold so a 40 s failover is tolerated
+      - Move the SELECT 1 check into a startup probe on every container
+      - Drop all probes and rely on the ALB target group health check
+      - Liveness checks the process; readiness checks dependencies
+    correct: 3
+    explanation: >
+      Liveness should answer "is this process wedged", because restarting cannot fix a dependency outage and only adds cold-start load. A bigger failureThreshold just moves the cliff to the next longer outage; readiness on dependencies sheds traffic without killing pods.
+
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: Why does a container started with `CMD npm start` often take 30 s to stop on deploy?
+    options:
+      - Docker waits for all image layers to unmount cleanly first
+      - The kubelet sends SIGKILL first and waits for log flushing
+      - npm runs as PID 1 and does not forward SIGTERM to node
+      - Node ignores SIGTERM unless the NODE_ENV is production
+    correct: 2
+    explanation: >
+      PID 1 gets no default signal handlers and npm does not reliably forward SIGTERM, so the app never starts graceful shutdown and is SIGKILLed after terminationGracePeriodSeconds (30 s). Use exec-form CMD running node directly, or an init like tini, which also reaps zombies.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: A Dockerfile copies the whole repo before `npm ci`. What breaks layer caching?
+    options:
+      - npm ci always ignores the cache because it deletes node_modules
+      - Any source edit invalidates the COPY layer, so npm ci reruns
+      - BuildKit never caches RUN layers that make network requests
+      - Multi-stage builds discard cache for every stage but the last
+    correct: 1
+    explanation: >
+      Layers cache by their inputs, so COPY . . changes with every source edit and invalidates every later layer, including dependency install. Copy package.json and the lockfile first, run npm ci, then copy source; BuildKit caches network RUN steps fine as long as inputs match.
+
+  - id: q06
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Flash sale outruns autoscaler
+    scenarioContext: >
+      EKS with HPA at 60% CPU and Cluster Autoscaler. Traffic goes 5x in 90 s; new pods sit Pending for about 4 minutes and errors spike.
+    prompt: What most directly closes the capacity gap?
+    options:
+      - Run low-priority placeholder pods that get preempted
+      - Lower the HPA target to 30% so it scales out sooner
+      - Switch to VPA so existing pods simply get more CPU
+      - Shorten the HPA sync period from 15 s to 5 s instead
+    correct: 0
+    explanation: >
+      The delay is node provisioning: Cluster Autoscaler only acts once pods are Pending, then an EC2 node must boot and join. Pause pods with a low PriorityClass hold warm nodes that real pods preempt instantly; tuning HPA faster only creates Pending pods sooner.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Node drain stalls forever
+    scenarioContext: >
+      A 3-replica ZooKeeper StatefulSet has a PDB with minAvailable 3. The platform team starts a managed node group upgrade.
+    prompt: What happens during the drain?
+    options:
+      - Pods are evicted one at a time because quorum stays at two
+      - The PDB is ignored for StatefulSets during node upgrades
+      - Kubernetes adds a fourth replica before evicting the first
+      - Eviction is refused, so the drain hangs or times out
+    correct: 3
+    explanation: >
+      minAvailable equal to replicas allows zero voluntary disruptions, so the Eviction API always says no; EKS managed upgrades eventually force or fail after a timeout. Use maxUnavailable 1 to keep quorum (2 of 3) while letting drains progress; Kubernetes never surges extra replicas for a PDB.
+
+  - id: q08
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Rollback after column rename
+    scenarioContext: >
+      Release v2 renames users.fullname to users.display_name in one migration and ships with the code. v2 has a bug; the team rolls back to v1.
+    prompt: Why does the rollback fail, and what should they have done?
+    options:
+      - v1 caches the old schema; restart all pods after the migration
+      - Blue-green swaps DNS too slowly; use a canary at 5% traffic
+      - v1 reads a dropped column; expand-contract across releases
+      - The migration lock blocks v1; run DDL outside a transaction
+    correct: 2
+    explanation: >
+      A rename is destructive: v1 still reads fullname, which no longer exists, so rollback breaks. Expand-contract adds display_name, dual-writes and backfills, switches reads, then drops fullname in a later release once no running version needs it. Canary only shrinks blast radius; it does not make the schema compatible.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: When is canary clearly better than blue-green on EKS?
+    options:
+      - When you need an instant full rollback with zero mixed state
+      - When the bug only shows under real production traffic mix
+      - When the schema change is incompatible with the old version
+      - When doubling cluster capacity during deploys is affordable
+    correct: 1
+    explanation: >
+      Canary exposes a slice of real traffic and measures it against the baseline, catching issues staging never shows while limiting blast radius. Blue-green wins on instant atomic cutover with no version mixing, but every user hits the new version at once.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Slow JVM killed at boot
+    scenarioContext: >
+      A Spring service takes 90 s to warm up. Liveness has initialDelaySeconds 30, period 10, failureThreshold 3.
+    prompt: What is the cleanest fix for the restart loop?
+    options:
+      - Add a startup probe allowing ~120 s before liveness begins
+      - Set initialDelaySeconds to 120 on the liveness probe only
+      - Remove liveness and keep only the readiness probe on /ready
+      - Raise the CPU limit so the JVM warms up faster at startup
+    correct: 0
+    explanation: >
+      A startup probe disables liveness and readiness until it succeeds, so slow boots get a long budget while steady-state liveness stays tight. A large initialDelaySeconds also works, but it delays detection forever and still kills a pod on any unusually slow boot.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: What is the typical sign you built a distributed monolith?
+    options:
+      - Each service owns its own database and schema migrations
+      - Teams use different languages and runtimes per service
+      - Calls between services go through an API gateway and mesh
+      - Services must ship together in a fixed release order
+    correct: 3
+    explanation: >
+      If services cannot ship independently, you have paid microservice network and ops costs without gaining autonomy. Separate databases and polyglot stacks are signs of real decoupling, not of a distributed monolith.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Fan-out tail latency
+    scenarioContext: >
+      A page calls 20 backend services in parallel. Each has p99 of 100 ms and median of 10 ms.
+    prompt: Roughly what fraction of page loads wait on at least one p99-slow call?
+    options:
+      - About 1%, because each call is independently fast
+      - About 50%, because half the services are slow
+      - About 18%, since 1 - 0.99^20 is close to that
+      - About 99%, since every page touches twenty calls
+    correct: 2
+    explanation: >
+      With 20 independent calls, P(all fast) = 0.99^20 ≈ 0.82, so about 18% of requests see a p99 straggler. Fan-out turns a service's p99 into the page's p82; hedged requests or fewer hops fix it, not a faster median.
+
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Lambda cold start on checkout
+    scenarioContext: >
+      A VPC-attached Java Lambda handles checkout at 20 rps with bursty peaks. p99 hits 6 s on bursts.
+    prompt: Which change most reliably cuts the burst p99?
+    options:
+      - Raise memory to 10 GB so every invocation gets more vCPU
+      - Provisioned concurrency sized for the burst peak
+      - Move the function out of the VPC to skip ENI attachment
+      - Increase the reserved concurrency limit on the function
+    correct: 1
+    explanation: >
+      Bursts force new execution environments, and JVM init dominates the cold start; provisioned concurrency keeps environments initialized. Hyperplane ENIs removed most VPC attach delay years ago, and reserved concurrency only caps scale, it does not pre-warm anything.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A Deployment has 20 replicas with maxSurge 25% and maxUnavailable 25%. What is the maximum total pod count during a rolling update?
+    answer: 25
+    unit: pods
+    tolerance: 0
+    explanation: >
+      maxSurge rounds up: ceil(20 x 0.25) = 5 extra pods, so up to 20 + 5 = 25 pods can exist. maxUnavailable rounds down to 5, so at least 15 must be ready; budget node capacity for the 25-pod peak.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A container has a CPU limit of 250m with the default 100 ms CFS period. How many milliseconds of CPU time may it use per period across all its threads?
+    answer: 25
+    unit: ms
+    tolerance: 0
+    explanation: >
+      Quota = limit x period = 0.25 x 100 ms = 25 ms per period. Four busy threads burn that in about 6 ms of wall time and are throttled for the remaining ~94 ms, which is why low limits hurt tail latency.
+
+  - id: q16
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Blue-green on a service running 40 pods at 2 vCPU each. During cutover both stacks are live. How many vCPUs must the cluster hold at peak?
+    answer: 160
+    unit: vCPU
+    tolerance: 0
+    explanation: >
+      Blue-green runs both full stacks: 2 x 40 pods x 2 vCPU = 160 vCPU. That doubling is the main cost against rolling updates, which only need surge capacity.

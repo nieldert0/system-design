@@ -233,6 +233,35 @@ export const outline: OutlineSection[] = [
     ],
   },
   {
+    slug: 'aws-services',
+    title: 'AWS Services',
+    summary:
+      'Core AWS building blocks from System Design on AWS: networking, storage, databases, compute, messaging and analytics.',
+    modules: [
+      m(
+        'aws-networking',
+        'AWS networking: VPC, Route 53, ELB & CloudFront',
+        'none'
+      ),
+      m(
+        'aws-storage-and-databases',
+        'AWS storage & databases: S3, EBS, EFS, RDS & DynamoDB',
+        'none'
+      ),
+      m('aws-compute', 'AWS compute: EC2, Lambda, ECS & EKS', 'none'),
+      m(
+        'aws-messaging-and-ops',
+        'AWS messaging, orchestration, monitoring & IAM',
+        'none'
+      ),
+      m(
+        'aws-analytics-and-ml',
+        'AWS analytics, streaming & ML services',
+        'none'
+      ),
+    ],
+  },
+  {
     slug: 'case-studies',
     title: 'Case studies',
     summary:
@@ -254,6 +283,7 @@ export const outline: OutlineSection[] = [
       m('payment-system', 'Design a payment system', 'walkthrough'),
       m('key-value-store', 'Design a key-value store', 'walkthrough'),
       m('scaling-on-aws', 'Scale to millions of users on AWS', 'walkthrough'),
+      m('online-leaderboard', 'Design an online game leaderboard', 'none'),
     ],
   },
 ];

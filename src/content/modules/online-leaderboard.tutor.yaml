@@ -1,0 +1,473 @@
+module: online-leaderboard
+
+subskills:
+  - id: leaderboard-data-structures
+    title: Sorted sets vs SQL ranking
+    intro: 'Computing a rank with ORDER BY score DESC plus OFFSET or COUNT(*) WHERE score > x scans more rows as players grow, so it collapses at millions of players under heavy write load. A Redis sorted set keeps members ordered by score in a skip list: ZADD and ZINCRBY update, ZREVRANK finds rank and ZREVRANGE reads the top, all in O(log N) (plus the range size). Budget roughly 100 bytes per member, so 10M players is about 1 GB.'
+  - id: score-ingestion-and-ties
+    title: Score ingestion, idempotency and ties
+    intro: 'Match results flow through SQS or Kinesis so the game servers never block on the leaderboard. Each update carries an idempotency key (the match ID), so a redelivered message cannot add a score twice. Ties are broken by encoding a tie-breaker into the score, for example score × 10^k + (MAX_TS − timestamp) so the earlier achiever ranks higher.'
+  - id: sharding-and-global-rank
+    title: Sharding and global rank
+    intro: 'When one sorted set outgrows a node, you shard. Hash sharding by user spreads load, but global top-K needs scatter-gather and exact global rank needs a query on every shard. Range-partitioning by score bucket gives exact rank cheaply: count members in all higher buckets plus rank within your bucket, at the cost of moving users between buckets and skew at popular scores.'
+  - id: friend-and-seasonal-boards
+    title: Relative, friend and seasonal boards
+    intro: 'A relative view is top-10 plus ZREVRANGE around the user (rank ± 5). Friend boards fetch the friend list and read their scores with ZMSCORE or a pipeline, then sort a few hundred in the app, instead of maintaining a set per user. Seasons use a key per period (lb:2026-W50) with a TTL, and the final standings are archived to S3 or DynamoDB.'
+  - id: aws-leaderboard-architecture
+    title: AWS leaderboard architecture
+    intro: 'API Gateway or ALB fronts stateless ECS or Lambda services; ElastiCache Redis serves rank queries and DynamoDB holds durable scores so Redis can be rebuilt. CloudFront caches the global top-100 for a few seconds, and scores are validated server-side (never trust the client). Multi-region trades latency for consistency: usually one writer region with replicated read copies.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [leaderboard-data-structures]
+    prompt: 'Which Redis structure gives O(log N) score updates and rank lookups for a leaderboard?'
+    options:
+      - 'A list kept sorted on insert'
+      - 'A hash of user to their score'
+      - 'A sorted set keyed by user ID'
+      - 'A set of unique user IDs only'
+    correct: 2
+  - id: diag-2
+    difficulty: standard
+    subskills: [score-ingestion-and-ties]
+    prompt: 'The score queue redelivers a match result and a player gets double points. What is the fix?'
+    options:
+      - 'Switch from ZINCRBY to a ZADD call'
+      - 'Record each match ID and skip repeats'
+      - 'Turn off the queue retry behaviour'
+      - 'Lower the SQS visibility timeout'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [friend-and-seasonal-boards]
+    prompt: 'Weekly leaderboards must reset every Monday with last week kept for history. What is the cleanest design?'
+    options:
+      - 'Run ZREM on every member each Monday'
+      - 'A new key per week, archive old to S3'
+      - 'Store the week inside each member name'
+      - 'Delete the Redis cluster and recreate it'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [sharding-and-global-rank, aws-leaderboard-architecture]
+    prompt: 'Players are hash-sharded across 8 Redis shards. A player asks for their exact global rank. What does this cost?'
+    options:
+      - 'One ZREVRANK on the player''s own shard'
+      - 'A count of higher scores on all 8 shards'
+      - 'A full scan of DynamoDB for every score'
+      - 'A CloudFront lookup of a cached rank'
+    correct: 1
+
+probes:
+  # --- leaderboard-data-structures ---
+  - id: ds-1
+    subskill: leaderboard-data-structures
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'With 20M players in Postgres, "what is my rank?" runs COUNT(*) WHERE score > mine. Why does it degrade?'
+    options:
+      - text: 'Postgres cannot index integer score columns'
+        misconceptionTag: no-index
+        followUp:
+          prompt: 'Can a B-tree index a score column?'
+          options:
+            - 'Yes, it can'
+            - 'No, it cannot'
+          correct: 0
+      - text: 'It counts every higher row on each request'
+      - text: 'COUNT returns wrong values under load'
+        misconceptionTag: count-wrong
+        followUp:
+          prompt: 'Is the problem correctness or cost?'
+          options:
+            - 'Cost per query'
+            - 'Wrong answers'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A dev says: "Our game has 5,000 players; let''s just use SQL." Is that wrong?'
+      options:
+        - 'No: at that size an indexed query is fine; switch when it hurts'
+        - 'Yes: SQL ranking is always wrong regardless of player count'
+      correct: 0
+      explanation: 'Sorted sets win at scale and high write rates. For small games an indexed SQL query is simpler and perfectly fast.'
+    microExplanation: 'B-trees do not keep subtree counts, so ranking a mid-table player scans millions of index entries. A sorted set''s skip list tracks spans and returns rank in O(log N).'
+
+  - id: ds-2
+    subskill: leaderboard-data-structures
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Each sorted-set member costs about 100 bytes. How many GB of memory do 50 million players need?'
+    answer: 5
+    unit: 'GB'
+    tolerance: 0.15
+    misconceptions:
+      - min: 0.4
+        max: 0.6
+        tag: off-by-ten
+        followUp:
+          prompt: '50M × 100 bytes is how many bytes?'
+          options:
+            - '5 billion'
+            - '500 million'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply players by bytes, then divide by what?'
+      options:
+        - '10^9 bytes per GB'
+        - '10^6 bytes per GB'
+      correct: 0
+    microExplanation: '50M × 100 B = 5 × 10^9 B ≈ 5 GB. Add headroom for fragmentation and replicas; one node handles it, so shard for CPU or throughput, not memory.'
+
+  # --- score-ingestion-and-ties ---
+  - id: ing-1
+    subskill: score-ingestion-and-ties
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'Two players reach 9,000 points; whoever got there first should rank higher. How do you encode it in one sorted-set score?'
+    options:
+      - text: 'score × 10^10 + (MAX_TS − timestamp)'
+      - text: 'score × 10^10 + timestamp of the update'
+        misconceptionTag: ts-wrong-direction
+        followUp:
+          prompt: 'With +timestamp, does the earlier or later player get the bigger score?'
+          options:
+            - 'The later player'
+            - 'The earlier player'
+          correct: 0
+      - text: 'score only; Redis breaks ties by time'
+        misconceptionTag: redis-time-ties
+        followUp:
+          prompt: 'How does Redis order equal scores?'
+          options:
+            - 'Lexicographically by member'
+            - 'By insertion time'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Scores are doubles. You multiply a 9-digit score by 10^10. What breaks?'
+      options:
+        - 'Past 2^53 doubles lose precision, so ties become wrong'
+        - 'Nothing; Redis stores scores as arbitrary-precision decimals'
+      correct: 0
+      explanation: 'Redis scores are IEEE doubles with 53 bits of integer precision. Size the fields to fit, or break ties via member names with equal scores.'
+    microExplanation: 'Pack the tie-breaker into the low digits. Subtracting from MAX_TS makes earlier timestamps larger, so ZREVRANGE puts the earlier achiever first.'
+
+  - id: ing-2
+    subskill: score-ingestion-and-ties
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Game servers call ZINCRBY directly on Redis at the end of each match; it is the fastest path."'
+    options:
+      - text: 'ZINCRBY is not an atomic Redis operation'
+        misconceptionTag: zincrby-atomic
+        followUp:
+          prompt: 'Does Redis run each command atomically?'
+          options:
+            - 'Yes, single-threaded'
+            - 'No, it can interleave'
+          correct: 0
+      - text: 'No dedup, no buffer, no validation in between'
+      - text: 'Sorted sets cannot be updated concurrently'
+        misconceptionTag: no-concurrency
+        followUp:
+          prompt: 'Can many clients update one sorted set?'
+          options:
+            - 'Yes, safely'
+            - 'No, it locks'
+          correct: 0
+    correct: 1
+    microExplanation: 'Put a queue and a score service between game servers and Redis: it validates results, dedups by match ID, absorbs spikes and writes the durable copy to DynamoDB.'
+
+  # --- sharding-and-global-rank ---
+  - id: shard-1
+    subskill: sharding-and-global-rank
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Hash-sharded across 10 Redis shards, you need the global top 100. Scatter-gather asks each shard for its top 100. How many candidates do you merge?'
+    answer: 1000
+    unit: 'entries'
+    tolerance: 0
+    misconceptions:
+      - min: 9
+        max: 11
+        tag: top-10-each
+        followUp:
+          prompt: 'Could all of the global top 100 sit on one shard?'
+          options:
+            - 'Yes, so take 100 each'
+            - 'No, they spread evenly'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Shards × entries per shard is?'
+      options:
+        - '10 × 100'
+        - '10 + 100'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'Scatter-gather works for top-100. Why not use it for "rank of player #4,812,331"?'
+      options:
+        - 'Every shard must count its higher scores on every request'
+        - 'Scatter-gather only works for queries of exactly 100 rows'
+      correct: 0
+      explanation: 'Exact rank needs ZCOUNT on all shards per query. Range-partition by score buckets, or cache the top-100 and give approximate ranks below it.'
+    microExplanation: 'Each shard returns its top 100 (10 × 100 = 1,000 candidates) because the true top 100 may all live on one shard; merge and take the first 100.'
+
+  - id: shard-2
+    subskill: sharding-and-global-rank
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'You range-partition by score: shard A holds 0–999, B 1,000–4,999, C 5,000+. A player on B asks for their rank. How?'
+    options:
+      - text: 'ZREVRANK on B only; that is already global'
+        misconceptionTag: local-is-global
+        followUp:
+          prompt: 'Are C''s players above everyone on B?'
+          options:
+            - 'Yes, all of them'
+            - 'No, they are mixed'
+          correct: 0
+      - text: 'Size of C plus ZREVRANK within B'
+      - text: 'ZREVRANK on every shard, then add them'
+        misconceptionTag: sum-ranks
+        followUp:
+          prompt: 'Does the player exist on shards A or C?'
+          options:
+            - 'No, only on B'
+            - 'Yes, on every shard'
+          correct: 0
+    correct: 1
+    microExplanation: 'Every player in a higher bucket outranks you, so rank = cached counts of higher buckets + local rank. The cost is moving players when they cross bucket bounds and hot buckets at popular scores.'
+
+  # --- friend-and-seasonal-boards ---
+  - id: fr-1
+    subskill: friend-and-seasonal-boards
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Each player has up to 300 friends. What is the simplest way to show a friends-only leaderboard?'
+    options:
+      - text: 'Keep a sorted set per user of their friends'
+        misconceptionTag: materialize-per-user
+        followUp:
+          prompt: 'One score change must update how many per-user sets?'
+          options:
+            - 'Every friend''s set'
+            - 'Only one set'
+          correct: 0
+      - text: 'ZMSCORE the friends, then sort in the app'
+      - text: 'ZREVRANGE the whole global set and filter'
+        misconceptionTag: scan-global
+        followUp:
+          prompt: 'How many entries does that read with 50M players?'
+          options:
+            - 'All 50 million'
+            - 'Only 300'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A streamer has 2 million followers who all want "followers board". Does ZMSCORE still work?'
+      options:
+        - 'No: precompute or cache that board, or cap it to top followers'
+        - 'Yes: ZMSCORE is O(1) per call no matter how many members it reads'
+      correct: 0
+      explanation: 'ZMSCORE is O(1) per member, so 2M members is a heavy call. Huge social graphs need precomputed or cached boards.'
+    microExplanation: 'Read a few hundred scores in one ZMSCORE or pipeline and sort them in memory. Per-user materialized sets turn every score change into N writes.'
+
+  - id: fr-2
+    subskill: friend-and-seasonal-boards
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "At season end, a cron job runs DEL lb:season on the live key and players start fresh."'
+    options:
+      - text: 'DEL is not allowed on sorted-set keys'
+        misconceptionTag: del-sortedset
+        followUp:
+          prompt: 'Does DEL work on any key type?'
+          options:
+            - 'Yes, any type'
+            - 'No, strings only'
+          correct: 0
+      - text: 'Final standings vanish and a big DEL blocks'
+      - text: 'Players should keep last season''s scores'
+        misconceptionTag: carry-over
+        followUp:
+          prompt: 'Is the requirement a fresh season?'
+          options:
+            - 'Yes, a fresh start'
+            - 'No, carry scores'
+          correct: 0
+    correct: 1
+    microExplanation: 'Write to a new key per season (lb:2026-W50), archive the old set to S3 or DynamoDB, then expire it or UNLINK it so the free happens in the background.'
+
+  # --- aws-leaderboard-architecture ---
+  - id: arch-1
+    subskill: aws-leaderboard-architecture
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'The global top-100 page gets 200,000 req/s at launch. How do you protect Redis?'
+    options:
+      - text: 'Add 40 read replicas behind the score service'
+        misconceptionTag: replicas-for-hot
+        followUp:
+          prompt: 'Is the response identical for every viewer?'
+          options:
+            - 'Yes, the same list'
+            - 'No, per user'
+          correct: 0
+      - text: 'Cache it at CloudFront with a short TTL'
+      - text: 'Read the top-100 from DynamoDB with a scan'
+        misconceptionTag: dynamo-scan
+        followUp:
+          prompt: 'Is a full scan cheap at 200k req/s?'
+          options:
+            - 'No, very costly'
+            - 'Yes, it is cheap'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Product asks for the top-100 to update instantly for every viewer. Is a 5-second TTL acceptable?'
+      options:
+        - 'Usually yes; push updates via WebSocket only if truly needed'
+        - 'No; any cache on a leaderboard always shows wrong ranks'
+      correct: 0
+      explanation: 'A few seconds of staleness is invisible to most players and removes almost all load. Real-time push is a costlier, deliberate choice.'
+    microExplanation: 'The global top-100 is the same for everyone, so an edge cache with a few-second TTL serves almost all traffic and Redis sees a handful of requests per second.'
+
+  - id: arch-2
+    subskill: aws-leaderboard-architecture
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Why keep DynamoDB as the source of truth when Redis already holds every score?'
+    options:
+      - text: 'Redis cannot store more than one million keys'
+        misconceptionTag: redis-small
+        followUp:
+          prompt: 'Is key count the real limit for Redis?'
+          options:
+            - 'No, memory is'
+            - 'Yes, one million'
+          correct: 0
+      - text: 'To rebuild Redis after loss and keep history'
+      - text: 'DynamoDB ranks players faster than Redis'
+        misconceptionTag: dynamo-ranks
+        followUp:
+          prompt: 'Does DynamoDB have a native rank operation?'
+          options:
+            - 'No, it does not'
+            - 'Yes, built in'
+          correct: 0
+    correct: 1
+    microExplanation: 'ElastiCache is fast but can lose recent writes on failover. DynamoDB holds durable per-player scores and match history, so the sorted set is a rebuildable index.'
+
+teachIt:
+  leaderboard-data-structures:
+    prompt: 'Explain why sorted sets beat SQL for leaderboards at scale.'
+    rubric:
+      - 'SQL rank scans or counts many rows per request'
+      - 'Sorted sets give O(log N) updates, rank and top-K'
+      - 'Memory is ~100 bytes per player, so millions fit in GBs'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A skip list tracks spans, so ZREVRANK is O(log N) even with 50M players."'
+        - '"A B-tree index makes COUNT of higher scores O(1), so SQL ranks just as fast."'
+      correct: 1
+      explanation: 'B-trees do not keep subtree counts; counting higher scores still walks many entries.'
+  score-ingestion-and-ties:
+    prompt: 'Explain how score updates get from a match to the leaderboard safely.'
+    rubric:
+      - 'Queue between game servers and the score service'
+      - 'Idempotency by match ID to prevent double counting'
+      - 'Tie-breaker encoded in the score'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Results go through SQS; the service dedups by match ID, then ZINCRBYs."'
+        - '"Retries are harmless because ZINCRBY is idempotent by design."'
+      correct: 1
+      explanation: 'ZINCRBY adds every time it runs; retries double-count without a dedup key.'
+  sharding-and-global-rank:
+    prompt: 'Explain the trade-off between hash and range sharding for a leaderboard.'
+    rubric:
+      - 'Hash: even load, but top-K and rank need every shard'
+      - 'Range by score: cheap exact rank from bucket counts'
+      - 'Range cost: moving players and hot buckets'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"With hash shards, top-100 is scatter-gather of each shard''s top 100."'
+        - '"With hash shards, a player''s local rank equals their global rank."'
+      correct: 1
+      explanation: 'Each hash shard holds a random slice of players, so local rank ignores everyone on other shards.'
+  friend-and-seasonal-boards:
+    prompt: 'Explain how you build friend and seasonal leaderboards.'
+    rubric:
+      - 'Friends: fetch friend IDs, ZMSCORE, sort in app'
+      - 'Relative view: ZREVRANGE around the user''s rank'
+      - 'Key per season with archive to S3 or DynamoDB'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"New season, new key; archive the old set and let it expire."'
+        - '"Keep one sorted set per user with all friend scores, updated on every match."'
+      correct: 1
+      explanation: 'Per-user friend sets fan every score change out to hundreds of writes.'
+  aws-leaderboard-architecture:
+    prompt: 'Explain the AWS components of a production leaderboard and why each exists.'
+    rubric:
+      - 'Stateless services behind API Gateway or ALB'
+      - 'ElastiCache for ranks, DynamoDB as durable truth'
+      - 'CloudFront for top-100 and server-side anti-cheat'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Clients report results to a validating service; Redis is rebuilt from DynamoDB."'
+        - '"Clients write their own scores to Redis directly to keep latency low."'
+      correct: 1
+      explanation: 'Client-written scores invite cheating; validate on the server.'
+
+capstone:
+  title: 'Leaderboard for a mobile game going global'
+  scenario: 'A mobile game launches with 1M players and a SQL leaderboard. A marketing push targets 40M players, 50,000 score updates/s at peak and a global top-100 shown on the home screen.'
+  subskills:
+    [
+      leaderboard-data-structures,
+      score-ingestion-and-ties,
+      sharding-and-global-rank,
+      friend-and-seasonal-boards,
+      aws-leaderboard-architecture,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Day 0: rank queries slow the SQL database. What is the first move?'
+      options:
+        - 'ElastiCache sorted set, DynamoDB as truth'
+        - 'Add read replicas and keep COUNT queries'
+        - 'Shard the SQL table across ten databases'
+      correct: 0
+      explanation: 'A sorted set answers rank in O(log N); DynamoDB keeps the durable copy for rebuilds.'
+    - type: numeric
+      prompt: 'At ~100 bytes per member, how many GB does a 40M-player sorted set need (before overhead)?'
+      answer: 4
+      unit: 'GB'
+      tolerance: 0.15
+      explanation: '40M × 100 B = 4 × 10^9 B ≈ 4 GB, which fits one node; replicas add availability.'
+    - type: choice
+      prompt: 'Day N: 50,000 updates/s and retries double-count some matches. What fixes ingestion?'
+      options:
+        - 'Write scores from the client SDK'
+        - 'Queue plus match-ID dedup in a score service'
+        - 'Shorter Redis key TTLs on the scores'
+      correct: 1
+      explanation: 'A queue absorbs peaks, and recording processed match IDs makes retries harmless.'

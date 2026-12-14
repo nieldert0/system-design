@@ -1,26 +1,25 @@
 <script lang="ts">
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
-	import { buildAiHandoffPrompt } from '#lib/mastery.js';
-	import { mastery } from '#lib/mastery-state.svelte.js';
-	import type { TutorBank } from '#lib/tutor.js';
+	import { buildDrillAiPrompt } from '#lib/drill-store.js';
+	import { drills } from '#lib/drill-state.svelte.js';
 
 	let {
 		open = $bindable(false),
 		slug,
 		title,
-		bank
+		weakPrompts = []
 	}: {
 		open?: boolean;
 		slug?: string;
 		title?: string;
-		bank?: TutorBank;
+		weakPrompts?: string[];
 	} = $props();
 
 	let pasted = $state('');
 	let status = $state<{ ok: boolean; msg: string } | null>(null);
 	let copied = $state<'state' | 'ai' | null>(null);
 
-	const stateBlock = $derived(mastery.serializeState(slug));
+	const stateBlock = $derived(drills.serializeState(slug));
 
 	async function copyText(text: string, kind: 'state' | 'ai') {
 		try {
@@ -35,16 +34,15 @@
 	}
 
 	function copyAiHandoff() {
-		if (!bank || !title || !slug) return;
-		const prompt = buildAiHandoffPrompt(title, bank, mastery.getModule(slug), stateBlock);
-		copyText(prompt, 'ai');
+		if (!title) return;
+		copyText(buildDrillAiPrompt(title, weakPrompts, stateBlock), 'ai');
 	}
 
 	function handleImport() {
 		if (!pasted.trim()) return;
 		try {
-			const count = mastery.importState(pasted);
-			status = { ok: true, msg: `Restored progress for ${count} lesson${count === 1 ? '' : 's'}.` };
+			const count = drills.importState(pasted);
+			status = { ok: true, msg: `Restored progress for ${count} question${count === 1 ? '' : 's'}.` };
 			pasted = '';
 		} catch (e) {
 			status = { ok: false, msg: e instanceof Error ? e.message : 'Could not parse state block.' };
@@ -55,9 +53,9 @@
 <Dialog.Root bind:open>
 	<Dialog.Content class="max-w-lg rounded-xl bg-raised p-5 shadow-popover">
 		<Dialog.Header>
-			<Dialog.Title class="text-xl text-ink-12">Save or resume state</Dialog.Title>
+			<Dialog.Title class="text-xl text-ink-12">Save or resume progress</Dialog.Title>
 			<Dialog.Description class="mt-1 text-sm text-ink-11">
-				Move your skill map across browsers, or paste it into an LLM running the socratic-tutor skill and import the updated block back.
+				Copy your drill progress and chapters read to another browser, or hand your weak spots to an LLM for verbal follow-up and paste its updated block back here.
 			</Dialog.Description>
 		</Dialog.Header>
 
@@ -73,13 +71,13 @@
 						>
 							{copied === 'state' ? 'Copied' : 'Copy state'}
 						</button>
-						{#if bank && title && slug}
+						{#if title}
 							<button
 								type="button"
 								onclick={copyAiHandoff}
 								class="h-8 rounded-md bg-primary px-3 text-xs tracking-ui text-primary-foreground transition-transform duration-150 ease-out active:scale-95"
 							>
-								{copied === 'ai' ? 'Copied prompt' : 'Copy AI tutor prompt'}
+								{copied === 'ai' ? 'Copied prompt' : 'Copy AI follow-up prompt'}
 							</button>
 						{/if}
 					</div>

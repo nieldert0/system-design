@@ -1,0 +1,575 @@
+module: probabilistic-data-structures
+
+subskills:
+  - id: bloom-semantics
+    title: What a Bloom filter answers
+    sectionAnchor: bloom-filter
+    intro: 'A Bloom filter sets k hashed bits per inserted item. On a query, any zero bit means "definitely not"; all ones means "maybe". No false negatives, so put it in front of an expensive lookup and skip the lookup on a "no".'
+  - id: bloom-sizing
+    title: Sizing a Bloom filter
+    sectionAnchor: bloom-filter
+    intro: 'For n items at false-positive rate p, m = −n·ln p / (ln 2)² bits and k = (m/n)·ln 2 hashes: about 9.6 bits and 7 hashes per item for 1%. Size depends on n and p, not item size, and an overfilled filter degrades fast.'
+  - id: deletable-filters
+    title: Deletion, counting Bloom and cuckoo filters
+    sectionAnchor: what-if-you-need-to-delete-items
+    intro: 'Clearing bits in a plain Bloom filter creates false negatives for other items. Counting Bloom filters use 4-bit counters at about 4× the memory; cuckoo filters store fingerprints, delete cleanly and save space below ~3% FPR, but inserts can fail near full.'
+  - id: hyperloglog
+    title: HyperLogLog cardinality
+    sectionAnchor: hyperloglog
+    intro: 'HyperLogLog estimates distinct counts from the longest run of leading zeros in hashes, spread over m registers. Error is about 1.04/√m: Redis uses 16,384 registers, 12 KB, 0.81%. Sketches merge by register-wise max; counts are not additive.'
+  - id: count-min
+    title: Count-min sketch and heavy hitters
+    sectionAnchor: count-min-sketch
+    intro: 'A count-min sketch is d rows of w counters; query returns the minimum of the d cells. It never undercounts, and overcounts by at most ε·N with w = ⌈e/ε⌉, d = ⌈ln(1/δ)⌉. Pair it with a min-heap for top-k; rare items are mostly noise.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [bloom-semantics]
+    prompt: 'A Bloom filter query finds all k bits set. What can you conclude?'
+    options:
+      - 'The item is definitely in the set'
+      - 'The item may be in the set'
+      - 'The item is definitely not there'
+      - 'The filter has become corrupted'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [hyperloglog]
+    prompt: 'Seven daily HyperLogLog sketches each report about 1M uniques. How do you get weekly uniques?'
+    options:
+      - 'Add the seven daily counts together'
+      - 'Average the seven daily counts'
+      - 'Merge the sketches, then count'
+      - 'Take the largest daily count'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [count-min]
+    prompt: 'Which statement about a count-min sketch estimate is always true?'
+    options:
+      - 'It is never below the true count'
+      - 'It is never above the true count'
+      - 'It is exact for the rarest items'
+      - 'It is exact when depth exceeds 5'
+    correct: 0
+  - id: diag-4
+    difficulty: hard
+    subskills: [bloom-sizing, deletable-filters]
+    prompt: 'A filter sized for 1M keys at 1% now holds 2M keys, and keys are sometimes removed. Best fix?'
+    options:
+      - 'Clear bits for removed keys and keep it'
+      - 'Add more hash functions to the filter'
+      - 'Rebuild it larger from the source of truth'
+      - 'Halve the false-positive target in place'
+    correct: 2
+
+probes:
+  # --- bloom-semantics ---
+  - id: bloom-1
+    subskill: bloom-semantics
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A signup form checks a Bloom filter of taken usernames. The filter says "maybe". What should the service do?'
+    options:
+      - text: 'Tell the user the name is taken'
+        misconceptionTag: maybe-means-yes
+        followUp:
+          prompt: 'At 1% FPR, what happens to 1 in 100 free names?'
+          options:
+            - 'They are wrongly refused'
+            - 'They are correctly allowed'
+          correct: 0
+      - text: 'Confirm it with a database lookup'
+      - text: 'Accept the name and skip the check'
+        misconceptionTag: maybe-means-no
+        followUp:
+          prompt: 'If the name really is taken, what does skipping the check cause?'
+          options:
+            - 'A duplicate username'
+            - 'Nothing at all'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'If "maybe" always needs a database check anyway, what is the filter even saving?'
+      options:
+        - 'Every "definitely not" skips the database entirely'
+        - 'It makes the database lookups themselves faster'
+      correct: 0
+      explanation: 'Most lookups are for free names, and those get a certain "no" from memory. Only the rare maybe, true or false, pays for the database.'
+    microExplanation: 'A Bloom filter only says "definitely not" or "maybe". Treat a maybe as "go check the source of truth", or a false positive becomes a wrong answer.'
+    referenceAnchor: bloom-filter
+
+  - id: bloom-2
+    subskill: bloom-semantics
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why can a Bloom filter never return a false negative?'
+    options:
+      - text: 'Inserted items set bits that are never cleared'
+      - text: 'Each item gets its own reserved set of bits'
+        misconceptionTag: reserved-bits
+        followUp:
+          prompt: 'If bits were reserved per item, could two items ever collide?'
+          options:
+            - 'No, but they do share bits'
+            - 'Yes, they would still collide'
+          correct: 0
+      - text: 'The hash functions never produce collisions'
+        misconceptionTag: no-collisions
+        followUp:
+          prompt: 'If hashes never collided, could there be false positives?'
+          options:
+            - 'No, yet there are some'
+            - 'Yes, there still would be'
+          correct: 0
+    correct: 0
+    microExplanation: 'Inserting x sets all of its k bits to 1, and a plain filter never resets bits. So querying x always finds them set: false negatives are impossible, false positives come from shared bits.'
+    referenceAnchor: bloom-filter
+
+  # --- bloom-sizing ---
+  - id: size-1
+    subskill: bloom-sizing
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'At about 9.6 bits per item for a 1% false-positive rate, roughly how many megabytes does a Bloom filter for 10 million items need?'
+    answer: 12
+    unit: 'MB'
+    tolerance: 0.1
+    misconceptions:
+      - min: 90
+        max: 100
+        tag: bits-as-bytes
+        followUp:
+          prompt: '96 million bits: how many bits are in a byte?'
+          options:
+            - '8, so about 12 MB'
+            - '1, so about 96 MB'
+          correct: 0
+      - min: 1
+        max: 1.3
+        tag: wrong-n
+        followUp:
+          prompt: '1.2 MB covers a million items. How many do you have?'
+          options:
+            - 'Ten million'
+            - 'One million'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Start with 10,000,000 × 9.6 bits. What do you divide by to get bytes?'
+      options:
+        - '8'
+        - '1,024'
+      correct: 0
+    microExplanation: '10M × 9.59 ≈ 96M bits ÷ 8 ≈ 12 MB. Item size does not matter: 10M long URLs cost the same as 10M integers.'
+    referenceAnchor: bloom-filter
+
+  - id: size-2
+    subskill: bloom-sizing
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A filter built for 1M items at 1% with 7 hashes now holds 2M items. Roughly what is its false-positive rate?'
+    options:
+      - text: 'About 2%, double the original'
+        misconceptionTag: linear-degradation
+        followUp:
+          prompt: 'FPR is (fraction of bits set)^7. Does doubling items double that?'
+          options:
+            - 'No, it grows much faster'
+            - 'Yes, it is linear'
+          correct: 0
+      - text: 'About 16%, many times worse'
+      - text: 'Still 1%, since k is unchanged'
+        misconceptionTag: k-fixes-rate
+        followUp:
+          prompt: 'With twice the items, are more or fewer bits set?'
+          options:
+            - 'More, so more maybes'
+            - 'The same'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Why not just add more hash functions to the overfilled filter to tighten it?'
+      options:
+        - 'More hashes set more bits and push the rate higher'
+        - 'Hash count cannot change without new hardware'
+      correct: 0
+      explanation: 'Past the optimum, more hashes fill the array faster and raise the FPR. Only more bits help, so rebuild larger from the source of truth.'
+    microExplanation: 'At 4.79 bits per item with 7 hashes, (1 − e^(−7/4.79))^7 ≈ 0.157. The rate climbs steeply past design n, so rebuild when the count crosses it.'
+    referenceAnchor: worked-example
+
+  - id: size-3
+    subskill: bloom-sizing
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Going from a 1% to a 0.1% false-positive rate costs roughly how much extra memory per item?'
+    options:
+      - text: 'About 4.8 bits, half again as much'
+      - text: 'Ten times the memory, 96 bits'
+        misconceptionTag: linear-in-p
+        followUp:
+          prompt: 'm/n depends on ln p. Does ln shrink or grow tenfold steps to a constant?'
+          options:
+            - 'A constant step each time'
+            - 'A tenfold step each time'
+          correct: 0
+      - text: 'Nothing, only k needs to change'
+        misconceptionTag: free-accuracy
+        followUp:
+          prompt: 'Can the same bits per item reach a lower optimal FPR?'
+          options:
+            - 'No, more bits are needed'
+            - 'Yes, by tuning k'
+          correct: 0
+    correct: 0
+    microExplanation: 'Each tenfold drop in p adds ln 10 / (ln 2)² ≈ 4.79 bits per item: 9.6 bits for 1%, 14.4 bits for 0.1%. Accuracy is cheap.'
+    referenceAnchor: bloom-filter
+
+  # --- deletable-filters ---
+  - id: del-1
+    subskill: deletable-filters
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "To unblock a URL, we clear its 7 bits in the Bloom filter."'
+    options:
+      - text: 'Clearing bits is too slow at scale'
+        misconceptionTag: speed-concern
+        followUp:
+          prompt: 'Is clearing 7 bits slow, or is it wrong?'
+          options:
+            - 'Wrong: it hits other items'
+            - 'Slow: it takes seconds'
+          correct: 0
+      - text: 'Shared bits now hide other blocked URLs'
+      - text: 'The URL will still read as blocked'
+        misconceptionTag: still-blocked
+        followUp:
+          prompt: 'With one of its bits now zero, what does a query return?'
+          options:
+            - 'Definitely not'
+            - 'Maybe'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Deletions happen once a day. Do you even need a deletable filter?'
+      options:
+        - 'No, a scheduled rebuild from the database is simpler'
+        - 'Yes, a plain filter can never reflect any removal'
+      correct: 0
+      explanation: 'When the source of truth is a database and deletes are rare, rebuilding periodically handles deletes and overfilling in one step.'
+    microExplanation: 'Bits are shared between items, so clearing one item''s bits creates false negatives for others, and blocked URLs slip through. Use counters, a cuckoo filter or a rebuild.'
+    referenceAnchor: bloom-filter
+
+  - id: del-2
+    subskill: deletable-filters
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'You need deletes and a 0.5% false-positive rate, with memory tight. Which structure fits best?'
+    options:
+      - text: 'Counting Bloom with 4-bit counters'
+        misconceptionTag: counting-cheap
+        followUp:
+          prompt: 'A 4-bit counter per bit costs how much versus a plain filter?'
+          options:
+            - 'About 4× the memory'
+            - 'About the same'
+          correct: 0
+      - text: 'A cuckoo filter with headroom'
+      - text: 'A plain Bloom filter cleared nightly'
+        misconceptionTag: clear-fixes-delete
+        followUp:
+          prompt: 'After clearing, which items does the filter know about?'
+          options:
+            - 'None until it is refilled'
+            - 'All of the live ones'
+          correct: 0
+    correct: 1
+    microExplanation: 'Cuckoo filters store fingerprints, so they delete cleanly and beat Bloom filters on space below about 3% FPR. Leave headroom: inserts can fail when the table is nearly full.'
+    referenceAnchor: bloom-filter
+
+  # --- hyperloglog ---
+  - id: hll-1
+    subskill: hyperloglog
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A HyperLogLog uses 4,096 registers. Using error ≈ 1.04/√m, what is its standard error in percent?'
+    answer: 1.625
+    unit: '%'
+    tolerance: 0.1
+    misconceptions:
+      - min: 0.02
+        max: 0.03
+        tag: forgot-sqrt
+        followUp:
+          prompt: 'Did you divide by m, or by √m = 64?'
+          options:
+            - 'By √m, which is 64'
+            - 'By m, which is 4,096'
+          correct: 0
+      - min: 0.8
+        max: 0.82
+        tag: redis-default
+        followUp:
+          prompt: '0.81% is for 16,384 registers. With a quarter of those, is error higher or lower?'
+          options:
+            - 'Higher, double'
+            - 'Lower, half'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'What is √4,096?'
+      options:
+        - '64'
+        - '2,048'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'To halve the error from 1.6% to 0.8%, how much more memory do you need?'
+      options:
+        - '4× the registers, since error scales with 1/√m'
+        - '2× the registers, since error scales with 1/m'
+      correct: 0
+      explanation: 'Error falls with the square root of register count, so halving it needs 4× the memory: 4,096 to 16,384 registers.'
+    microExplanation: '√4,096 = 64, and 1.04/64 ≈ 1.6%. Quadrupling to 16,384 registers halves it to 0.81%, the Redis default at 12 KB.'
+    referenceAnchor: hyperloglog
+
+  - id: hll-2
+    subskill: hyperloglog
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can HyperLogLog sketches from different servers be merged without double counting?'
+    options:
+      - text: 'Each server sees a disjoint set of users'
+        misconceptionTag: assumes-disjoint
+        followUp:
+          prompt: 'If the same user hits two servers, do they hash the same way on both?'
+          options:
+            - 'Yes, same hash, same register'
+            - 'No, each server differs'
+          correct: 0
+      - text: 'A register-wise max equals the union sketch'
+      - text: 'Merging sums registers and divides by two'
+        misconceptionTag: sum-registers
+        followUp:
+          prompt: 'If a register holds the longest zero run seen, does the union need the sum or the max?'
+          options:
+            - 'The max'
+            - 'The sum'
+          correct: 0
+    correct: 1
+    microExplanation: 'The same item always lands in the same register with the same value, so the max of each register is exactly the sketch of the union. That is why per-shard and per-hour sketches combine cleanly.'
+    referenceAnchor: hyperloglog
+
+  # --- count-min ---
+  - id: cms-1
+    subskill: count-min
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'For a count-min sketch with error at most ε = 1% of the stream, how many columns does w = ⌈e/ε⌉ give?'
+    answer: 272
+    unit: 'columns'
+    tolerance: 0.02
+    misconceptions:
+      - min: 99
+        max: 101
+        tag: forgot-e
+        followUp:
+          prompt: 'The formula is e/ε, not 1/ε. What is 2.718 ÷ 0.01?'
+          options:
+            - 'About 272'
+            - 'About 100'
+          correct: 0
+      - min: 4
+        max: 5
+        tag: confused-depth
+        followUp:
+          prompt: 'ln(1/δ) sets depth d. Which formula sets the width?'
+          options:
+            - 'e/ε'
+            - 'ln(1/δ)'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Width controls the size of the error. Which constant multiplies 1/ε?'
+      options:
+        - 'e ≈ 2.718'
+        - 'ln 2 ≈ 0.693'
+      correct: 0
+    microExplanation: '⌈2.718 / 0.01⌉ = 272 columns. Width sets how big the error can be; depth d = ⌈ln(1/δ)⌉ sets how often it is exceeded.'
+    referenceAnchor: count-min-sketch
+
+  - id: cms-2
+    subskill: count-min
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'A stream of 10M clicks uses ε = 0.1%. A link has 100 real clicks. What might the sketch report?'
+    options:
+      - text: 'Exactly 100, the minimum removes noise'
+        misconceptionTag: min-is-exact
+        followUp:
+          prompt: 'The bound is εN. What is 0.001 × 10,000,000?'
+          options:
+            - '10,000 extra clicks'
+            - '10 extra clicks'
+          correct: 0
+      - text: 'Anything from 100 up to about 10,100'
+      - text: 'Somewhere between 0 and 200 clicks'
+        misconceptionTag: undercount
+        followUp:
+          prompt: 'Can a counter that only ever increases read below the true count?'
+          options:
+            - 'No, it never undercounts'
+            - 'Yes, if hashes collide'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Product wants to bill each link owner from the sketch counts. What is the strongest objection?'
+      options:
+        - 'Rare links can be overcounted many times their real clicks'
+        - 'Sketches lose counts whenever a server restarts mid-hour'
+      correct: 0
+      explanation: 'The error is a fraction of the whole stream, so small links can read as thousands. Keep exact counters where money depends on it.'
+    microExplanation: 'The overcount bound is εN, relative to the whole stream: 10,000 here. For a 100-click link that is noise; for a 500,000-click link it is 2%, fine for ranking the top k.'
+    referenceAnchor: count-min-sketch
+
+  - id: cms-3
+    subskill: count-min
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'To show the top 100 links of the last hour from a count-min sketch, what do you pair it with?'
+    options:
+      - text: 'A HyperLogLog per link'
+        misconceptionTag: hll-for-frequency
+        followUp:
+          prompt: 'HyperLogLog counts distinct items. Does it rank by frequency?'
+          options:
+            - 'No, it gives one count'
+            - 'Yes, it ranks items'
+          correct: 0
+      - text: 'A min-heap of 100 entries'
+      - text: 'A Bloom filter of all links'
+        misconceptionTag: bloom-for-topk
+        followUp:
+          prompt: 'Does a Bloom filter store how often a link appears?'
+          options:
+            - 'No, only maybe-membership'
+            - 'Yes, a count per bit'
+          correct: 0
+    correct: 1
+    microExplanation: 'Increment the sketch, read the estimate, and if it beats the smallest heap entry, insert and evict. Memory is the sketch plus k entries; Space-Saving is the deterministic alternative.'
+    referenceAnchor: top-k-heavy-hitters
+
+teachIt:
+  bloom-semantics:
+    prompt: 'Explain how a Bloom filter answers a query and where it belongs in a system.'
+    rubric:
+      - 'Any zero bit means definitely not; all ones means maybe'
+      - 'No false negatives; false positives from shared bits'
+      - 'Placed before an expensive lookup, which confirms a maybe'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"All bits set means the item is present, so we skip the database check."'
+        - '"A zero bit proves absence, so we skip the database on any definite no."'
+        - '"All bits set means maybe, so we confirm it against the source of truth."'
+      correct: 0
+      explanation: 'All bits set only means maybe; skipping confirmation turns a false positive into a wrong answer.'
+  bloom-sizing:
+    prompt: 'Explain how to size a Bloom filter and what happens when it overfills.'
+    rubric:
+      - 'About 9.6 bits and 7 hashes per item for 1%'
+      - 'Size depends on n and p, not item size'
+      - 'Past design n the FPR climbs steeply; rebuild larger'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Filters for long URLs need more bits per item than filters for integers."'
+        - '"Each tenfold drop in false positives costs about 4.8 more bits per item."'
+        - '"A 1% filter holding twice its design count reaches about 16% FPR."'
+      correct: 0
+      explanation: 'Items are hashed, so only n and p set the size; a URL costs the same bits as an integer.'
+  deletable-filters:
+    prompt: 'Explain why plain Bloom filters cannot delete and the options when you need to.'
+    rubric:
+      - 'Clearing shared bits creates false negatives for others'
+      - 'Counting Bloom filters delete at about 4× memory'
+      - 'Cuckoo filters delete and save space below ~3%, but inserts can fail near full'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Cuckoo filters never fail an insert, so you can fill them to 100%."'
+        - '"Counting Bloom filters swap bits for small counters, at about 4× space."'
+        - '"Rebuilding from the source of truth handles deletes and overfill alike."'
+      correct: 0
+      explanation: 'Cuckoo inserts can fail when the table is nearly full, so size them with headroom.'
+  hyperloglog:
+    prompt: 'Explain how HyperLogLog counts distinct items and how to combine counts.'
+    rubric:
+      - 'Leading zeros of hashes estimate cardinality; duplicates hash the same'
+      - 'Error ≈ 1.04/√m; Redis is 12 KB at 0.81%'
+      - 'Merge with register-wise max; never add distinct counts'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Weekly uniques are the sum of the seven daily HyperLogLog counts."'
+        - '"Weekly uniques come from merging seven daily sketches, then counting."'
+        - '"Doubling accuracy needs four times as many registers in the sketch."'
+      correct: 0
+      explanation: 'Adding daily counts counts a daily visitor seven times; merge the sketches instead.'
+  count-min:
+    prompt: 'Explain how a count-min sketch estimates frequency and where it is trustworthy.'
+    rubric:
+      - 'Increment one cell per row; query returns the minimum'
+      - 'Never undercounts; overcounts by at most εN with probability 1 − δ'
+      - 'Good for heavy hitters with a heap, poor for rare items'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The error is a fraction of each item''s own count, so rare items are exact."'
+        - '"The error is a fraction of the whole stream, so rare items are mostly noise."'
+        - '"Taking the minimum across rows picks the cell with the fewest collisions."'
+      correct: 0
+      explanation: 'The bound is εN over the whole stream, which can dwarf a rare item''s true count.'
+
+capstone:
+  title: 'Abuse filtering and analytics for a link service on AWS'
+  scenario: 'A link-redirect service on AWS handles 20,000 redirects/s. It must block 5 million malicious URLs stored in DynamoDB, report daily unique visitors across 40 servers, and show the top 100 links each hour from 10 million clicks.'
+  subskills: [bloom-semantics, bloom-sizing, deletable-filters, hyperloglog, count-min]
+  stages:
+    - type: numeric
+      prompt: 'At about 9.6 bits per item for 1%, how many MB does an in-memory Bloom filter for the 5M blocked URLs need?'
+      answer: 6
+      unit: 'MB'
+      tolerance: 0.1
+      explanation: '5,000,000 × 9.59 ≈ 48M bits ÷ 8 ≈ 6 MB, small enough to ship to every server.'
+    - type: choice
+      prompt: 'Blocks are lifted a few times a day. How do you keep the filter correct?'
+      options:
+        - 'Clear the lifted URL''s bits on every server'
+        - 'Rebuild from DynamoDB on a schedule and ship it'
+        - 'Ignore lifts, since false positives are harmless'
+      correct: 1
+      explanation: 'Clearing bits creates false negatives for other blocked URLs. A scheduled rebuild handles removals and growth; a confirmed maybe catches any stale entry in between.'
+    - type: choice
+      prompt: 'Each of the 40 servers keeps a HyperLogLog. How do you report daily uniques?'
+      options:
+        - 'Sum the 40 per-server counts'
+        - 'Merge the 40 sketches by register max'
+        - 'Take the largest server''s count'
+      correct: 1
+      explanation: 'Users hit many servers, so sums double count. A register-wise max is exactly the sketch of the union.'
+    - type: numeric
+      prompt: 'The hourly count-min sketch uses ε = 0.1% over 10M clicks. What is the overcount bound, in clicks?'
+      answer: 10000
+      unit: 'clicks'
+      tolerance: 0.05
+      explanation: 'εN = 0.001 × 10,000,000 = 10,000 clicks: fine for ranking the top 100 with a heap, useless for billing small links.'

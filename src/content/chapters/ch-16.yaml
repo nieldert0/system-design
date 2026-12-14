@@ -1,0 +1,229 @@
+id: ch-16
+title: Designing a Social Network and Newsfeed System
+recap:
+  - title: Hybrid fan-out beats pure push or pull
+    summary: Push posts into follower feeds for normal authors, but pull celebrity posts at read time and merge them, so one 50M-follower post never floods the fan-out queue.
+  - title: Feeds store IDs, not documents
+    summary: A Redis sorted set per user holds capped post IDs scored by time; post bodies and author profiles are hydrated from cache or DynamoDB so edits and deletes stay consistent.
+  - title: Cursor pagination survives a live feed
+    summary: OFFSET pagination shifts when new posts land, causing duplicates and gaps; a keyset cursor (score, post_id) pins the position regardless of inserts above it.
+  - title: Media never flows through app servers
+    summary: Clients upload straight to S3 with presigned URLs, an S3 event drives Lambda thumbnailing, and CloudFront serves the variants, keeping ECS tasks small and stateless.
+  - title: Ranking is retrieval plus scoring
+    summary: Candidate generation pulls a few hundred posts cheaply, then an ML model scores them; precomputed feeds only provide candidates, so ranking freshness is a separate concern.
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Celebrity post stalls the queue
+    scenarioContext: |
+      A creator with 48M followers posts. SQS fan-out workers start writing to 48M Redis feeds and normal users' posts wait 25 minutes behind it.
+    prompt: What is the best structural fix?
+    options:
+      - Pull high-follower authors' posts at read time and merge them in
+      - Add more fan-out workers and raise the Redis cluster shard count
+      - Give celebrity posts a separate SQS FIFO queue with its own workers
+      - Push only to followers who were active within the last 30 days
+    correct: 0
+    explanation: |
+      A follower-count threshold that switches celebrities to fan-out-on-read removes the 48M-write burst entirely; readers merge a small set of celebrity posts at query time. Filtering to active followers still pushes millions of writes, and a separate queue just isolates the lag rather than eliminating it.
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Why store only post IDs in each user's Redis feed instead of full post JSON?
+    options:
+      - Redis sorted sets cannot hold string members longer than 512 bytes
+      - Edits and deletes would need rewriting in every follower's feed copy
+      - JSON values disable Redis cluster key-slot hashing for sorted sets
+      - Post IDs compress better under Redis RDB snapshot persistence
+    correct: 1
+    explanation: |
+      Denormalizing the body into N feeds multiplies memory by fan-out and turns every edit, delete or moderation takedown into another fan-out. Storing IDs and hydrating from a post cache keeps one source of truth; the other options cite limits that do not exist.
+  - id: q03
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Duplicate posts on scroll
+    scenarioContext: |
+      The feed API uses `?page=3&size=20` backed by `ZREVRANGE feed 40 59`. Users report seeing the same post twice while scrolling.
+    prompt: What causes the duplicates?
+    options:
+      - Redis replicas lag the primary, so page reads hit stale sorted sets
+      - ZREVRANGE ordering is unstable for members sharing an equal score
+      - New posts inserted at the head shift every later offset downward
+      - The CloudFront cache is serving an older version of page two again
+    correct: 2
+    explanation: |
+      Offset pagination is relative to the head, so each new post pushes earlier items down and page 3 repeats items from page 2. A keyset cursor on (score, post_id) is immune; equal-score instability exists but would not produce systematic repeats.
+  - id: q04
+    kind: mcq
+    difficulty: hard
+    prompt: Which cursor design keeps pagination correct when two posts share a timestamp?
+    options:
+      - Cursor on created_at only, fetching rows with created_at below it
+      - Encode the page number and size in an opaque base64 cursor token
+      - Cursor on post_id only, assuming IDs are random UUIDv4 values
+      - Cursor on (created_at, post_id) with a strict tuple comparison
+    correct: 3
+    explanation: |
+      A compound keyset with a unique tiebreaker gives a total order, so no post is skipped or repeated at a boundary. Timestamp-only cursors drop posts sharing the boundary timestamp, and an opaque page number is still offset pagination in disguise.
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: API tasks choke on video
+    scenarioContext: |
+      Users upload 200 MB videos through the ECS API service, which then writes to S3. Task memory spikes and ALB returns 504s during peaks.
+    prompt: What is the right redesign?
+    options:
+      - Issue S3 presigned URLs and process the object on an S3 event
+      - Raise the ALB idle timeout and give ECS tasks more memory headroom
+      - Stream uploads through API Gateway with binary media types turned on
+      - Buffer uploads on EFS and let a background worker copy them to S3
+    correct: 0
+    explanation: |
+      Presigned URLs let clients PUT directly to S3 (with multipart for large files), so app servers only sign requests; an S3 event then triggers Lambda or MediaConvert. API Gateway caps payloads at 10 MB, and bigger tasks only move the bottleneck.
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Thumbnail Lambda loops forever
+    scenarioContext: |
+      An S3 PUT trigger on the uploads bucket runs a Lambda that writes thumbnails back into the same bucket. Lambda concurrency and S3 costs explode.
+    prompt: What is the root cause and fix?
+    options:
+      - Lambda retries failed invocations; set the retry attempts to zero
+      - Thumbnail writes re-trigger the function; write to another prefix
+      - S3 events are duplicated by design; add idempotency in DynamoDB
+      - Concurrency is unbounded; add reserved concurrency for the function
+    correct: 1
+    explanation: |
+      Each thumbnail PUT fires the same event and recursively invokes the function. Writing outputs to a separate bucket or prefix excluded by the event filter breaks the loop; reserved concurrency would only slow the runaway, not stop it.
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: What is the main cost of fan-out-on-write for users who rarely log in?
+    options:
+      - Their feeds go stale because pushes skip any inactive user account
+      - Read latency rises since their feeds must be rebuilt on every login
+      - Write and memory spend on feeds that are almost never read at all
+      - Cache eviction drops active users' feeds before inactive users' ones
+    correct: 2
+    explanation: |
+      Push pays the fan-out cost at write time for every follower, so dormant accounts burn Redis memory and worker time for no reads. Common mitigations skip pushing to inactive users and rebuild their feed by pull on their next login.
+  - id: q08
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Notification storm on a viral post
+    scenarioContext: |
+      A post gets 40k likes in ten minutes. The author's phone receives hundreds of push notifications and APNs starts throttling the app.
+    prompt: What should the notification service do?
+    options:
+      - Send each like via SNS mobile push with a per-device retry policy
+      - Move like notifications to email to stay inside APNs throughput
+      - Drop like notifications whenever the author has over 1k followers
+      - Collapse events per post into a windowed digest with a rate cap
+    correct: 3
+    explanation: |
+      Aggregating by (recipient, post, type) over a time window and capping sends per user turns 40k events into one "and 39,999 others" alert, respecting quiet hours too. Switching channels or blanket-dropping hides the problem and damages engagement.
+  - id: q09
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Deleted post still visible
+    scenarioContext: |
+      A user deletes a post, but followers keep seeing it in their feeds for hours because feed entries were already pushed.
+    prompt: What is the cheapest correct handling?
+    options:
+      - Mark the post deleted and filter it during feed hydration lookups
+      - Fan out a delete to remove the ID from every follower's sorted set
+      - Shorten every feed key TTL to five minutes so stale IDs age out
+      - Invalidate the CloudFront edge cache for that author's profile
+    correct: 0
+    explanation: |
+      Hydration already reads the post record, so a tombstone flag drops the item at read time with one write. A delete fan-out repeats the original fan-out cost, and short TTLs destroy the precomputed feed's whole point.
+  - id: q10
+    kind: mcq
+    difficulty: hard
+    prompt: In a two-stage ranked feed, what does the precomputed Redis feed actually supply?
+    options:
+      - The final ordering that clients render directly with no re-scoring
+      - A candidate pool that a scoring model re-ranks at request time
+      - Pre-scored ML features to skip an online inference call entirely
+      - A fallback list used only when the ranking service has timed out
+    correct: 1
+    explanation: |
+      Candidate retrieval collects a few hundred recent posts cheaply; the ranker then scores them with fresh engagement signals. Treating the fan-out list as final order freezes ranking at write time, and it is a primary input, not just a fallback.
+  - id: q11
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Hot post melts one shard
+    scenarioContext: |
+      A viral post's like counter is a single DynamoDB item. Writes throttle with ProvisionedThroughputExceeded even though table capacity is mostly idle.
+    prompt: What is the best fix?
+    options:
+      - Switch the table to on-demand mode so capacity scales on its own
+      - Add a DAX cluster in front to absorb the counter write throughput
+      - Shard the counter across N items and sum them on read or by stream
+      - Move the counter into a global secondary index with more capacity
+    correct: 2
+    explanation: |
+      A single item lives in one partition capped near 1,000 WCU, so table-level capacity cannot help; spreading increments over N suffixed keys removes the hot key. On-demand still respects the per-partition limit, and DAX is a read cache.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Why put SNS in front of several SQS queues for a new-post event?
+    options:
+      - SNS guarantees exactly-once delivery that SQS standard cannot give
+      - SQS cannot accept messages from more than one producer service
+      - SNS orders messages per author, which SQS standard queues ignore
+      - Each consumer (feed, search, notify) scales and retries on its own
+    correct: 3
+    explanation: |
+      SNS-to-SQS fan-out decouples consumers: a slow search indexer builds its own backlog without delaying feed writes, and each queue has its own DLQ. SNS standard is at-least-once and unordered, so consumers must still be idempotent.
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Follow then empty feed
+    scenarioContext: |
+      A user follows 30 accounts during onboarding, but their pushed feed is empty because fan-out only applies to posts created after the follow.
+    prompt: How should the system backfill?
+    options:
+      - On follow, merge each followee's recent N posts into the feed
+      - Replay every followee's full post history into the new feed key
+      - Wait for followees to post again so normal push fills the feed
+      - Serve a global trending feed until the user's own feed has items
+    correct: 0
+    explanation: |
+      A bounded backfill (say the last 20 posts per followee) on the follow event gives an immediately useful feed at small cost. Replaying full history wastes writes on content past the feed cap, and waiting leaves new users with a blank first session.
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: |
+      300M daily active users each keep a Redis feed of 800 post IDs. Each sorted-set entry costs about 40 bytes (8-byte ID, score, overhead). How many TB of RAM is that before replication?
+    answer: 9.6
+    unit: TB
+    tolerance: 0.1
+    explanation: |
+      300M × 800 = 240B entries; 240B × 40 bytes = 9.6 TB. That is why feeds are capped, inactive users are skipped, and replicas double the bill, making the cap the main cost lever.
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: |
+      500M posts/day, average 200 followers each, but authors above 100k followers (5% of posts, averaging 2M followers) use pull. How many billion feed writes per day does push still perform?
+    answer: 95
+    unit: billion
+    tolerance: 0.1
+    explanation: |
+      Only the 95% non-celebrity posts fan out: 475M × 200 = 95B writes per day. Without the threshold the 25M celebrity posts alone would add 25M × 2M = 50 quadrillion writes, which is why hybrid fan-out exists.
+  - id: q16
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Day-N read path overloads Aurora
+    scenarioContext: |
+      Feed hydration does 50 single-row Aurora reads per request at 80k RPS. Reader replicas hit CPU limits and p99 latency hits two seconds.
+    prompt: What is the highest-leverage change?
+    options:
+      - Add Aurora reader replicas until CPU drops under the 60% mark
+      - Batch-fetch post IDs from an ElastiCache post cache via MGET
+      - Move hydration into a Lambda per post ID to parallelize lookups
+      - Shrink the feed page size from 50 down to 20 posts per request
+    correct: 1
+    explanation: |
+      Posts are read-heavy and immutable-ish, so a cache-aside ElastiCache layer with one MGET per page replaces 50 DB round trips and absorbs most traffic. More replicas scale linearly with cost, and per-post Lambdas add invocation overhead.

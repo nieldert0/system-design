@@ -1,0 +1,283 @@
+id: dd-devops-finops
+title: 'Production DevOps: GitOps, Service Mesh & AWS Cost'
+recap:
+  - title: GitOps reconciles, push scripts forget
+    summary: A pull-based controller such as Argo CD or Flux continuously compares the cluster with Git and reverts drift, so a manual kubectl edit does not survive. Push-based CI applies once and never looks again, so drift accumulates silently until the next deploy.
+  - title: A mesh trades resources for uniform L7 control
+    summary: Sidecar proxies give every pod mTLS, retries, traffic splitting, and request telemetry without code changes, but each adds CPU, memory, and a hop of latency. Ambient or eBPF dataplanes cut that tax. Retry in exactly one layer, or retries multiply into a storm.
+  - title: Data transfer is the hidden AWS bill
+    summary: Cross-AZ traffic costs about $0.01/GB in each direction, NAT Gateways charge about $0.045/GB processed, and CloudWatch Logs ingestion runs about $0.50/GB. Gateway endpoints for S3 and DynamoDB, AZ-aware routing, and shipping verbose logs to S3 remove most of it.
+  - title: Match pricing models to load shape
+    summary: Savings Plans or reserved capacity cover the steady baseline, On-Demand covers unpredictable peaks, and Spot fits stateless or batch work that tolerates interruption. DynamoDB On-Demand suits spiky or new tables; provisioned with auto scaling wins at steady utilization.
+  - title: Review designs for failure, not features
+    summary: A production review asks whether every change can roll back, how far one failure spreads, whether every hop has a timeout, how overload is shed, and how much capacity headroom remains when a zone is lost. Cells and bulkheads bound blast radius.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Hotfix survives forever
+    scenarioContext: >
+      An on-call engineer runs kubectl edit to raise a deployment's memory limit during an incident.
+      Deploys are pushed by a CI pipeline that runs kubectl apply only when the repo changes.
+    prompt: What happens to the hand edit, and what tool behaviour would change that?
+    options:
+      - CI reverts it on its nightly run; a faster cron would shorten the drift
+      - It persists unseen; a GitOps controller would detect and revert drift
+      - Kubernetes reverts it on the next pod restart to the original manifest
+      - It is lost at once; the API server rejects edits not made through CI
+    correct: 1
+    explanation: >
+      Push-based CI applies manifests once and never checks the cluster again, so the manual change silently
+      diverges from Git. A pull-based controller like Argo CD continuously diffs live state against Git and
+      flags or reverts it. Pod restarts reuse the edited spec, so nothing reverts on its own.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Which capability does an Envoy sidecar mesh add without any application code changes?
+    options:
+      - Database connection pooling shared across every pod in the namespace
+      - Mutual TLS, retries, traffic splitting, and per-request L7 telemetry
+      - Exactly-once delivery for asynchronous messages between services
+      - Automatic schema migration when a service's API contract changes
+    correct: 1
+    explanation: >
+      The proxy intercepts traffic in and out of each pod, so it can encrypt with mTLS, retry, shift traffic
+      by weight, and emit request metrics uniformly. It operates on network requests, so it cannot provide
+      exactly-once messaging or schema changes, which are application concerns.
+
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Retries multiply during an outage
+    scenarioContext: >
+      A call chain A to B to C has the app SDK retrying 3 times and the Envoy sidecar also retrying 3 times
+      at each hop. When C slows down, its request rate jumps far above normal traffic.
+    prompt: What is the right fix for the retry amplification?
+    options:
+      - Add jitter to SDK retries so they spread out over a wider time window
+      - Raise C's autoscaling limit so it can absorb the extra retry traffic
+      - Increase each hop's timeout so fewer requests are counted as failures
+      - Retry in one layer only, with a retry budget and backoff at each hop
+    correct: 3
+    explanation: >
+      Stacked retries multiply: two layers of 3 attempts give up to 9 calls per hop and 81 across two hops,
+      turning a slowdown into an outage. Keep retries in one layer, cap them with a budget, and back off.
+      Jitter only spreads the storm; it does not shrink it.
+
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A cluster runs 500 pods, each with an Envoy sidecar reserving 128 MB of memory. How many GB of memory
+      do the sidecars reserve in total (using 1 GB = 1,000 MB)?
+    answer: 64
+    unit: GB
+    tolerance: 0.5
+    explanation: >
+      500 × 128 MB = 64,000 MB, or 64 GB, before counting the CPU each proxy needs. That overhead, plus an
+      extra hop of latency per call, is why teams consider ambient or eBPF-based dataplanes that share one
+      node-level proxy instead of one per pod.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Kafka bill dominated by transfer
+    scenarioContext: >
+      A three-AZ Kafka cluster replicates every topic three ways, and consumers read from whichever broker
+      leads each partition. Data transfer now exceeds the instance cost on the bill.
+    prompt: Which change cuts the largest share of transfer cost?
+    options:
+      - Move the brokers to larger instances so fewer brokers are needed
+      - Turn on rack-aware consumers that fetch from a same-AZ replica
+      - Cut topic retention from 7 days to 1 day to shrink broker storage
+      - Switch producers from gzip compression to no compression at all
+    correct: 1
+    explanation: >
+      Consumers reading leaders in other AZs pay cross-AZ transfer on every byte. Follower fetching with
+      rack-aware consumers keeps reads in-zone, removing a large share of that charge. Retention affects
+      storage, not transfer, and dropping compression would increase bytes on the wire.
+
+  - id: q06
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Private subnets pull 100 TB per month from S3 through a NAT Gateway at $0.045 per GB processed. How
+      many dollars per month are saved by moving that traffic to a free S3 Gateway Endpoint (1 TB = 1,000 GB)?
+    answer: 4500
+    unit: USD/month
+    tolerance: 10
+    explanation: >
+      100 TB is 100,000 GB, and 100,000 × $0.045 = $4,500 per month in NAT processing fees. A Gateway
+      Endpoint routes S3 traffic through the VPC route table at no charge, so the whole fee disappears with a
+      route-table change and an endpoint policy.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: Which workload is the best fit for EC2 Spot instances?
+    options:
+      - A stateless batch job that checkpoints and can retry interrupted tasks
+      - A primary PostgreSQL instance that needs a stable, single writer
+      - A steady 24/7 web tier baseline that runs at the same size all year round
+      - A ZooKeeper ensemble whose quorum must not lose members unexpectedly
+    correct: 0
+    explanation: >
+      Spot can be reclaimed with two minutes' notice, so it suits stateless or checkpointed work that resumes
+      elsewhere. A steady baseline is cheaper and safer on Savings Plans, and stateful quorum or single-writer
+      systems suffer badly from sudden terminations.
+
+  - id: q08
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Logging bill triples overnight
+    scenarioContext: >
+      After a release leaves DEBUG logging on and adds full request-body access logs, CloudWatch Logs
+      ingestion jumps from 2 TB to 9 TB a month at about $0.50 per GB.
+    prompt: What is the best combined response?
+    options:
+      - Shorten CloudWatch retention to 3 days so stored log volume drops
+      - Compress the log lines in the app before sending them to CloudWatch
+      - Restore INFO level and ship bulky access logs to S3 via Firehose
+      - Move the logs to a second AWS account so they bill separately there
+    correct: 2
+    explanation: >
+      CloudWatch charges on ingestion, so retention changes barely touch the bill. Turning DEBUG off and
+      routing high-volume access logs to S3 through Firehose, queried with Athena, cuts the dominant cost.
+      Moving accounts just relocates the same ingestion charge.
+
+  - id: q09
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: New table, unknown traffic
+    scenarioContext: >
+      A team launches a feature backed by a new DynamoDB table. Traffic is unpredictable for the first few
+      months, with occasional spikes several times the average.
+    prompt: Which capacity mode should they start with, and when should they revisit it?
+    options:
+      - Provisioned at peak forever, since throttling is worse than any cost
+      - Provisioned at the average with no auto scaling to keep costs fixed
+      - On-Demand now, then provisioned with auto scaling once load is steady
+      - On-Demand permanently, because provisioned mode cannot absorb spikes
+    correct: 2
+    explanation: >
+      On-Demand needs no forecasting and absorbs spikes, so it suits new or bursty tables. Once traffic is
+      predictable and utilization high, provisioned capacity with auto scaling is markedly cheaper per request.
+      Provisioning at peak forever pays for idle capacity most of the day.
+
+  - id: q10
+    kind: mcq
+    difficulty: hard
+    prompt: Why does a chatty service calling Redis in another AZ cost more than the per-GB rate suggests?
+    options:
+      - Cross-AZ calls are billed per TCP connection opened, not per gigabyte
+      - Redis replication doubles every write into all three AZs by default
+      - Transfer is billed in each direction, so a round trip pays twice
+      - AWS adds a fixed hourly charge per AZ pair that the traffic crosses
+    correct: 2
+    explanation: >
+      Cross-AZ transfer is about $0.01/GB out of one AZ and $0.01/GB into the other, so request and response
+      traffic each pay on both sides. Topology-aware routing that prefers same-AZ endpoints removes it. There
+      is no per-connection or per-AZ-pair hourly fee.
+
+  - id: q11
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Two microservices in different AZs exchange 50 TB per month in total. At $0.01/GB charged in each
+      direction, what is the monthly cross-AZ cost in dollars (1 TB = 1,000 GB)?
+    answer: 1000
+    unit: USD/month
+    tolerance: 10
+    explanation: >
+      50,000 GB × ($0.01 out + $0.01 in) = $1,000 per month. Keeping calls within an AZ through
+      topology-aware routing, while still deploying across AZs for resilience, removes most of it without
+      giving up availability.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Rollback that cannot roll back
+    scenarioContext: >
+      A release renames a database column and ships code that reads only the new name in one deploy.
+      Error rates spike and the team tries to roll back the application.
+    prompt: What should the design review have required?
+    options:
+      - Expand and contract so old and new code both work across the change
+      - A blue-green deploy so traffic can switch back to the old fleet fast
+      - A canary at 1% of traffic for one hour before the full rollout began
+      - Feature flags around the new code path so it could be disabled live
+    correct: 0
+    explanation: >
+      The old code cannot read the renamed column, so any rollback still fails. Expand-and-contract adds the new
+      column, writes both, migrates readers, then drops the old one, keeping every step reversible. Blue-green
+      switches code but both fleets share the already-changed schema.
+
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: One bad tenant takes down all
+    scenarioContext: >
+      A multi-tenant API runs as a single fleet. A large customer's malformed batch import triggers a crash
+      loop that takes down service for every tenant.
+    prompt: Which architecture limits the blast radius of the next incident?
+    options:
+      - Add more instances to the fleet so the crash loop has spare capacity
+      - Partition tenants into independent cells with their own fleet and data
+      - Validate all imports in a separate staging environment before each release
+      - Put a CDN in front of the API to absorb traffic during the crash loop
+    correct: 1
+    explanation: >
+      Cell-based architecture isolates tenants into independent stacks, so a poison input harms only one cell.
+      More instances just crash in the same loop. Staging validation helps for code changes but not for a
+      customer's runtime data arriving in production.
+
+  - id: q14
+    kind: mcq
+    difficulty: standard
+    prompt: What should cover a steady compute baseline that runs all year, alongside peaks served elsewhere?
+    options:
+      - Spot instances, since the baseline is predictable and runs all day
+      - Dedicated Hosts, since they are the cheapest option for steady load
+      - On-Demand instances, since commitments limit future instance changes
+      - Compute Savings Plans sized to the baseline, with peaks On-Demand
+    correct: 3
+    explanation: >
+      Savings Plans trade a one- or three-year spend commitment for a large discount and stay flexible across
+      instance families, so they fit a known baseline. Spot is cheaper still but interruptible, which makes it
+      risky for the always-on core of a service.
+
+  - id: q15
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Slow dependency exhausts threads
+    scenarioContext: >
+      A payment service calls a fraud API with no client timeout. When the fraud API degrades, every
+      worker thread blocks on it and the payment service stops serving even cached requests.
+    prompt: Which review checklist item was missed?
+    options:
+      - A timeout on every hop plus a bulkhead or circuit breaker per dependency
+      - Autoscaling on CPU so new workers start as soon as the existing ones block
+      - A larger thread pool sized to twice the expected peak concurrency rate
+      - A health check that removes the fraud API from DNS when it degrades
+    correct: 0
+    explanation: >
+      Without a timeout, a slow dependency holds threads indefinitely; a timeout plus a bulkhead and circuit
+      breaker caps how many threads it can consume and fails fast. A bigger pool just takes longer to fill,
+      and CPU autoscaling does not trigger because blocked threads use no CPU.
+
+  - id: q16
+    kind: mcq
+    difficulty: hard
+    prompt: Why do ambient or eBPF-based mesh dataplanes appeal to large clusters over per-pod sidecars?
+    options:
+      - They remove the need for mTLS because the traffic never leaves the node
+      - They let applications drop timeouts since the kernel enforces them
+      - They support HTTP/3, which sidecar proxies like Envoy cannot handle
+      - They share proxies per node, cutting per-pod memory and injection churn
+    correct: 3
+    explanation: >
+      Moving L4 work into a per-node component, with optional shared L7 proxies, removes a proxy from every pod,
+      saving memory and avoiding restarts to inject sidecars. Encryption is still required for cross-node
+      traffic, and applications still need their own timeouts.

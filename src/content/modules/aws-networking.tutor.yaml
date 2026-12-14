@@ -1,0 +1,549 @@
+module: aws-networking
+
+subskills:
+  - id: vpc-subnets-routing
+    title: VPC, subnets and routing
+    intro: 'A VPC is a private CIDR block split into per-AZ subnets; a subnet is "public" only because its route table sends 0.0.0.0/0 to an Internet Gateway. Private subnets reach out through a NAT Gateway, which lives in one AZ and bills per GB. Security Groups are stateful allow-lists on ENIs; NACLs are stateless subnet filters that need explicit return-traffic rules.'
+  - id: vpc-connectivity
+    title: Connecting VPCs and services
+    intro: 'VPC Peering is a cheap 1:1 link that is not transitive and forbids overlapping CIDRs; Transit Gateway is a regional hub that routes between many VPCs and on-prem for a per-attachment and per-GB fee. PrivateLink (Interface Endpoints) exposes one service through ENIs in your subnets; Gateway Endpoints for S3 and DynamoDB are free route-table entries that skip NAT data charges.'
+  - id: route53-dns
+    title: Route 53 DNS and routing policies
+    intro: 'Alias records point the zone apex at AWS resources for free, where a CNAME is not allowed. Routing policies (latency, geolocation, weighted, failover, multivalue) choose answers per query, and health checks pull unhealthy endpoints out. Failover is only as fast as the TTL clients and resolvers honour.'
+  - id: elb-selection
+    title: Choosing ALB, NLB or GWLB
+    intro: 'ALB is a layer-7 proxy: host/path routing, gRPC, WebSockets, auth and WAF. NLB is layer 4: TCP/UDP, static IP per AZ, millions of flows with very low latency, TLS passthrough and PrivateLink fronting. GWLB inserts third-party firewalls inline using GENEVE; cross-zone balancing and deregistration delay shape how traffic spreads and drains.'
+  - id: edge-cloudfront-ga
+    title: CloudFront vs Global Accelerator
+    intro: 'CloudFront is an HTTP(S) CDN: it caches at edge locations by a cache key you design, protects S3 origins with Origin Access Control, and runs CloudFront Functions or Lambda@Edge. Global Accelerator caches nothing: it gives two anycast static IPs and carries TCP/UDP over the AWS backbone to regional endpoints with fast health-based failover.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [vpc-subnets-routing]
+    prompt: 'What makes a subnet "public" in AWS?'
+    options:
+      - 'Its route table sends 0.0.0.0/0 to an Internet Gateway'
+      - 'Its instances were launched with a public Elastic IP'
+      - 'Its Network ACL allows all inbound traffic from anywhere'
+      - 'It was created with the "public" flag in the VPC wizard'
+    correct: 0
+  - id: diag-2
+    difficulty: standard
+    subskills: [route53-dns]
+    prompt: 'You want example.com (the bare apex) to point at an ALB. Which record works?'
+    options:
+      - 'A CNAME record pointing at the ALB DNS name'
+      - 'An A record holding the ALB current IP addresses'
+      - 'An Alias A record targeting the ALB'
+      - 'An MX record forwarding the apex to www'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [vpc-connectivity]
+    prompt: 'VPC A peers with B, and B peers with C. Can an instance in A reach C?'
+    options:
+      - 'Yes, peering routes are passed along automatically'
+      - 'No, peering is not transitive; use TGW or A-C peering'
+      - 'Yes, as long as all three share one AWS account'
+      - 'Only if B runs a NAT Gateway between the two links'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [elb-selection, edge-cloudfront-ga]
+    prompt: 'A multiplayer game uses UDP, players worldwide, and partners must allow-list fixed IPs. Which front door fits?'
+    options:
+      - 'CloudFront with an ALB origin in each region'
+      - 'Route 53 latency records to regional ALBs'
+      - 'An ALB per region with sticky sessions enabled'
+      - 'Global Accelerator in front of regional NLBs'
+    correct: 3
+
+probes:
+  # --- vpc-subnets-routing ---
+  - id: vpc-1
+    subskill: vpc-subnets-routing
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'Private subnets in three AZs all route 0.0.0.0/0 to a single NAT Gateway in us-east-1a. AZ 1a has an outage. What happens to outbound calls from instances in 1b and 1c?'
+    options:
+      - text: 'They fail over to an Internet Gateway on their own'
+        misconceptionTag: nat-auto-failover
+        followUp:
+          prompt: 'Do private subnet route tables change themselves when a NAT target dies?'
+          options:
+            - 'No, the route stays pointed at the dead NAT'
+            - 'Yes, AWS rewrites them to the IGW'
+          correct: 0
+      - text: 'They break, since their only egress route is in 1a'
+      - text: 'They keep working because NAT Gateway is multi-AZ'
+        misconceptionTag: nat-is-regional
+        followUp:
+          prompt: 'A NAT Gateway is created in which scope?'
+          options:
+            - 'In one subnet, so in one AZ'
+            - 'Across the whole region'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Finance says: "Three NAT Gateways triple the hourly cost; one is enough." What is the best counter?'
+      options:
+        - 'One NAT is a shared AZ fault, and cross-AZ traffic to it adds data fees'
+        - 'One NAT cannot exceed 5 Gbps, so three are always needed for any load'
+      correct: 0
+      explanation: 'NAT Gateway scales to 100 Gbps, so bandwidth is rarely the reason. The reasons are AZ independence and the cross-AZ data charge that one shared NAT adds to every byte from the other AZs.'
+    microExplanation: 'A NAT Gateway is a zonal resource. Put one in each AZ and point each private route table at its own AZ NAT, so an AZ loss only takes down that AZ.'
+
+  - id: vpc-2
+    subskill: vpc-subnets-routing
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'A NACL on the app subnet allows inbound TCP 443 and outbound TCP 443 only. The Security Group allows inbound 443. HTTPS clients time out. What is wrong?'
+    options:
+      - text: 'The Security Group also needs an outbound 443 rule'
+        misconceptionTag: sg-stateless
+        followUp:
+          prompt: 'Does a Security Group track connections and allow replies automatically?'
+          options:
+            - 'Yes, it is stateful'
+            - 'No, it is stateless'
+          correct: 0
+      - text: 'NACLs are evaluated after SGs, so they are ignored'
+        misconceptionTag: nacl-ignored
+        followUp:
+          prompt: 'Does traffic pass the subnet NACL even when the SG allows it?'
+          options:
+            - 'Yes, both must allow it'
+            - 'No, the SG overrides it'
+          correct: 0
+      - text: 'NACL egress must allow ephemeral ports 1024-65535'
+    correct: 2
+    microExplanation: 'NACLs are stateless: reply packets go back to the client ephemeral port, not 443. Without an outbound rule for 1024-65535 the responses are dropped and clients time out.'
+
+  - id: vpc-3
+    subskill: vpc-subnets-routing
+    angle: apply
+    difficulty: easy
+    type: numeric
+    prompt: 'You carve a /24 subnet for a fleet of tasks that each need their own ENI IP. How many IPs can you actually assign? (AWS reserves some per subnet.)'
+    answer: 251
+    unit: 'IPs'
+    tolerance: 0
+    misconceptions:
+      - min: 256
+        max: 256
+        tag: no-reserved-ips
+        followUp:
+          prompt: 'AWS reserves the network address, VPC router, DNS, a future-use address and broadcast. How many is that?'
+          options:
+            - '5 addresses'
+            - '1 address'
+          correct: 0
+      - min: 254
+        max: 254
+        tag: on-prem-reservation
+        followUp:
+          prompt: 'On-prem you lose 2 addresses. Does AWS reserve more than that per subnet?'
+          options:
+            - 'Yes, 5 per subnet'
+            - 'No, the same 2'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'A /24 has 256 addresses. How many does AWS reserve per subnet?'
+      options:
+        - '5'
+        - '0'
+      correct: 0
+    microExplanation: 'Every subnet loses 5 addresses: the first four and the last. A /24 gives 251 usable IPs, which matters when awsvpc tasks or Lambda ENIs each take one.'
+
+  # --- vpc-connectivity ---
+  - id: conn-1
+    subskill: vpc-connectivity
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Private-subnet batch jobs read 50 TB per month from S3 in the same region through a NAT Gateway at $0.045 per GB processed. How many dollars per month does a free S3 Gateway Endpoint save? (Use 1 TB = 1,000 GB.)'
+    answer: 2250
+    unit: 'USD/month'
+    tolerance: 0.05
+    misconceptions:
+      - min: 200
+        max: 250
+        tag: tb-gb-slip
+        followUp:
+          prompt: 'How many GB are in 50 TB at 1,000 GB per TB?'
+          options:
+            - '50,000 GB'
+            - '5,000 GB'
+          correct: 0
+      - min: 0
+        max: 1
+        tag: same-region-free
+        followUp:
+          prompt: 'S3 transfer in-region is free, but is the NAT processing charge free?'
+          options:
+            - 'No, NAT bills every GB it handles'
+            - 'Yes, NAT is free for S3 traffic'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Which multiplication gives the NAT bill?'
+      options:
+        - '50,000 GB × $0.045'
+        - '50 GB × $0.045'
+      correct: 0
+    microExplanation: '50,000 GB × $0.045 = $2,250 a month of pure NAT processing. A Gateway Endpoint is a route-table entry to S3 with no hourly or per-GB fee, so that line item disappears.'
+
+  - id: conn-2
+    subskill: vpc-connectivity
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A SaaS team must expose one internal API to 300 customer VPCs, many with overlapping 10.0.0.0/16 CIDRs. Customers must not reach anything else. Which design fits?'
+    options:
+      - text: 'VPC Peering from each customer VPC to the provider'
+        misconceptionTag: peering-overlap
+        followUp:
+          prompt: 'Can two peered VPCs have overlapping CIDR blocks?'
+          options:
+            - 'No, peering rejects overlaps'
+            - 'Yes, NAT resolves them'
+          correct: 0
+      - text: 'A Transit Gateway with every customer attached'
+        misconceptionTag: tgw-too-broad
+        followUp:
+          prompt: 'Does TGW expose one service, or route whole networks together?'
+          options:
+            - 'It routes whole networks'
+            - 'It exposes one service'
+          correct: 0
+      - text: 'An NLB-backed PrivateLink endpoint service'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'A customer says: "PrivateLink is one-way; we also need you to call back into our VPC." What is the honest answer?'
+      options:
+        - 'Consumers start connections; callbacks need a second endpoint in reverse'
+        - 'PrivateLink is bidirectional, so the provider can already initiate calls'
+      correct: 0
+      explanation: 'PrivateLink only lets the consumer initiate connections to the provider NLB. A callback path needs the customer to publish their own endpoint service, or a different channel.'
+    microExplanation: 'PrivateLink puts an ENI for one service inside each consumer VPC, so CIDRs can overlap and nothing else is reachable. Peering and TGW join networks, which is too broad and breaks on overlaps.'
+
+  # --- route53-dns ---
+  - id: dns-1
+    subskill: route53-dns
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A failover record has TTL 3,600 s. The primary health check fails at 12:00 and Route 53 starts answering with the secondary within a minute. When do most clients reach the secondary?'
+    options:
+      - text: 'Within a minute, once the health check fails over'
+        misconceptionTag: ignores-ttl
+        followUp:
+          prompt: 'Do resolvers ask Route 53 again before their cached answer expires?'
+          options:
+            - 'No, they serve the cache until TTL ends'
+            - 'Yes, every request goes back to Route 53'
+          correct: 0
+      - text: 'Up to an hour later, as cached answers expire'
+      - text: 'Never, because failover needs a manual flip'
+        misconceptionTag: manual-failover
+        followUp:
+          prompt: 'What does a health check attached to a failover record do?'
+          options:
+            - 'Switches the answer automatically'
+            - 'Only sends an alarm'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone proposes TTL 5 s everywhere for fast failover. What is the catch?'
+      options:
+        - 'More queries cost more, and some resolvers ignore low TTLs anyway'
+        - 'Route 53 rejects any TTL below 60 seconds on record sets'
+      correct: 0
+      explanation: 'Route 53 accepts low TTLs, but every query is billed (Alias to AWS targets is free) and some resolvers and clients clamp TTLs. For sub-minute failover that ignores DNS caches, Global Accelerator is the better tool.'
+    microExplanation: 'Route 53 changes its answer quickly, but resolvers keep the old one until the TTL runs out. Failover time is roughly health-check detection plus TTL, so set 60 s on failover records.'
+
+  - id: dns-2
+    subskill: route53-dns
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'EU law says EU users must be served from eu-west-1 even if us-east-1 is faster for some of them. Which routing policy enforces that?'
+    options:
+      - text: 'Latency-based routing to the closest region'
+        misconceptionTag: latency-for-compliance
+        followUp:
+          prompt: 'Could latency routing send a French user to us-east-1?'
+          options:
+            - 'Yes, if measured latency is lower there'
+            - 'No, it always respects borders'
+          correct: 0
+      - text: 'Geolocation routing keyed on the user country'
+      - text: 'Weighted routing at 100% to the EU region'
+        misconceptionTag: weighted-global
+        followUp:
+          prompt: 'Does a weighted record set know where the user is?'
+          options:
+            - 'No, weights apply to everyone'
+            - 'Yes, weights follow geography'
+          correct: 0
+    correct: 1
+    microExplanation: 'Geolocation answers by where the query comes from, which is what compliance needs. Latency routing optimises speed and may cross borders; always add a default record for unmatched locations.'
+
+  # --- elb-selection ---
+  - id: elb-1
+    subskill: elb-selection
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A payments partner requires two fixed IP addresses to allow-list, end-to-end TLS with your own certs on the instances, and raw TCP. Which load balancer?'
+    options:
+      - text: 'ALB with HTTPS listeners and host rules'
+        misconceptionTag: alb-static-ip
+        followUp:
+          prompt: 'Does an ALB give you a stable IP per AZ to allow-list?'
+          options:
+            - 'No, its IPs change over time'
+            - 'Yes, one Elastic IP per AZ'
+          correct: 0
+      - text: 'NLB with TCP listeners and Elastic IPs'
+      - text: 'GWLB in front of an appliance fleet'
+        misconceptionTag: gwlb-misuse
+        followUp:
+          prompt: 'GWLB is designed to insert what into the traffic path?'
+          options:
+            - 'Firewalls and inspection appliances'
+            - 'Public application front ends'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Later the team wants path-based routing too. Someone says "swap the NLB for an ALB". What keeps both needs?'
+      options:
+        - 'Put an ALB as the NLB target to keep static IPs and gain L7 rules'
+        - 'Enable path-based rules directly on the NLB TCP listener instead'
+      correct: 0
+      explanation: 'NLB cannot read HTTP paths. An ALB-type target group behind an NLB keeps the fixed IPs while the ALB does layer-7 routing, at the cost of TLS ending at the ALB.'
+    microExplanation: 'NLB is the only ELB with a static IP (or Elastic IP) per AZ and TCP passthrough, so TLS can stay end-to-end. ALB IPs drift and it terminates HTTP itself.'
+
+  - id: elb-2
+    subskill: elb-selection
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'An NLB spans AZ a (2 targets) and AZ b (8 targets) with cross-zone load balancing off. DNS splits clients evenly across the two AZ nodes. What load does each AZ-a target get?'
+    options:
+      - text: 'About 10% of traffic, like every other target'
+        misconceptionTag: assumes-cross-zone
+        followUp:
+          prompt: 'With cross-zone off, can the AZ-a node send traffic to AZ-b targets?'
+          options:
+            - 'No, only to targets in its own AZ'
+            - 'Yes, to any healthy target'
+          correct: 0
+      - text: 'About 25% of traffic, so they run 4× hotter'
+      - text: 'Zero, since NLB prefers the larger AZ by default'
+        misconceptionTag: weighted-by-size
+        followUp:
+          prompt: 'Does DNS stop returning the AZ-a node IP because it has fewer targets?'
+          options:
+            - 'No, it keeps getting its share'
+            - 'Yes, it is removed'
+          correct: 0
+    correct: 1
+    microExplanation: 'Without cross-zone, each AZ node gets ~50% and splits it among its own targets: 50% / 2 = 25% each in AZ a vs 50% / 8 ≈ 6% in AZ b. Keep AZs balanced or enable cross-zone (ALB has it on; NLB charges inter-AZ data).'
+
+  # --- edge-cloudfront-ga ---
+  - id: edge-1
+    subskill: edge-cloudfront-ga
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'A product-image distribution forwards all query strings, all cookies and the Authorization header to the origin. The cache hit ratio is 4%. What is the main flaw?'
+    options:
+      - text: 'The TTL is too short; raise it to one year'
+        misconceptionTag: ttl-not-key
+        followUp:
+          prompt: 'If every request has a unique cookie, does a long TTL create hits?'
+          options:
+            - 'No, each key is still unique'
+            - 'Yes, TTL fixes it'
+          correct: 0
+      - text: 'The cache key holds values unique to each user'
+      - text: 'CloudFront cannot cache images from S3 origins'
+        misconceptionTag: s3-uncacheable
+        followUp:
+          prompt: 'Is static content from S3 the classic CloudFront use case?'
+          options:
+            - 'Yes, it is'
+            - 'No, it is not'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Product says one image variant per device width is needed. Does that force cookies into the key?'
+      options:
+        - 'No, normalise to a few width buckets in a CloudFront Function'
+        - 'Yes, the width can only be read from a session cookie key'
+      correct: 0
+      explanation: 'A CloudFront Function can map the request to a small set of variants (for example w=320/640/1280) and key only on that, keeping hits high while serving the right size.'
+    microExplanation: 'Every value in the cache key splits the cache. Forward only what changes the response (often a few query params) using a cache policy; send other headers to the origin with an origin request policy instead.'
+
+  - id: edge-2
+    subskill: edge-cloudfront-ga
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A trading API serves uncacheable POSTs over TCP to users in Asia, with origins in us-east-1 and eu-west-1. The goal is lower jitter and sub-minute regional failover. Which edge service fits best?'
+    options:
+      - text: 'CloudFront with caching disabled on the API'
+        misconceptionTag: cdn-for-dynamic
+        followUp:
+          prompt: 'Is CloudFront origin failover driven by fast endpoint health, or per-request error codes?'
+          options:
+            - 'Per-request error codes'
+            - 'Fast endpoint health'
+          correct: 0
+      - text: 'Global Accelerator with endpoint health checks'
+      - text: 'Route 53 latency routing with a TTL of 60 s'
+        misconceptionTag: dns-failover-speed
+        followUp:
+          prompt: 'Does DNS routing move traffic onto the AWS backbone?'
+          options:
+            - 'No, it rides the public internet'
+            - 'Yes, it does'
+          correct: 0
+    correct: 1
+    microExplanation: 'Global Accelerator enters the AWS backbone at the nearest edge via anycast IPs and shifts traffic between regions on health in seconds, without waiting for DNS caches. CloudFront helps most when responses are cacheable or HTTP-specific.'
+
+  - id: edge-3
+    subskill: edge-cloudfront-ga
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'Why use Origin Access Control on a CloudFront distribution in front of a private S3 bucket?'
+    options:
+      - text: 'It caches S3 objects longer than the bucket TTL'
+        misconceptionTag: oac-caching
+        followUp:
+          prompt: 'Is OAC about caching or about who may read the bucket?'
+          options:
+            - 'Who may read the bucket'
+            - 'How long objects are cached'
+          correct: 0
+      - text: 'Only CloudFront can read the bucket, not the public'
+      - text: 'It encrypts the objects at rest with a CloudFront key'
+        misconceptionTag: oac-encryption
+        followUp:
+          prompt: 'Does OAC replace S3 server-side encryption?'
+          options:
+            - 'No, it signs requests to S3'
+            - 'Yes, it encrypts the objects'
+          correct: 0
+    correct: 1
+    microExplanation: 'OAC makes CloudFront sign origin requests, and the bucket policy allows only that distribution. The bucket stays private, so users cannot bypass the CDN, WAF or signed URLs.'
+
+teachIt:
+  vpc-subnets-routing:
+    prompt: 'Explain how to design subnets and egress for a three-AZ VPC that hosts a public web tier and private app and database tiers.'
+    rubric:
+      - 'Public subnets route 0.0.0.0/0 to an IGW; private ones to a NAT'
+      - 'One NAT Gateway per AZ, each private route table using its own AZ'
+      - 'Security Groups are stateful; NACLs are stateless and need ephemeral ports'
+      - 'Size CIDRs for growth, remembering 5 reserved IPs per subnet'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Each AZ gets its own NAT so an AZ outage only affects that AZ'
+        - 'A single NAT Gateway is fine because NAT Gateways are regional'
+        - 'NACL rules must allow return traffic on ephemeral ports'
+      correct: 1
+      explanation: 'NAT Gateways are zonal. One shared NAT is a single AZ point of failure and adds cross-AZ data charges.'
+  vpc-connectivity:
+    prompt: 'Explain when you would choose VPC Peering, Transit Gateway, PrivateLink or a Gateway Endpoint.'
+    rubric:
+      - 'Peering is 1:1, non-transitive and needs non-overlapping CIDRs'
+      - 'Transit Gateway is a hub for many VPCs and on-prem, billed per GB'
+      - 'PrivateLink exposes one service, tolerates overlapping CIDRs'
+      - 'Gateway Endpoints for S3/DynamoDB are free and skip NAT charges'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'PrivateLink lets consumers reach one service even with overlapping CIDRs'
+        - 'With A-B and B-C peering, A can reach C through B with no extra setup'
+        - 'An S3 Gateway Endpoint removes NAT per-GB charges for S3 traffic'
+      correct: 1
+      explanation: 'Peering is not transitive. A needs its own peering with C or a Transit Gateway.'
+  route53-dns:
+    prompt: 'Explain how Route 53 routing policies and health checks combine to achieve regional failover, and what limits its speed.'
+    rubric:
+      - 'Alias records serve the zone apex and AWS targets'
+      - 'Failover/latency records use health checks to drop bad endpoints'
+      - 'Cached answers persist until TTL expires, bounding failover time'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Geolocation routing suits data-residency rules better than latency routing'
+        - 'Once a health check fails, every client switches within seconds'
+        - 'A CNAME cannot sit at the zone apex, so use an Alias record'
+      correct: 1
+      explanation: 'Resolvers and clients keep the old answer until the TTL expires, so failover takes detection time plus TTL.'
+  elb-selection:
+    prompt: 'Explain how you choose between ALB, NLB and GWLB, including the effect of cross-zone load balancing.'
+    rubric:
+      - 'ALB for HTTP features: path/host rules, gRPC, WebSockets, WAF'
+      - 'NLB for TCP/UDP, static IPs, TLS passthrough, PrivateLink'
+      - 'GWLB for inline security appliances'
+      - 'Without cross-zone, uneven targets per AZ get uneven load'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'NLB gives a static IP per AZ, which partners can allow-list'
+        - 'ALB can route by URL path and host header'
+        - 'NLB can route /api and /static to different target groups'
+      correct: 2
+      explanation: 'NLB works at layer 4 and never parses HTTP paths. Path routing needs an ALB.'
+  edge-cloudfront-ga:
+    prompt: 'Explain when CloudFront is the right edge service and when Global Accelerator is better.'
+    rubric:
+      - 'CloudFront caches HTTP content at the edge by a designed cache key'
+      - 'OAC keeps S3 origins private behind CloudFront'
+      - 'Global Accelerator gives anycast static IPs over the AWS backbone'
+      - 'GA suits TCP/UDP, non-cacheable traffic and fast regional failover'
+    flawCheck:
+      prompt: 'Which explanation contains a flaw?'
+      options:
+        - 'Global Accelerator caches responses at edge locations like a CDN'
+        - 'Adding cookies to the cache key lowers the cache hit ratio'
+        - 'Global Accelerator can carry UDP game traffic to regional NLBs'
+      correct: 0
+      explanation: 'Global Accelerator caches nothing; it is a network-layer path optimiser with static IPs.'
+
+capstone:
+  title: 'Taking a fintech API global on AWS'
+  scenario: 'Day 0: a fintech runs one VPC in us-east-1 with an API behind an ALB and private workers that pull large reports from S3. Day N: it must serve Asian clients with low jitter, give banks fixed IPs to allow-list, and survive a regional outage.'
+  subskills: [vpc-subnets-routing, vpc-connectivity, elb-selection, edge-cloudfront-ga]
+  stages:
+    - type: numeric
+      prompt: 'Day 1: workers pull 20 TB a month from S3 through one NAT Gateway at $0.045 per GB. How many dollars a month does an S3 Gateway Endpoint save? (1 TB = 1,000 GB.)'
+      answer: 900
+      unit: 'USD/month'
+      tolerance: 0.05
+      explanation: '20,000 GB × $0.045 = $900. The Gateway Endpoint is free and routes S3 traffic around the NAT.'
+    - type: choice
+      prompt: 'Day 30: banks demand fixed IPs and the API needs fast failover to eu-west-1. What do you put in front?'
+      options:
+        - 'Global Accelerator to an NLB in each region'
+        - 'Route 53 weighted records to regional ALBs'
+        - 'A larger ALB with an extra listener in us-east-1'
+        - 'CloudFront with caching disabled for all paths'
+      correct: 0
+      explanation: 'GA provides two static anycast IPs to allow-list and moves traffic between regions on health in seconds, without DNS TTL lag.'
+    - type: choice
+      prompt: 'Day 90: an AZ outage in us-east-1a broke outbound calls from every AZ. What is the fix?'
+      options:
+        - 'Move every private subnet into the 1b Availability Zone'
+        - 'Add an IGW route to the private subnet route tables'
+        - 'One NAT per AZ, each route table using its own'
+        - 'Swap the NAT Gateway for a VPC Peering connection'
+      correct: 2
+      explanation: 'NAT Gateways are zonal. One per AZ with matching route tables keeps an AZ failure contained.'

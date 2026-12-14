@@ -1,0 +1,242 @@
+id: ch-11
+title: AWS Compute Services
+recap:
+  - title: Spot is cheap capacity with a two-minute fuse
+    summary: Spot saves up to 90% but gives a two-minute interruption notice, so diversify instance types with capacity-optimized allocation and checkpoint or drain on the signal.
+  - title: Placement groups trade blast radius for locality
+    summary: Cluster packs one AZ for low latency, Partition isolates racks for HDFS or Kafka, and Spread caps you at seven instances per AZ to keep each on distinct hardware.
+  - title: Reactive scaling is always late
+    summary: Target tracking reacts after metrics move and instances still need warm-up, so predictable peaks need scheduled or predictive scaling and warm pools.
+  - title: Lambda concurrency is RPS times duration
+    summary: Reserved concurrency caps and isolates a function by carving from the account pool, while provisioned concurrency keeps environments warm for p99 latency and bills continuously.
+  - title: Fargate removes nodes, not constraints
+    summary: Fargate bills per vCPU-second with no hosts to patch, but it has no GPUs, no privileged DaemonSets and slower task starts than a warm EC2-backed cluster.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Spot fleet wiped mid-batch
+    scenarioContext: >
+      A rendering farm runs 400 c5.4xlarge Spot instances using lowest-price allocation. Twice a week most of the fleet is reclaimed at once and jobs restart from zero.
+    prompt: Which change most reduces mass interruptions?
+    options:
+      - Raise the Spot max price to the On-Demand price for the c5.4xlarge
+      - Diversify across many instance types with capacity-optimized allocation
+      - Pin the fleet to one AZ so all the instances share a single capacity pool
+      - Switch to Spot Blocks so each job reserves a fixed six-hour window
+    correct: 1
+    explanation: >
+      Lowest-price concentrates the fleet in one pool, so one reclaim hits everyone; capacity-optimized spreads across the deepest pools. Max price no longer drives interruptions, which follow capacity, and Spot Blocks are retired.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: What should a Spot worker do when the interruption notice arrives?
+    options:
+      - Request a replacement Spot instance from inside the handler code
+      - Ignore it, since the ASG replaces the instance after termination
+      - Hibernate the instance so memory is restored on the same host later
+      - Checkpoint state and deregister from the load balancer within 2 min
+    correct: 3
+    explanation: >
+      The two-minute notice exists to drain connections and persist progress before the instance disappears. Relying on the ASG alone loses in-flight work, and hibernation does not guarantee a return to the same capacity.
+
+  - id: q03
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Ninth instance fails to launch
+    scenarioContext: >
+      A team puts eight ZooKeeper nodes in a Spread placement group in one AZ. The eighth launch fails with an error.
+    prompt: Why did the launch fail?
+    options:
+      - Spread groups require instances of a single type and size only
+      - The AZ ran out of capacity for that instance family at the time
+      - Spread groups allow at most seven running instances per AZ
+      - Spread groups need a dedicated host reservation beyond six nodes
+    correct: 2
+    explanation: >
+      Spread placement guarantees distinct racks but caps at seven instances per AZ per group. Use more AZs or a Partition group when you need more nodes with rack-level isolation.
+
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: Which placement group best fits a 60-node HDFS cluster that is rack-aware?
+    options:
+      - Partition, mapping each HDFS rack to a separate partition
+      - Cluster, to minimize latency between all of the data nodes
+      - Spread, so that every data node lands on distinct hardware
+      - No group, relying on random spread to provide rack diversity
+    correct: 0
+    explanation: >
+      Partition groups expose partition numbers as rack identity, so HDFS can place replicas on separate failure domains at scale. Spread caps at seven per AZ, and Cluster puts every node in one blast radius.
+
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Morning login spike drops requests
+    scenarioContext: >
+      Traffic jumps 6x at 09:00 every weekday. Target tracking on 50% CPU adds instances, but each needs 4 minutes to boot and warm caches, so the first minutes return 5xx errors.
+    prompt: What is the best fix?
+    options:
+      - Lower the target CPU to 20% so that scaling starts much, much earlier
+      - Add scheduled scaling before 09:00 with a warm pool of instances
+      - Use step scaling with a larger step when CPU exceeds 80 percent
+      - Shorten the health check grace period so instances enter faster
+    correct: 1
+    explanation: >
+      A known daily peak calls for capacity in place before it arrives, and warm pools cut boot time. A lower CPU target overprovisions all day and still reacts after the spike.
+
+  - id: q06
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      An API Lambda handles 1,200 requests/s with an average duration of 250 ms. How many concurrent executions does it need at steady state?
+    answer: 300
+    unit: executions
+    tolerance: 0
+    explanation: >
+      Concurrency = RPS x average duration in seconds = 1,200 x 0.25 = 300. If duration doubles during a slow downstream, concurrency doubles too, which is how throttles appear.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Reserved concurrency starves others
+    scenarioContext: >
+      The account limit is 1,000. A team sets reserved concurrency of 900 on a batch function to protect it. Next day, the checkout API throttles.
+    prompt: Why did checkout throttle?
+    options:
+      - Reserved concurrency bills continuously, so the account hit its spend cap today
+      - The batch function burst above 900 and borrowed the shared pool
+      - Checkout environments were evicted to make room for the batch function
+      - Reserved concurrency leaves only 100 in the pool for every other function
+    correct: 3
+    explanation: >
+      Reserved concurrency both caps a function and removes that amount from the unreserved pool, so all other functions share what remains. It does not bill while idle; that is provisioned concurrency.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: A Java API on Lambda has 3 s cold starts at p99. What targets that specifically?
+    options:
+      - Reserved concurrency set to the observed peak concurrency of the function
+      - Raise memory to 10 GB so initialization gets the maximum vCPUs
+      - Provisioned concurrency sized to baseline traffic, with scheduling
+      - A CloudWatch rule that pings the function every five minutes
+    correct: 2
+    explanation: >
+      Provisioned concurrency keeps initialized environments ready, eliminating cold starts for that capacity at a continuous cost. Reserved concurrency only caps scaling, and warm-up pings keep one environment warm, not many.
+
+  - id: q09
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Report export returns 413
+    scenarioContext: >
+      An API Gateway to Lambda endpoint returns CSV exports. Small reports work, but large ones fail even though the function finishes in 40 seconds.
+    prompt: What is the likely limit and fix?
+    options:
+      - The 6 MB sync payload cap; write to S3 and return a presigned URL
+      - The 29 s integration timeout; raise it to 15 minutes in API Gateway
+      - Lambda memory exhaustion; raise memory to 10 GB to hold the file
+      - The 256 KB async payload cap; switch the API to synchronous calls
+    correct: 0
+    explanation: >
+      Synchronous Lambda responses cap at 6 MB, so large exports must go to S3 with a presigned download link. Raising memory does not change the response size cap.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: One bad record blocks a batch
+    scenarioContext: >
+      A Lambda consumes SQS in batches of 10. One poison message makes the handler throw, so all 10 messages return to the queue and get reprocessed repeatedly.
+    prompt: What is the cleanest fix?
+    options:
+      - Set the batch size to 1 so each failure affects just one message
+      - Enable ReportBatchItemFailures and return only the failed message IDs
+      - Catch every error and return success so the whole batch is always deleted
+      - Add an async on-failure destination to capture the failed records
+    correct: 1
+    explanation: >
+      ReportBatchItemFailures lets the function delete successes and retry only failures, while the queue's DLQ catches the poison message. Batch size 1 works but slashes throughput, and async destinations do not apply to SQS event-source mappings.
+
+  - id: q11
+    kind: mcq
+    difficulty: standard
+    prompt: An S3-triggered async Lambda fails on a malformed file. What happens by default?
+    options:
+      - It retries until the event is 14 days old, matching SQS max retention limits
+      - It never retries, so async invocations fail fast and log to CloudWatch
+      - S3 re-sends the notification every hour until the function succeeds
+      - It retries twice, then drops the event unless a DLQ or destination exists
+    correct: 3
+    explanation: >
+      Async invocations retry twice with backoff and then discard the event unless an on-failure destination or DLQ is configured. That is why async pipelines need destinations to avoid silent data loss.
+
+  - id: q12
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: GPU inference on Fargate
+    scenarioContext: >
+      A team wants to move a GPU inference service and its node-level log agent DaemonSet from EC2 to EKS on Fargate to stop patching nodes.
+    prompt: What blocks this plan?
+    options:
+      - Fargate pods cannot be fronted by an ALB through the controller
+      - EKS on Fargate requires one dedicated cluster per namespace
+      - Fargate lacks GPU support and cannot run privileged DaemonSets
+      - Fargate tasks are capped at 4 vCPU, too small for inference
+    correct: 2
+    explanation: >
+      Fargate does not offer GPUs and disallows DaemonSets and privileged containers, so both workloads need EC2 node groups. Fargate supports up to 16 vCPU and works behind ALB.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: Which job should not run on Lambda even though it is event-driven?
+    options:
+      - A 25-minute video transcode triggered by an S3 upload event
+      - A thumbnail resize that needs 3 GB memory and runs 8 seconds
+      - A webhook that receives 50 requests per second in bursts
+      - A nightly cleanup that deletes 10,000 expired DynamoDB items
+    correct: 0
+    explanation: >
+      Lambda's hard 15-minute timeout rules out a 25-minute transcode; use Fargate, Batch or MediaConvert. The others fit memory, duration and concurrency limits comfortably.
+
+  - id: q14
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Provisioned concurrency must cover p95 traffic of 800 RPS with 150 ms average duration and 25% headroom. How many provisioned environments should you configure?
+    answer: 150
+    unit: environments
+    tolerance: 0
+    explanation: >
+      Base concurrency = 800 x 0.15 = 120. Adding 25% headroom gives 120 x 1.25 = 150. Requests beyond that spill to on-demand environments with cold starts.
+
+  - id: q15
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: API bill explodes at scale
+    scenarioContext: >
+      A public API on API Gateway REST plus Lambda grows to 30,000 RPS of steady traffic and the per-request gateway bill now exceeds compute.
+    prompt: What is the strongest cost lever?
+    options:
+      - Enable REST API caching to cut the number of billed requests
+      - Move to HTTP API, or ALB to Lambda for steady high-volume paths
+      - Switch the REST API to an edge-optimized endpoint type instead
+      - Raise Lambda memory so each request finishes and bills faster
+    correct: 1
+    explanation: >
+      HTTP APIs cost a fraction of REST APIs per million requests, and an ALB bills per LCU, which wins at steady high RPS. REST caching still bills each request and adds per-hour cache charges.
+
+  - id: q16
+    kind: mcq
+    difficulty: standard
+    prompt: ECS versus EKS for a five-service team with no Kubernetes skills. Which is right?
+    options:
+      - EKS, because only EKS supports service discovery and rolling deploys
+      - EKS on Fargate, which removes all Kubernetes operational overhead
+      - ECS on EC2 only, since ECS on Fargate cannot run with an ALB
+      - ECS, since it has no control-plane fee and fewer moving parts
+    correct: 3
+    explanation: >
+      ECS integrates natively with IAM and ALB and has no cluster fee, so it suits small teams. EKS on Fargate removes nodes, but you still operate Kubernetes manifests, RBAC and upgrades.

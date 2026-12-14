@@ -1,0 +1,303 @@
+id: dd-preventing-overselling
+title: Flash Sales, Inventory & Preventing Overselling
+recap:
+  - title: Read-then-write oversells under concurrency
+    summary: Two read-committed transactions can both read stock = 1, both pass the check, and both decrement. The invariant must live inside one atomic statement or lock, never split across a read in the app and a later write.
+  - title: The conditional decrement is the default
+    summary: UPDATE inventory SET available = available - 1 WHERE sku_id = ? AND available >= 1 checks and decrements atomically; zero rows affected means sold out. It beats optimistic version retries, which collapse into retry storms when thousands of buyers hit one hot row.
+  - title: Stripe a hot SKU across sub-rows
+    summary: One row serializes every buyer behind a single lock. Splitting 10,000 units into N bucket rows and picking a random bucket (falling back to others when one is empty) multiplies write throughput by about N while still never going below zero.
+  - title: Reserve with a TTL, then confirm
+    summary: A checkout first creates a hold with expires_at, confirms it when payment succeeds, and releases it on expiry, lazily at read time plus a sweeper job. Redis DECR or a Lua script can pre-gate demand, but the durable DB ledger stays the source of truth and is reconciled after a Redis restart.
+  - title: Shape the spike before it reaches checkout
+    summary: Drops at 00:00 local time or UTC synchronize millions of clients into a 20× burst. A virtual waiting room at the edge admits users at a rate the checkout DB can absorb, while staggered activation and pre-warmed capacity flatten what is left.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why does "SELECT stock; if stock > 0 then UPDATE stock = stock - 1" oversell under load?
+    options:
+      - Read committed lets two transactions see stock = 1 and both decrement it
+      - The SELECT takes a shared lock that blocks the UPDATE until it times out
+      - The UPDATE runs before the SELECT because the optimizer reorders them
+      - Autocommit flushes the UPDATE to a replica before the primary applies it
+    correct: 0
+    explanation: >
+      Under read committed, a plain SELECT takes no lock, so two buyers both read 1, both
+      pass the app-side check, and both write. The fix is to make the check part of the
+      write. Shared locks would cause blocking, not overselling, and the optimizer never
+      reorders separate statements.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: 10,000 buyers, one SKU
+    scenarioContext: >
+      A limited sneaker drop has 500 pairs in one inventory row. The team uses optimistic
+      concurrency: read version, then UPDATE ... WHERE version = ?, retrying on conflict.
+      At 10,000 concurrent buyers, checkout p99 exceeds 30 s and the DB CPU is pegged.
+    prompt: What is the best immediate change to the decrement path?
+    options:
+      - Add exponential backoff with jitter to the optimistic version retries
+      - Cache the version number in Redis so reads skip the database entirely
+      - Wrap the read and write in SERIALIZABLE so conflicts abort earlier
+      - Use one conditional UPDATE with available >= 1 in the WHERE clause
+    correct: 3
+    explanation: >
+      With one hot row, nearly every optimistic attempt loses the race and retries, so work
+      grows with contention. A conditional decrement never conflicts on a stale read: the
+      row lock queues writers and each either succeeds or sees zero rows. Backoff slows the
+      storm but still wastes most attempts.
+
+  - id: q03
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A hot SKU must sustain 5,000 checkout decrements per second. Each inventory row can
+      handle about 200 locked updates per second. How many striped bucket rows are needed?
+    answer: 25
+    unit: rows
+    tolerance: 0
+    explanation: >
+      5,000 / 200 = 25 rows. Each bucket holds a slice of the stock and buyers pick a random
+      bucket, so lock contention divides by 25. Add headroom for uneven picks and fall back
+      to other buckets when one hits zero so the SKU is not reported sold out early.
+
+  - id: q04
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Sold out with stock left
+    scenarioContext: >
+      10,000 units are striped across 100 rows of 100. Late in the sale, a buyer's random
+      bucket returns zero rows affected and the API shows "sold out," though 40 units
+      remain in other buckets.
+    prompt: What should the decrement path do when its chosen bucket is empty?
+    options:
+      - Rebalance all 100 buckets in one transaction before every single decrement
+      - Return sold out, since one empty bucket means the rest will empty soon
+      - Retry other buckets at random; report sold out only when all are empty
+      - Lock the parent SKU row and recount the buckets before every single sale
+    correct: 2
+    explanation: >
+      Striping trades a single total for parallelism, so an empty bucket only says that
+      slice is gone. Probing other buckets (or a cached nonzero-bucket set) finds the last
+      units. Rebalancing or locking the parent row on every sale reintroduces the single
+      hot lock that striping removed.
+
+  - id: q05
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Seats held forever
+    scenarioContext: >
+      A ticketing site decrements seats when a user enters checkout. Many users abandon
+      payment, and a popular show displays "sold out" while 30% of seats are unpaid.
+    prompt: Which design releases abandoned seats correctly?
+    options:
+      - Decrement only after payment succeeds so no seat is held during checkout
+      - Restock seats from a nightly batch that compares orders against payments
+      - Let users hold seats indefinitely but cap holds at four seats per account
+      - Create holds with expires_at, confirm on payment, sweep and lazily expire
+    correct: 3
+    explanation: >
+      A two-phase hold reserves the seat for a few minutes, payment confirms it, and expired
+      holds are freed both lazily on read and by a sweeper. Decrementing after payment lets
+      two buyers pay for one seat, and a nightly batch leaves the show falsely sold out for
+      hours.
+
+  - id: q06
+    kind: mcq
+    difficulty: hard
+    prompt: When is SELECT ... FOR UPDATE a better fit than a single conditional UPDATE?
+    options:
+      - When the decrement is one column and the check is available >= 1
+      - When checkout must read several rows and decide before writing any
+      - When contention on a single hot SKU is the main performance problem
+      - When the database runs at read committed and replicas serve reads
+    correct: 1
+    explanation: >
+      A pessimistic row lock suits multi-step logic, such as a bundle that must check
+      three SKUs and a coupon before committing. For a single-column check, the conditional
+      UPDATE is simpler and holds the lock for less time; FOR UPDATE on a hot row makes
+      contention worse because the lock spans app round trips.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Redis gate in front of the DB
+    scenarioContext: >
+      A flash sale pre-loads stock:sku42 = 1,000 in Redis. A Lua script checks and
+      decrements it, and winners are written asynchronously to the order DB.
+    prompt: What must the design add to stay correct?
+    options:
+      - Set Redis maxmemory-policy to allkeys-lru so the stock key always stays hot
+      - Read stock from a Redis replica so the gate scales beyond one primary
+      - Make the DB ledger authoritative with idempotent writes and reconciliation
+      - Replace the Lua script with GET then DECR to cut server-side CPU time
+    correct: 2
+    explanation: >
+      Redis is a fast admission gate, but an async write can fail and Redis can lose acked
+      decrements on failover. The order DB must remain the source of truth, writes must be
+      idempotent per order, and a reconciler must correct drift. GET then DECR reopens the
+      race, and LRU could evict the stock key.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Redis restarts mid-sale
+    scenarioContext: >
+      Ten minutes into a sale using a Redis stock gate, the Redis primary restarts and
+      comes back empty. The DB shows 620 confirmed orders out of 1,000 units.
+    prompt: How should the gate recover without overselling?
+    options:
+      - Reload stock as 1,000 from the product catalog and resume the sale
+      - Rebuild stock from the DB as units minus confirmed and active holds
+      - Keep the gate offline and let every request go straight to the DB
+      - Restore the last hourly RDB snapshot and resume from that count
+    correct: 1
+    explanation: >
+      The durable ledger knows what is sold and what is held, so recomputing 1,000 minus
+      confirmed orders minus live holds gives a safe count. Reloading 1,000 would sell 620
+      units twice, a stale snapshot overstates stock, and sending all traffic to the DB
+      removes the protection the gate exists for.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: What is the main job of a virtual waiting room in front of a flash-sale checkout?
+    options:
+      - Cache product pages at the edge so origin servers see fewer page reads
+      - Block bots at the edge using CAPTCHA before they reach the product page
+      - Admit users at a rate the checkout tier can sustain via signed tokens
+      - Hold inventory in a queue so the database never handles a decrement
+    correct: 2
+    explanation: >
+      A waiting room issues signed, time-limited admission tokens at a fixed drain rate,
+      validated at CloudFront or the edge, so checkout sees a steady load instead of the
+      raw spike. Caching and bot checks help, but neither caps the write rate hitting the
+      inventory DB.
+
+  - id: q10
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A waiting room holds 300,000 users and admits them at 1,500 per second. Ignoring
+      abandonment, how many minutes does it take to drain the whole queue?
+    answer: 3.33
+    unit: min
+    tolerance: 0.05
+    explanation: >
+      300,000 / 1,500 = 200 s, which is about 3.33 minutes. The drain rate should be set from
+      the checkout tier's measured capacity, and the waiting page should show this estimate
+      so users do not refresh and re-enter at the back of the line.
+
+  - id: q11
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: The global midnight drop
+    scenarioContext: >
+      A retailer launches a sale at 00:00 local time in every country. Each launch
+      produces a 20× spike in that region, and the shared inventory service in us-east-1
+      falls over at the European and US midnights.
+    prompt: What reduces the risk most without moving the advertised launch time?
+    options:
+      - Pre-warm capacity and admit through a waiting room with jittered activation
+      - Autoscale the inventory service on CPU with a five-minute cooldown period
+      - Move the sale to 00:00 UTC everywhere so there is a single global spike
+      - Ask CDN edges to retry failed checkout calls until the inventory recovers
+    correct: 0
+    explanation: >
+      The spike is known in advance, so capacity should be scaled before midnight and
+      admission smoothed with a waiting room and small per-user jitter. Reactive CPU
+      autoscaling arrives minutes late, a single UTC launch stacks every region into one
+      bigger peak, and edge retries amplify the overload.
+
+  - id: q12
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A store averages 2,000 checkout requests per second over the day. At a midnight drop,
+      1.2 million requests arrive in the first 30 seconds. What is the peak-to-average multiplier?
+    answer: 20
+    unit: ×
+    tolerance: 0
+    explanation: >
+      1,200,000 / 30 = 40,000 requests per second, and 40,000 / 2,000 = 20×. Capacity planned
+      for the daily average is off by more than an order of magnitude, which is why drops
+      need pre-scaling and admission control rather than reactive autoscaling.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Payment after the hold expired
+    scenarioContext: >
+      A user's 10-minute seat hold expires and the sweeper releases it; another buyer takes
+      the seat. Then the first user's payment webhook arrives successfully at minute 11.
+    prompt: How should confirmation handle this late payment?
+    options:
+      - Confirm the order anyway, since the first buyer started checkout earlier
+      - Confirm only if the hold is still active, otherwise refund or rebook it
+      - Cancel the second buyer's order and give the seat back to the first one
+      - Ignore the webhook so the payment provider retries it again in an hour
+    correct: 1
+    explanation: >
+      Confirmation must be a conditional transition from an active hold, so a late payment
+      on an expired hold fails cleanly and triggers an automatic refund or an offer of
+      another seat. Honouring it double-sells the seat, and cancelling the second buyer
+      breaks a confirmed order.
+
+  - id: q14
+    kind: mcq
+    difficulty: standard
+    prompt: Why should the stock check be enforced in the database and not only in the cart service?
+    options:
+      - Cart services run behind a load balancer that drops long transactions
+      - Databases cache rows per connection, so app-side checks always see stale data
+      - ORMs batch UPDATE calls, so app-side checks run after the actual write
+      - Any number of app instances can pass the same check before either writes
+    correct: 3
+    explanation: >
+      An app-side check is a read separated from the write, and every instance can pass it
+      concurrently. Only a constraint or conditional write in the store makes the invariant
+      atomic; a CHECK (available >= 0) constraint is a good last line of defence even with
+      a conditional UPDATE.
+
+  - id: q15
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Hold table cleanup
+    scenarioContext: >
+      Holds expire after 8 minutes. A sweeper runs every 5 minutes and releases expired
+      holds, but during a sale users see "sold out" while dozens of holds are already stale.
+    prompt: What closes the gap without running the sweeper every second?
+    options:
+      - Shorten the hold TTL to one minute so stale holds clear much sooner
+      - Run the sweeper on every app instance so the scan finishes much faster
+      - Delete the hold as soon as a user leaves the checkout page in a browser
+      - Count only holds with expires_at > now() when computing availability
+    correct: 3
+    explanation: >
+      Lazy expiry treats a hold past expires_at as free at read time, so availability is
+      correct immediately and the sweeper only tidies rows. A one-minute TTL is too short
+      to pay, browser unload events are unreliable, and parallel sweepers still leave a
+      gap between runs.
+
+  - id: q16
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Double-click checkout
+    scenarioContext: >
+      A buyer double-taps Pay on a slow mobile network. Two checkout requests each decrement
+      stock and create an order for a limit-one-per-customer item.
+    prompt: What prevents the duplicate order and the extra decrement?
+    options:
+      - Use a per-request idempotency key with a unique constraint on orders
+      - Disable the button in the client after the first tap so it fires once
+      - Rate limit checkout to one request per second for each user session
+      - Run a nightly job that finds duplicate orders and refunds the extras
+    correct: 0
+    explanation: >
+      An idempotency key stored under a unique constraint in the same transaction as the
+      decrement makes the second request return the first result. Disabling the button
+      helps but retries and other clients bypass it, and rate limits or nightly cleanup
+      act after stock was already wrongly taken.

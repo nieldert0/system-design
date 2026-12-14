@@ -1,0 +1,522 @@
+module: batch-and-stream-processing
+
+subskills:
+  - id: batch-mapreduce
+    title: Batch jobs, MapReduce and Spark
+    sectionAnchor: batch-mapreduce-and-its-successors
+    intro: 'Batch jobs run over bounded data: map emits key-value pairs, shuffle routes each key to one reducer, reduce combines them. Spark (on EMR or Glue) keeps the same model but plans the whole job and holds intermediate data in memory.'
+  - id: event-time-windows
+    title: Event time and windows
+    sectionAnchor: stream-state-time-and-windows
+    intro: 'Event time is when something happened; processing time is when the job sees it. Group by event time so replays and backlogs land in the right buckets, and cut the stream into tumbling, sliding or session windows.'
+  - id: watermarks-lateness
+    title: Watermarks and late data
+    sectionAnchor: watermarks-and-late-data
+    intro: 'A watermark is the job''s estimate that all events up to time T have arrived, often the max event time seen minus a fixed delay. A window fires when the watermark passes its end; allowed lateness keeps state a bit longer, and anything later goes to a side output.'
+  - id: exactly-once
+    title: Checkpoints and exactly-once
+    sectionAnchor: fault-tolerance-and-exactly-once
+    intro: 'Flink snapshots operator state together with source offsets, so a restore rewinds both and state counts each event once. End-to-end exactly-once also needs a transactional or idempotent sink; otherwise output is at-least-once.'
+  - id: architecture-choice
+    title: Batch vs stream, Lambda vs Kappa
+    sectionAnchor: lambda-and-kappa-architectures
+    intro: 'Choose by freshness: daily reports are batch, sub-minute actions are stream. Lambda runs both paths and doubles the logic; Kappa keeps raw events in a long-retention log (Kafka or Kinesis) and replays the stream job to recompute.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [architecture-choice]
+    prompt: 'Finance wants an exact count of yesterday''s orders by 6 a.m. Which approach fits best?'
+    options:
+      - 'A Flink job with one-second windows'
+      - 'A nightly Spark job over the raw files'
+      - 'A trigger on every order insert'
+      - 'A Kinesis consumer per product'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [event-time-windows]
+    prompt: 'A stream job was down for 10 minutes, then caught up. One minute''s chart now shows a huge spike. What went wrong?'
+    options:
+      - 'The job windowed by processing time'
+      - 'The Kafka topic lost messages on restart'
+      - 'The watermark delay was set too long'
+      - 'The sink wrote with idempotent upserts'
+    correct: 0
+  - id: diag-3
+    difficulty: standard
+    subskills: [batch-mapreduce]
+    prompt: 'Which MapReduce phase is usually the slowest, and why?'
+    options:
+      - 'Map, because it reads every input block'
+      - 'Reduce, because it sorts all of the output'
+      - 'Shuffle, because it moves data across the network'
+      - 'Commit, because it writes a final manifest'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [exactly-once]
+    prompt: 'A Flink job checkpoints state and Kafka offsets, then INSERTs counts into Postgres. After a crash, totals are too high. Why?'
+    options:
+      - 'Checkpoints do not include Kafka offsets'
+      - 'Replay re-sent rows to a non-idempotent sink'
+      - 'The watermark skipped late events on restart'
+      - 'Postgres rejected rows during the restart'
+    correct: 1
+
+probes:
+  # --- batch-mapreduce ---
+  - id: bm-1
+    subskill: batch-mapreduce
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why can MapReduce simply rerun a failed map task without corrupting the result?'
+    options:
+      - text: 'The input is immutable and map has no side effects'
+      - text: 'Each task writes a WAL that is replayed on failure'
+        misconceptionTag: wal-confusion
+        followUp:
+          prompt: 'Does a rerun need old progress, or can it start again from the same input?'
+          options:
+            - 'It starts again from the same input'
+            - 'It must replay its old progress'
+          correct: 0
+      - text: 'Reducers deduplicate whatever the maps emit'
+        misconceptionTag: reducer-dedup
+        followUp:
+          prompt: 'If a dead task''s output is discarded, is there anything to deduplicate?'
+          options:
+            - 'No, only one attempt''s output is kept'
+            - 'Yes, both attempts reach the reducer'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A map function also sends a welcome email per user. A task is rerun after a failure. What happens?'
+      options:
+        - 'Some users get the email twice'
+        - 'The framework rolls back the first emails'
+      correct: 0
+      explanation: 'Rerunning is safe only for side-effect-free functions. External effects inside a task repeat on every retry.'
+    microExplanation: 'Because the input never changes and map is a pure function, a rerun produces the same output. The framework keeps one attempt''s output and drops the dead one.'
+    referenceAnchor: batch-mapreduce-and-its-successors
+
+  - id: bm-2
+    subskill: batch-mapreduce
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: '2,000 GB of raw clicks sit in S3. An EMR Spark cluster has 50 workers, each scanning 1 GB/s. How many seconds does the scan take?'
+    answer: 40
+    unit: 'seconds'
+    tolerance: 0.1
+    misconceptions:
+      - min: 1900
+        max: 2100
+        tag: ignored-parallelism
+        followUp:
+          prompt: 'How many workers scan at the same time?'
+          options:
+            - '50, in parallel'
+            - 'One at a time'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Total throughput is workers × per-worker speed. What do you divide by it?'
+      options:
+        - 'The total data size'
+        - 'The number of files'
+      correct: 0
+    devilsAdvocate:
+      prompt: 'A teammate concludes "the job takes 40 seconds, so run it every minute instead of streaming." What is the catch?'
+      options:
+        - 'Each run rescans input and still mishandles late events'
+        - 'Spark cannot read the same S3 prefix twice'
+      correct: 0
+      explanation: 'Frequent batch runs pay start-up and reread costs and need their own rules for late arrivals. A stream job keeps state warm and handles lateness explicitly.'
+    microExplanation: '50 × 1 GB/s = 50 GB/s; 2,000 ÷ 50 = 40 seconds. Map-side combining keeps the shuffle small, so start-up and writing dominate the rest.'
+    referenceAnchor: batch-mapreduce-and-its-successors
+
+  # --- event-time-windows ---
+  - id: ew-1
+    subskill: event-time-windows
+    angle: apply
+    difficulty: easy
+    type: choice
+    prompt: 'You want to count how many users browse in bursts separated by 30 minutes of inactivity. Which window fits?'
+    options:
+      - text: 'Tumbling windows of 30 minutes'
+        misconceptionTag: tumbling-for-sessions
+        followUp:
+          prompt: 'Does a fixed 12:00–12:30 window follow each user''s gaps?'
+          options:
+            - 'No, it ignores the user''s activity'
+            - 'Yes, it adapts to each user'
+          correct: 0
+      - text: 'Sliding windows of 30 minutes every minute'
+        misconceptionTag: sliding-for-sessions
+        followUp:
+          prompt: 'Is a sliding window defined by the clock or by a gap in activity?'
+          options:
+            - 'By the clock'
+            - 'By a gap in activity'
+          correct: 0
+      - text: 'Session windows with a 30-minute gap'
+    correct: 2
+    microExplanation: 'Session windows close after a gap with no events, so each burst becomes one window. Tumbling and sliding windows follow the clock, not the user.'
+    referenceAnchor: stream-state-time-and-windows
+
+  - id: ew-2
+    subskill: event-time-windows
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A Kappa pipeline replays last week''s Kinesis data through a new job version. Which time should the windows use for results to match the live run?'
+    options:
+      - text: 'Processing time, since it is always increasing'
+        misconceptionTag: processing-time-replay
+        followUp:
+          prompt: 'During a replay, when does the job see last Monday''s events?'
+          options:
+            - 'Today, all within minutes'
+            - 'Last Monday, as they happened'
+          correct: 0
+      - text: 'Event time, stamped when each event happened'
+      - text: 'Ingestion time, when Kinesis stored each record'
+        misconceptionTag: ingestion-time
+        followUp:
+          prompt: 'Does ingestion time reflect a phone that uploaded an hour late?'
+          options:
+            - 'No, it shows the upload time'
+            - 'Yes, it shows when it happened'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone argues "processing time is simpler and fine for an alert on current error rate." Is that ever reasonable?'
+      options:
+        - 'Yes, when only freshness matters, not replay'
+        - 'No, processing time is never correct'
+      correct: 0
+      explanation: 'For a live operational alert, processing time is cheap and adequate. It breaks when you replay, backfill or need consistent historical answers.'
+    microExplanation: 'Event time gives the same answer whether you process live or replay, because each event lands in the window it happened in. Processing time puts a whole replay into a few minutes.'
+    referenceAnchor: stream-state-time-and-windows
+
+  # --- watermarks-lateness ---
+  - id: wm-1
+    subskill: watermarks-lateness
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'The watermark is max event time seen minus 5 seconds. When does the 12:00–12:01 tumbling window first fire?'
+    options:
+      - text: 'When the wall clock reaches 12:01:00'
+        misconceptionTag: wall-clock-trigger
+        followUp:
+          prompt: 'Does a watermark follow the wall clock or the event times seen?'
+          options:
+            - 'The event times seen'
+            - 'The wall clock'
+          correct: 0
+      - text: 'When an event stamped 12:01:05 is seen'
+      - text: 'When the first event stamped 12:01 arrives'
+        misconceptionTag: forgot-delay
+        followUp:
+          prompt: 'At max event time 12:01:00, what is the watermark?'
+          options:
+            - '12:00:55, still inside the window'
+            - '12:01:00, at the window end'
+          correct: 0
+    correct: 1
+    microExplanation: 'The watermark reaches 12:01:00 only when the max event time is 12:01:05. Then the job believes the 12:00 minute is complete and emits it.'
+    referenceAnchor: watermarks-and-late-data
+
+  - id: wm-2
+    subskill: watermarks-lateness
+    angle: flaw
+    difficulty: hard
+    type: choice
+    prompt: 'Spot the flaw: "To catch every late click, set the watermark delay to 24 hours. Then the dashboard will be both complete and live."'
+    options:
+      - text: 'Results now wait a day, and state holds a day'
+      - text: 'Watermarks cannot be longer than one hour'
+        misconceptionTag: watermark-cap
+        followUp:
+          prompt: 'Is the problem a hard limit, or what a long delay costs?'
+          options:
+            - 'What a long delay costs'
+            - 'A hard limit in the engine'
+          correct: 0
+      - text: 'Late events would then be counted twice'
+        misconceptionTag: late-double-count
+        followUp:
+          prompt: 'If the window waits a day, is any event late enough to be re-counted?'
+          options:
+            - 'No, it is simply waiting'
+            - 'Yes, every event counts twice'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'Product insists on both a 10-second dashboard and an exact daily total. What is the cleanest design?'
+      options:
+        - 'Short watermark plus a nightly batch correction'
+        - 'One 24-hour watermark on the stream job'
+      correct: 0
+      explanation: 'A short delay serves the live view; a batch job (or a late-data correction path) reconciles the exact total. One stream setting cannot be both fast and complete.'
+    microExplanation: 'A longer watermark delay trades freshness for completeness and holds window state longer. You cannot be both live and complete with one delay.'
+    referenceAnchor: watermarks-and-late-data
+
+  - id: wm-3
+    subskill: watermarks-lateness
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: '200,000 products, 1-minute tumbling windows, and allowed lateness keeps up to 3 windows open per product. How many counters can the state hold at most?'
+    answer: 600000
+    unit: 'counters'
+    tolerance: 0.1
+    misconceptions:
+      - min: 190000
+        max: 210000
+        tag: ignored-open-windows
+        followUp:
+          prompt: 'With lateness allowed, how many windows per product can be open at once?'
+          options:
+            - 'Up to 3'
+            - 'Exactly 1'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Counters = products × what?'
+      options:
+        - 'Windows open per product'
+        - 'Events per second'
+      correct: 0
+    microExplanation: '200,000 × 3 = 600,000 counters, a few tens of MB. More allowed lateness means more open windows and more state.'
+    referenceAnchor: watermarks-and-late-data
+
+  # --- exactly-once ---
+  - id: eo-1
+    subskill: exactly-once
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Flink checkpoints every 60 s. A worker dies 45 s after the last checkpoint. The input is 50,000 events/s. How many million events are reprocessed?'
+    answer: 2.25
+    unit: 'million events'
+    tolerance: 0.1
+    misconceptions:
+      - min: 2.9
+        max: 3.1
+        tag: full-interval
+        followUp:
+          prompt: 'Replay starts from the last checkpoint. How long ago was it?'
+          options:
+            - '45 seconds'
+            - '60 seconds'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Events replayed = seconds since checkpoint × what?'
+      options:
+        - 'The event rate'
+        - 'The checkpoint interval'
+      correct: 0
+    microExplanation: '45 s × 50,000 = 2.25 million events are replayed. State was rolled back to match the offsets, so none count twice inside the job.'
+    referenceAnchor: fault-tolerance-and-exactly-once
+
+  - id: eo-2
+    subskill: exactly-once
+    angle: explain
+    difficulty: hard
+    type: choice
+    prompt: 'Which combination gives exactly-once results end to end?'
+    options:
+      - text: 'Replayable input, checkpointed state, idempotent sink'
+      - text: 'At-least-once delivery plus a larger checkpoint interval'
+        misconceptionTag: interval-fixes-dupes
+        followUp:
+          prompt: 'Does a longer interval replay fewer or more events after a crash?'
+          options:
+            - 'More events'
+            - 'Fewer events'
+          correct: 0
+      - text: 'Checkpointed state alone, with any database sink'
+        misconceptionTag: state-only
+        followUp:
+          prompt: 'After a rollback, are rows already written to the sink rolled back too?'
+          options:
+            - 'No, they stay and get rewritten'
+            - 'Yes, the checkpoint covers them'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A teammate says "Kinesis guarantees exactly-once delivery, so our Lambda consumer is exactly-once." What is wrong?'
+      options:
+        - 'Kinesis is at-least-once; retries re-deliver records'
+        - 'Kinesis drops records, so it is at-most-once'
+      correct: 0
+      explanation: 'Kinesis and most logs redeliver on retries. Exactly-once effects come from idempotent writes, such as an upsert keyed on window and product.'
+    microExplanation: 'Checkpoints restore state and offsets together; replay is only harmless if the sink is transactional or idempotent, such as an upsert keyed on (window, product).'
+    referenceAnchor: fault-tolerance-and-exactly-once
+
+  # --- architecture-choice ---
+  - id: ac-1
+    subskill: architecture-choice
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'A team runs Spark nightly for exact totals and Flink for live counts, with the logic coded twice. Which change removes the duplication?'
+    options:
+      - text: 'Kappa: keep raw events long, replay the stream job'
+      - text: 'Run the Spark job every minute instead of Flink'
+        misconceptionTag: minute-batch
+        followUp:
+          prompt: 'Would a minute-by-minute batch handle events that arrive after their run?'
+          options:
+            - 'No, it needs extra late-data logic'
+            - 'Yes, batch handles lateness for free'
+          correct: 0
+      - text: 'Lambda: add a third serving layer to merge both'
+        misconceptionTag: more-lambda
+        followUp:
+          prompt: 'Does adding a layer reduce or keep the two code paths?'
+          options:
+            - 'It keeps both code paths'
+            - 'It removes one code path'
+          correct: 0
+    correct: 0
+    microExplanation: 'Kappa keeps one code path: raw events stay in a long-retention log, and a new job version replays from offset 0 to rebuild results. Event-time windows make the replay correct.'
+    referenceAnchor: lambda-and-kappa-architectures
+
+  - id: ac-2
+    subskill: architecture-choice
+    angle: flaw
+    difficulty: easy
+    type: choice
+    prompt: 'Spot the flaw: "For a weekly sales report emailed on Mondays, we will run Flink on Kinesis with exactly-once sinks."'
+    options:
+      - text: 'Flink cannot read from Kinesis at all'
+        misconceptionTag: flink-kinesis
+        followUp:
+          prompt: 'Is the problem a missing connector, or that nobody needs fresh results?'
+          options:
+            - 'Nobody needs fresh results'
+            - 'A missing connector'
+          correct: 0
+      - text: 'A weekly report needs no streaming at all'
+      - text: 'Exactly-once is impossible with Kinesis'
+        misconceptionTag: eo-impossible
+        followUp:
+          prompt: 'Could an idempotent sink give exactly-once effects here?'
+          options:
+            - 'Yes, it could'
+            - 'No, never'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A fraud team needs to block a card within one second of a suspicious payment. Batch or stream?'
+      options:
+        - 'Stream, since someone acts within seconds'
+        - 'Batch, since it is easier to test'
+      correct: 0
+      explanation: 'Streaming earns its complexity only when someone acts on results within minutes or seconds. A one-second block is exactly that.'
+    microExplanation: 'Start from freshness. A weekly report is a batch job (Glue or EMR over S3); streaming adds state, checkpoints and ops cost with no reader who needs it.'
+    referenceAnchor: lambda-and-kappa-architectures
+
+teachIt:
+  batch-mapreduce:
+    prompt: 'Explain in 2–3 sentences how a MapReduce-style job counts clicks per product.'
+    rubric:
+      - 'Map emits (product_id, 1) from each input chunk in parallel'
+      - 'Shuffle routes each key to one reducer by hashing, usually the slowest step'
+      - 'Reduce sums per key; failed tasks rerun because input is immutable'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Map emits pairs, shuffle groups each key, reduce sums them."'
+        - '"Shuffle is cheap because every reducer reads only local data."'
+        - '"Failed map tasks rerun because input and map are pure."'
+      correct: 1
+      explanation: 'Shuffle sends every key to one reducer across the network, usually the most expensive phase.'
+  event-time-windows:
+    prompt: 'Explain event time vs processing time and why windows should use event time.'
+    rubric:
+      - 'Event time is when it happened; processing time is when the job sees it'
+      - 'They diverge with network delay, offline devices and backlogs'
+      - 'Event-time windows give the same answer live and on replay'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Event time puts a late event in the window when it happened."'
+        - '"Processing time is safer because replays then match live runs."'
+        - '"Session windows close after a gap of inactivity per key."'
+      correct: 1
+      explanation: 'Replays crowd into a few minutes of processing time; event time is what makes replays match.'
+  watermarks-lateness:
+    prompt: 'Explain what a watermark is and how late data is handled.'
+    rubric:
+      - 'An estimate that all events up to T have arrived, e.g. max event time minus a delay'
+      - 'A window fires when the watermark passes its end'
+      - 'Allowed lateness emits corrections; later events go to a side output'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A longer delay is more complete but slower and holds more state."'
+        - '"Events behind the watermark are always dropped without trace."'
+        - '"Allowed lateness keeps window state a bit after it fires."'
+      correct: 1
+      explanation: 'Late events can be accepted within allowed lateness, and the rest go to a side output rather than silently vanishing.'
+  exactly-once:
+    prompt: 'Explain how a stream job achieves exactly-once results after a crash.'
+    rubric:
+      - 'Checkpoints snapshot state together with source offsets'
+      - 'Restore rewinds both, so state counts each event once'
+      - 'The sink must be transactional or idempotent for end-to-end exactly-once'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Restoring state and offsets together keeps the state correct."'
+        - '"Checkpoints make any sink exactly-once, even plain INSERTs."'
+        - '"An upsert keyed on window and product makes replays harmless."'
+      correct: 1
+      explanation: 'Rows written between the checkpoint and the crash are written again on replay; plain INSERTs duplicate them.'
+  architecture-choice:
+    prompt: 'Explain how you decide between batch and stream, and between Lambda and Kappa.'
+    rubric:
+      - 'Freshness requirement decides batch vs stream'
+      - 'Lambda runs both paths and duplicates logic'
+      - 'Kappa replays a long-retention log through one stream job'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A daily finance report is a batch job; fraud checks are streams."'
+        - '"Kappa needs no log retention, since it only streams live data."'
+        - '"Lambda gives fast stream results and exact batch results."'
+      correct: 1
+      explanation: 'Kappa depends on long log retention so a new job version can replay from the start.'
+
+capstone:
+  title: 'Live and exact click analytics on AWS'
+  scenario: 'An online shop emits 50,000 click events per second, 500 bytes each, into Kinesis Data Streams. Marketing wants clicks per product per minute within 10 seconds; finance wants an exact daily total. You can use Managed Service for Apache Flink, EMR or Glue, S3, and DynamoDB.'
+  subskills:
+    [batch-mapreduce, event-time-windows, watermarks-lateness, exactly-once, architecture-choice]
+  stages:
+    - type: numeric
+      prompt: 'About how many TB of raw clicks land in S3 per day? (50,000/s × 500 bytes × 86,400 s)'
+      answer: 2.16
+      unit: 'TB'
+      tolerance: 0.15
+      explanation: '50,000 × 86,400 ≈ 4.3 billion events; × 500 bytes ≈ 2.2 TB a day, easily scanned by a nightly EMR or Glue Spark job.'
+    - type: choice
+      prompt: 'How should the Flink job window the live per-minute counts?'
+      options:
+        - 'Processing-time tumbling windows, 1 minute'
+        - 'Event-time tumbling windows, 5 s watermark'
+        - 'Session windows with a 1-minute gap'
+      correct: 1
+      explanation: 'Event time keeps counts correct across lag and restarts; a 5-second watermark delay fits the 10-second freshness target.'
+    - type: choice
+      prompt: 'The job writes counts to DynamoDB. How do you keep totals right after a crash and replay?'
+      options:
+        - 'PutItem keyed on (window, product_id)'
+        - 'UpdateItem ADD 1 per event received'
+        - 'Checkpoint more often and keep inserts'
+      correct: 0
+      explanation: 'Overwriting the row keyed on window and product is idempotent, so replays rewrite the same value. Incrementing per event would double-count replayed events.'

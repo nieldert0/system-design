@@ -6,18 +6,22 @@ export const MAX_VIEWBOX_WIDTH = 840;
 export const DIAGRAM_RX = '6';
 // Green means right/passed, red means wrong/failed. Only these files may use them.
 export const SEMANTIC_COLOUR_FILES = [
+  'src/lib/components/DrillSession.svelte',
   'src/lib/components/LessonStatus.svelte',
   'src/lib/components/Quiz.svelte',
-  'src/lib/components/Sidebar.svelte',
   'src/lib/components/SkillMap.svelte',
   'src/lib/components/SocraticSession.svelte',
   'src/lib/components/SocraticStep.svelte',
   'src/lib/components/Checkpoint.svelte',
   'src/lib/components/FlowWalkthrough.svelte',
   'src/lib/components/StateTransferDialog.svelte',
+  'src/routes/+layout.svelte',
   'src/routes/+page.svelte',
-  'src/routes/modules/[slug=section]/+page.svelte',
-  'src/routes/study-plan/+page.svelte',
+  'src/routes/chapters/[id]/+page.svelte',
+  'src/routes/tracks/[id]/+page.svelte',
+  'src/routes/deep-dives/[id]/+page.svelte',
+  'src/routes/review/+page.svelte',
+  'src/routes/modules/[slug]/+page.svelte',
   'src/routes/layout.css',
 ];
 const VENDOR = 'src/lib/components/ui/';

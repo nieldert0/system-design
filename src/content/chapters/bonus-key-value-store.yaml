@@ -1,0 +1,177 @@
+id: bonus-key-value-store
+title: Design a key-value store
+recap:
+  - title: Virtual nodes smooth the hash ring
+    summary: Each physical node owns many small ring ranges, so load spreads evenly and a joining or failed node shifts data from many peers, not one.
+  - title: Quorums trade consistency for availability
+    summary: With N replicas, W + R > N guarantees read-write overlap; sloppy quorums keep accepting writes on fallback nodes at the cost of that guarantee.
+  - title: Three repair paths, three time scales
+    summary: Hinted handoff covers short outages, read repair fixes keys as they are read, and Merkle-tree anti-entropy finds cold divergence in the background.
+  - title: Last-write-wins trusts clocks
+    summary: LWW silently drops one of two concurrent writes when clocks skew; vector clocks detect the conflict so the application can merge.
+  - title: LSM trees turn writes into appends
+    summary: Writes go to a WAL and memtable, flush to immutable SSTables, and compaction merges them, trading write speed for read and space amplification.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why does a Dynamo-style ring assign many virtual nodes to each server?
+    options:
+      - Load spreads evenly, and a failure scatters its range across peers
+      - Virtual nodes let each key be stored on every single server for safety
+      - They remove the need for replication, since ranges are smaller
+      - They let clients skip hashing and route by server name instead
+    correct: 0
+    explanation: >
+      Many small ranges per server even out ownership and spread a failed node's data across many peers during recovery. Virtual nodes do not replace replication; replicas are still placed on the next N distinct physical nodes.
+  - id: q02
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Stale reads after a write
+    scenarioContext: >
+      N=3, W=1, R=1. A user updates their profile, refreshes, and sees the old value about 10% of the time.
+    prompt: Which setting guarantees reads see the latest acknowledged write?
+    options:
+      - W=1, R=2 so reads consult two replicas instead of only one
+      - W=2, R=2 so every read set overlaps every write set
+      - W=3, R=0 so writes reach every replica before acknowledging
+      - W=1, R=1 with a faster gossip interval between the replicas
+    correct: 1
+    explanation: >
+      With W + R = 4 > 3, every read quorum shares at least one replica with the latest write quorum. W=1, R=2 sums to exactly 3, so a read can still miss the single replica that took the write.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Writes lost to clock skew
+    scenarioContext: >
+      Two clients update the same cart on different replicas within 50 ms. One node's clock is 2 s fast, and an item vanishes.
+    prompt: What prevents the silent loss?
+    options:
+      - Sync all nodes with NTP more often to shrink the skew window
+      - Route all writes for a key to one leader to serialize them
+      - Track versions with vector clocks and merge concurrent siblings
+      - Raise W to N so every replica sees both writes before acking
+    correct: 2
+    explanation: >
+      Vector clocks show neither write happened before the other, so both siblings are kept and merged instead of one being discarded. Tighter NTP shrinks but never removes skew, so LWW can still drop a concurrent write.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Cluster storage sizing
+    scenarioContext: >
+      The store holds 2 billion keys averaging 1 KB each with replication factor 3, and nodes target 70% disk use.
+    prompt: About how many TB of raw disk does the cluster need?
+    answer: 8.6
+    unit: TB
+    tolerance: 0.15
+    explanation: >
+      2B times 1 KB is 2 TB, times 3 replicas is 6 TB, divided by 0.7 is about 8.6 TB. The 6 TB answer forgets compaction headroom, which LSM stores need to rewrite SSTables.
+  - id: q05
+    kind: mcq
+    difficulty: hard
+    prompt: What is the main risk of a sloppy quorum during a network partition?
+    options:
+      - Writes land on fallback nodes, so W + R > N no longer guarantees overlap
+      - Hinted writes are rejected, so the cluster becomes unavailable for writes
+      - Virtual nodes are reassigned permanently, forcing a full rebalance
+      - Merkle trees must be rebuilt from scratch on every partitioned node
+    correct: 0
+    explanation: >
+      Sloppy quorums count any healthy nodes, so a read quorum of the true owners may not include the fallback holding the newest write. That is the price of staying writable, not a loss of availability.
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Node back after reboot
+    scenarioContext: >
+      A replica was offline for 4 minutes during a deploy. Writes for its ranges went to neighbors with hints attached.
+    prompt: What brings the node up to date fastest?
+    options:
+      - A full Merkle-tree comparison of every range against all its peers
+      - Neighbors replay their stored hints to the node once it returns
+      - Read repair as clients gradually request each of the affected keys
+      - Rebuild the node from a snapshot and stream its SSTables back
+    correct: 1
+    explanation: >
+      Hinted handoff replays exactly the writes the node missed, ideal for short outages. Merkle anti-entropy would also converge, but scanning every range is heavier and slower than replaying a few minutes of hints.
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Cold keys never repaired
+    scenarioContext: >
+      Hints expired after a 6-hour outage. Rarely read keys on that replica stay stale for weeks despite read repair being enabled.
+    prompt: What mechanism fixes the cold divergence?
+    options:
+      - Increase the read-repair probability to 100% on every request
+      - Extend the hint window to 30 days so every write gets replayed
+      - Run Merkle-tree anti-entropy comparisons between replicas
+      - Lower the gossip interval so replicas exchange state faster
+    correct: 2
+    explanation: >
+      Merkle trees let replicas compare range hashes and stream only the differing subtrees, catching keys no one reads. Read repair, even at 100%, only fixes keys that are actually read, which cold keys by definition are not.
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: Why do LSM-tree stores write to a WAL before updating the memtable?
+    options:
+      - The WAL sorts keys so the memtable can flush without merging
+      - The WAL replaces SSTables for reads of recently written keys
+      - The WAL lets compaction skip tombstones during the merge phase
+      - The memtable lives in RAM, so the WAL replays it after a crash
+    correct: 3
+    explanation: >
+      The memtable is volatile, so a sequential WAL append makes the write durable and replayable after a crash. Reads of recent keys come from the memtable itself; the WAL is not consulted on the read path.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Quorum availability
+    scenarioContext: >
+      N=5 replicas per key. You set W=2 so writes tolerate up to three replica failures while staying fast.
+    prompt: What is the minimum read quorum R required so every read overlaps the latest write?
+    answer: 4
+    unit: replicas
+    tolerance: 0
+    explanation: >
+      Strict quorum overlap requires W + R > N, so 2 + R > 5 gives R = 4. Choosing R = 3 sums to 5 and can still read three stale replicas that missed the two-node write.
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Reads slow after bulk deletes
+    scenarioContext: >
+      A job deleted 200M keys. Range scans now take 10x longer, and disk usage has not dropped at all.
+    prompt: What explains this?
+    options:
+      - Deletes rewrote every SSTable, and the page cache is still cold
+      - Tombstones pile up until compaction, and scans must skip them all
+      - The bloom filters were invalidated and now return false negatives
+      - The memtable grew huge and is blocking flushes to new SSTables
+    correct: 1
+    explanation: >
+      LSM deletes write tombstones that persist until compaction past gc_grace, so scans wade through them and space is not reclaimed. Bloom filters never return false negatives, so that tempting option cannot cause missing or slow reads.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: New node takes all traffic
+    scenarioContext: >
+      Without virtual nodes, adding one server to a 10-node ring moves data from only one neighbor, which saturates its disk.
+    prompt: What design change spreads the streaming load?
+    options:
+      - Double the replication factor so more copies share the transfer
+      - Throttle streaming to 10 MB/s and accept a multi-day rebalance
+      - Give each node many virtual tokens so ranges come from many peers
+      - Use modulo hashing so keys spread uniformly across the nodes
+    correct: 2
+    explanation: >
+      With many tokens, the new node takes small ranges from many peers, spreading streaming load across the cluster. Modulo hashing remaps nearly every key when the node count changes, which is far worse.
+  - id: q12
+    kind: mcq
+    difficulty: hard
+    prompt: What does compaction trade off in an LSM-tree store?
+    options:
+      - It lowers write amplification at the cost of slower range scans
+      - It removes the need for bloom filters by sorting every SSTable
+      - It gives strict consistency by merging replicas into one file
+      - It cuts read and space amplification but adds write amplification
+    correct: 3
+    explanation: >
+      Merging SSTables reduces files per read and drops overwritten data, but rewriting data repeatedly raises write amplification. It does not lower write amplification; that is the cost compaction pays.

@@ -1,0 +1,282 @@
+id: dd-cryptography-netsec
+title: Cryptography Essentials & Network Security
+recap:
+  - title: Use authenticated encryption, never reuse a nonce
+    summary: AES-GCM and ChaCha20-Poly1305 encrypt and authenticate in one step, so tampered ciphertext is rejected before use. CBC without a MAC invites padding oracles and ECB leaks patterns. Reusing a GCM nonce under one key leaks plaintext XOR and the auth key.
+  - title: Asymmetric for agreement, symmetric for bulk
+    summary: Public-key math is orders of magnitude slower than AES, so TLS 1.3 uses ephemeral ECDHE once per connection for forward secrecy and AES-GCM or ChaCha20 for every record after that, in a single round trip.
+  - title: Passwords need slow, salted, memory-hard hashing
+    summary: SHA-256 runs billions of times per second on a GPU, so salting alone does not save weak passwords. Argon2id, scrypt or bcrypt with a per-user salt and a pepper held outside the database make each guess expensive.
+  - title: MACs and comparisons must resist clever attackers
+    summary: H(key || msg) with SHA-256 allows length extension; HMAC does not. Compare signatures with a constant-time function, or a timing side channel lets an attacker recover a valid tag byte by byte.
+  - title: Identity beats network location
+    summary: HSTS, OCSP stapling and short-lived ACME certificates harden the edge. Inside, mTLS with SPIFFE identities replaces IP allowlists, and DNSSEC, SYN cookies and RPKI protect the shared plumbing of DNS, TCP and BGP.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why is AES-256-GCM preferred over AES-256-CBC for encrypting API payloads at rest?
+    options:
+      - GCM uses a 256-bit block, so each record leaks fewer ciphertext bits
+      - CBC cannot use 256-bit keys, so it is capped at a weaker 128-bit level
+      - GCM needs no nonce at all, so there is no IV state to manage per message
+      - GCM authenticates ciphertext, so tampering is caught before decryption
+    correct: 3
+    explanation: >
+      GCM is an AEAD mode: it produces a tag over the ciphertext and associated data, so any bit
+      flip fails verification. CBC alone is malleable and, with distinguishable padding errors,
+      becomes a padding oracle that decrypts data byte by byte. AES always has a 128-bit block, and
+      GCM very much needs a unique nonce, so those distractors are false.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    prompt: A service encrypts two messages with AES-GCM under the same key and the same 96-bit nonce. Impact?
+    options:
+      - Plaintext XOR leaks and the GHASH key can be recovered to forge tags
+      - Only the auth tags match; plaintext stays safe since the key is secret
+      - Decryption fails for the second message because the tag is reused
+      - Nothing, as long as the two messages have different lengths
+    correct: 0
+    explanation: >
+      GCM is CTR mode underneath, so the same key and nonce produce the same keystream; XORing the
+      ciphertexts yields the XOR of the plaintexts. The repeated nonce also lets an attacker solve
+      for the GHASH authentication key and forge messages. Nothing fails on decrypt, which is why
+      nonce reuse goes unnoticed in production.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: A product image encrypted with AES-ECB still shows the logo's outline. Why?
+    options:
+      - ECB uses a short key schedule, so the high bits of each pixel survive
+      - The PNG header was left unencrypted, and it stores a vector outline
+      - Identical 16-byte blocks encrypt to identical ciphertext blocks
+      - ECB compresses before encrypting, which keeps flat colour regions
+    correct: 2
+    explanation: >
+      ECB encrypts each block independently with no IV or chaining, so repeated plaintext blocks,
+      like runs of the same pixel colour, map to the same ciphertext and the structure survives.
+      Use an AEAD mode with a unique nonce. ECB does no compression, and PNG headers do not hold a
+      vector outline of the image.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Recorded traffic, stolen key
+    scenarioContext: >
+      An attacker recorded a year of TLS traffic to a server, then stole its RSA private key.
+      Half the traffic was TLS 1.2 with RSA key exchange; half was TLS 1.3.
+    prompt: Which recorded traffic can the attacker now decrypt?
+    options:
+      - Both halves, since the certificate key signs every TLS session key
+      - Only the TLS 1.2 RSA key-exchange sessions; ECDHE keys were ephemeral
+      - Only the TLS 1.3 sessions, because 1.3 dropped RSA in favour of PSKs
+      - Neither half, because AES-GCM session keys are never sent on the wire
+    correct: 1
+    explanation: >
+      With RSA key exchange the client encrypted the premaster secret to the server's key, so the
+      stolen key decrypts it and every session. TLS 1.3 only allows ephemeral (EC)DHE, where the
+      certificate key just signs the handshake, giving forward secrecy. Signing the handshake does
+      not reveal the ephemeral secret, so the first option is wrong.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: A breach leaks salted SHA-256 password hashes. Why are most passwords still cracked quickly?
+    options:
+      - The salts were stored next to the hashes, which cancels their effect
+      - SHA-256 has known collisions that recover passwords from their hash
+      - Salts only stop length-extension attacks, not dictionary attacks
+      - SHA-256 is fast, so GPUs test billions of guesses per salted hash
+    correct: 3
+    explanation: >
+      Salts defeat rainbow tables and force per-user work, but each guess still costs one fast
+      SHA-256, so a GPU rig tries billions per second against each hash. Argon2id or bcrypt make
+      each guess cost milliseconds and megabytes. Salts are meant to be stored with the hash, so
+      their placement is not the weakness.
+
+  - id: q06
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Logins hash with Argon2id at 250 ms of CPU per hash on a 16-core box with nothing else
+      running. What is the maximum sustained login rate (logins per second)?
+    answer: 64
+    unit: logins/s
+    tolerance: 0
+    explanation: >
+      Each core completes 1 / 0.25 = 4 hashes per second, and 16 cores give 64 logins per second.
+      This is why login needs its own pool and per-account rate limits: a credential-stuffing burst
+      of a few hundred requests per second would otherwise starve legitimate users.
+
+  - id: q07
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Homemade webhook signature
+    scenarioContext: >
+      A payments partner signs webhooks as `sha256(secret + body)` and the receiver checks
+      `sig == expected` with a normal string comparison.
+    prompt: Which pair of flaws matters most here?
+    options:
+      - Length extension forges bodies, and == leaks the tag through timing
+      - SHA-256 is too weak here, and the secret should be base64-encoded
+      - The secret goes last, and hex signatures should be uppercase only
+      - The body must be gzip-compressed, and the sig belongs in a query param
+    correct: 0
+    explanation: >
+      With Merkle-Damgard hashes, knowing H(secret || body) lets an attacker compute the hash of
+      body plus appended data without the secret. HMAC-SHA256 closes this. A short-circuit
+      comparison returns faster on early mismatches, so the attacker learns the tag byte by byte;
+      use a constant-time compare. SHA-256 itself is not the problem.
+
+  - id: q08
+    kind: edge-case
+    difficulty: standard
+    prompt: A site sends HSTS with max-age=31536000 but no includeSubDomains. What gap remains?
+    options:
+      - The first visit to the apex is always plaintext, even when preloaded
+      - Browsers drop HSTS after one session unless the preload flag is set
+      - A spoofed http://cdn.site.com can set cookies scoped to the parent domain
+      - The policy covers only GET requests, so POSTs can still be downgraded
+    correct: 2
+    explanation: >
+      Without includeSubDomains an attacker on the network can serve a fake plaintext subdomain
+      and plant cookies for the parent domain, fixating or overriding sessions. Adding the flag and
+      preloading closes it. Preloading specifically removes the first-visit gap, so the first
+      option is wrong, and HSTS is not method-specific.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: What does OCSP stapling improve over clients querying the CA's OCSP responder directly?
+    options:
+      - It lets the CA revoke a certificate instantly in every browser cache
+      - Clients skip a CA round trip and the CA no longer sees who visits what
+      - It replaces revocation lists, so certificates no longer need to expire
+      - It encrypts the certificate chain so attackers cannot read the issuer
+    correct: 1
+    explanation: >
+      The server fetches a signed, time-limited OCSP response and includes it in the handshake, so
+      the client neither blocks on the CA nor leaks its browsing to the CA. Revocation still
+      propagates only as fast as the stapled response expires, which is why short-lived
+      certificates are attractive. Certificates still expire.
+
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Pinned mobile app
+    scenarioContext: >
+      A mobile app pins the server's leaf certificate. The ops team moves to 90-day ACME
+      certificates with automated rotation and a new key pair each renewal.
+    prompt: What will happen, and what is the better design?
+    options:
+      - Nothing breaks, since ACME keeps the subject name the same each time
+      - Pinning keeps working because the CA root is unchanged across renewals
+      - Rotation must be manual, because ACME cannot renew a pinned leaf cert
+      - Old app versions fail on renewal; drop pinning or pin backup SPKI keys
+    correct: 3
+    explanation: >
+      A leaf pin matches one exact certificate or key, so the first automated renewal with a new
+      key bricks every installed app that has not updated. Rely on the system trust store plus
+      Certificate Transparency, or pin SPKI hashes with backup keys. The unchanged root does not
+      help, because the pin was on the leaf, not the root.
+
+  - id: q11
+    kind: mcq
+    difficulty: hard
+    prompt: Why replace a static IP allowlist between services with mTLS using SPIFFE identities?
+    options:
+      - Pods share and reuse IPs, so only a signed workload identity is reliable
+      - mTLS is faster than TCP, so moving to it cuts the service-to-service latency
+      - IP allowlists cannot be applied to traffic that stays inside one VPC
+      - SPIFFE IDs are encrypted IP addresses, so the allowlist logic is kept
+    correct: 0
+    explanation: >
+      In Kubernetes and autoscaled fleets IPs are recycled across workloads, and any compromised
+      host inside the allowed range inherits trust. SPIRE issues short-lived X.509 SVIDs bound to
+      attested workload identity, so policy names services rather than addresses. mTLS adds a
+      handshake rather than saving latency, so speed is not the reason.
+
+  - id: q12
+    kind: edge-case
+    difficulty: standard
+    prompt: A team adds an inbound NACL rule allowing TCP 443 but no outbound rule. HTTPS breaks. Why?
+    options:
+      - NACLs only apply to UDP traffic, so the 443 rule is silently ignored
+      - The Security Group overrides the NACL and drops all inbound traffic
+      - NACLs are stateless, so replies to ephemeral ports need an outbound rule
+      - Port 443 is reserved for AWS endpoints and cannot be allowed by NACLs
+    correct: 2
+    explanation: >
+      Security Groups are stateful and allow return traffic automatically, but NACLs evaluate each
+      direction independently. Responses leave on ephemeral ports 1024 to 65535 and need an
+      explicit outbound allow. Security Groups and NACLs are both evaluated; neither overrides the
+      other.
+
+  - id: q13
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Client to server RTT is 80 ms. A fresh HTTPS connection needs a TCP handshake plus a TLS
+      handshake. How many milliseconds does TLS 1.3 (full handshake) save over TLS 1.2 before the
+      first request can be sent?
+    answer: 80
+    unit: ms
+    tolerance: 0
+    explanation: >
+      TLS 1.2 needs 2 round trips of handshake and TLS 1.3 needs 1, so moving to 1.3 saves one RTT,
+      80 ms. TCP adds the same 1 RTT in both cases. 0-RTT resumption can save another trip but
+      allows replay, so it is limited to idempotent requests.
+
+  - id: q14
+    kind: edge-case
+    difficulty: hard
+    prompt: What does DNSSEC protect against that DNS over HTTPS (DoH) alone does not?
+    options:
+      - An on-path observer seeing which hostnames a laptop resolves
+      - A resolver that returns forged records for a signed zone
+      - A SYN flood aimed at the authoritative name servers themselves
+      - A BGP hijack that reroutes traffic for the resolved address
+    correct: 1
+    explanation: >
+      DNSSEC signs records so a validating resolver can detect forged or cache-poisoned answers
+      from any upstream. DoH encrypts the hop between client and resolver, hiding queries but
+      trusting whatever that resolver returns. Hiding hostnames from observers is what DoH gives,
+      not DNSSEC, which is why the first option is backwards.
+
+  - id: q15
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Prefix announced from the wrong AS
+    scenarioContext: >
+      A rogue network announces a more specific /24 of a cloud provider's /22. Much of the
+      internet routes traffic for a crypto wallet API to the rogue AS for two hours.
+    prompt: Which control would most directly have stopped the route from spreading?
+    options:
+      - DNSSEC signing the API's zone so resolvers reject the forged route
+      - SYN cookies on the API servers so half-open connections are dropped
+      - HSTS preload so browsers refuse plain HTTP to the hijacked prefix
+      - RPKI ROAs with max length /22 and route origin validation at peers
+    correct: 3
+    explanation: >
+      A ROA states which AS may originate a prefix and up to what length, so peers running origin
+      validation drop the rogue /24 as invalid. DNSSEC protects name to address mapping, but the
+      address itself is correct here; only the route is forged. TLS still helps detect the hijack,
+      yet RPKI is what stops propagation.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      NIST limits AES-GCM with random 96-bit nonces to 2^32 messages per key. A service encrypts
+      100,000 messages per second under one key. How many hours until it must rotate the key
+      (round to one decimal)?
+    answer: 11.9
+    unit: hours
+    tolerance: 0.1
+    explanation: >
+      2^32 is 4,294,967,296 messages; at 100,000 per second that is 42,950 seconds, or 11.9 hours.
+      The cap keeps the random-nonce collision probability below 2^-32. High-volume systems rotate
+      keys automatically or derive per-message keys, rather than waiting for the birthday bound.

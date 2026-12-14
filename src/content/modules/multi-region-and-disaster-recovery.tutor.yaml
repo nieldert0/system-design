@@ -1,0 +1,567 @@
+module: multi-region-and-disaster-recovery
+
+subskills:
+  - id: rpo-rto
+    title: RPO and RTO as the design targets
+    sectionAnchor: what-it-is
+    intro: 'RPO is how much data, measured in time, you can afford to lose; RTO is how long you can be down. Lower targets cost more, so ask for both first and let them pick the strategy.'
+  - id: dr-strategies
+    title: The four DR strategies
+    sectionAnchor: the-four-dr-strategies
+    intro: 'Backup and restore, pilot light, warm standby and active-active trade cost for recovery speed. Each step up runs more of the system in the second region, cutting RTO and RPO and multiplying the bill.'
+  - id: failover-mechanics
+    title: Active-passive failover and split brain
+    sectionAnchor: active-passive
+    intro: 'Cross-region replication is asynchronous, so the replication lag is your RPO. Failover is detect, decide, fence, promote, scale and move traffic (Route 53 health checks plus a short TTL), and every step adds to RTO. Fence the old primary or you get split brain.'
+  - id: active-active-writes
+    title: Writes in active-active
+    sectionAnchor: active-active
+    intro: 'Every region serves traffic, so the hard part is concurrent writes. Partition users by home region, accept last-writer-wins (DynamoDB global tables), or pay a cross-region round trip per write for consensus (Spanner, CockroachDB).'
+  - id: backups-and-readiness
+    title: Backups, restores and a ready second region
+    sectionAnchor: backups-still-matter
+    intro: 'Replication copies mistakes: a dropped table vanishes in every region within a second. Point-in-time backups and tested restores protect data, and a standby only works if secrets, images, quota and DNS are deployed there too.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [rpo-rto]
+    prompt: 'A team says "our RPO is 1 hour". What does that promise?'
+    options:
+      - 'Service is back within one hour of a disaster'
+      - 'Losing the last hour of writes is acceptable'
+      - 'Backups are copied to a second region hourly'
+      - 'Replication lag never exceeds one hour'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [dr-strategies]
+    prompt: 'The standby region runs the replicated database, but app servers are off until a disaster. Which strategy is this?'
+    options:
+      - 'Backup and restore'
+      - 'Warm standby'
+      - 'Pilot light'
+      - 'Active-active'
+    correct: 2
+  - id: diag-3
+    difficulty: standard
+    subskills: [failover-mechanics]
+    prompt: 'Async replication to the standby lags about 2 seconds. The primary region dies suddenly. Roughly what is the achieved RPO?'
+    options:
+      - 'Zero, since replication is continuous'
+      - 'About 2 seconds of committed writes'
+      - 'The time since the last nightly backup'
+      - 'The DNS TTL on the failover record'
+    correct: 1
+  - id: diag-4
+    difficulty: hard
+    subskills: [active-active-writes, backups-and-readiness]
+    prompt: 'A DynamoDB global table backs account balances. Two regions debit the same account in the same second. What happens?'
+    options:
+      - 'Both debits merge, so the balance is right'
+      - 'The second write fails with a conflict error'
+      - 'One debit silently wins and the other is lost'
+      - 'Replication pauses until an operator decides'
+    correct: 2
+
+probes:
+  # --- rpo-rto ---
+  - id: rpo-1
+    subskill: rpo-rto
+    angle: explain
+    difficulty: easy
+    type: choice
+    prompt: 'A payments ledger and an analytics dashboard share one platform team. Why should they get different DR targets?'
+    options:
+      - text: 'DR targets are set by the cloud provider per service'
+        misconceptionTag: provider-sets-targets
+        followUp:
+          prompt: 'Who decides how much lost data the business can tolerate?'
+          options:
+            - 'The business, per system'
+            - 'The cloud provider'
+          correct: 0
+      - text: 'Losing a minute of payments costs far more than a day of charts'
+      - text: 'Analytics needs a tighter RPO because it has more data'
+        misconceptionTag: volume-drives-rpo
+        followUp:
+          prompt: 'If a day of dashboard data is lost, can it be recomputed from source logs?'
+          options:
+            - 'Usually yes, so loss is cheap'
+            - 'No, it is gone forever'
+          correct: 0
+    correct: 1
+    microExplanation: 'RPO and RTO are business decisions about the cost of loss and downtime. Tighter targets cost more, so spend on the systems where loss hurts, like a ledger, and not on rebuildable ones.'
+    referenceAnchor: what-it-is
+
+  - id: rpo-2
+    subskill: rpo-rto
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our RTO is 15 minutes, so we can lose at most 15 minutes of data."'
+    options:
+      - text: 'It confuses downtime allowed with data loss allowed'
+      - text: 'RTO is measured in hours, never in minutes'
+        misconceptionTag: rto-units
+        followUp:
+          prompt: 'Can a warm standby reach an RTO of a few minutes?'
+          options:
+            - 'Yes, minutes is typical'
+            - 'No, only hours'
+          correct: 0
+      - text: 'It is right; RPO and RTO are always the same'
+        misconceptionTag: rpo-equals-rto
+        followUp:
+          prompt: 'Backup and restore can be down for hours. Does that set how much data is lost?'
+          options:
+            - 'No, the last backup does'
+            - 'Yes, the downtime does'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A manager says: "Set both RPO and RTO to zero for every system; safety first." What is the best pushback?'
+      options:
+        - 'Zero targets need active-active with consensus, paid on every write'
+        - 'Zero targets are illegal under most data residency rules'
+      correct: 0
+      explanation: 'Near-zero RPO and RTO mean multi-region consensus or synchronous writes plus always-on capacity. That cost and latency is worth it for a ledger, not for every system.'
+    microExplanation: 'RPO bounds lost data, RTO bounds downtime; they are independent. A backup-and-restore plan can have a short RPO from frequent snapshots but a long RTO from rebuilding.'
+    referenceAnchor: what-it-is
+
+  # --- dr-strategies ---
+  - id: strat-1
+    subskill: dr-strategies
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'An internal HR tool can be down for a day and lose 12 hours of edits. Budget is tight. Which strategy fits?'
+    options:
+      - text: 'Warm standby in a second region'
+        misconceptionTag: overbuild-dr
+        followUp:
+          prompt: 'Does a day of allowed downtime justify paying for a running second copy?'
+          options:
+            - 'No, cheaper options meet it'
+            - 'Yes, always run a standby'
+          correct: 0
+      - text: 'Active-active across two regions'
+        misconceptionTag: overbuild-dr
+        followUp:
+          prompt: 'Active-active targets near-zero RTO. Is that what this tool needs?'
+          options:
+            - 'No, a day is acceptable'
+            - 'Yes, HR data is critical'
+          correct: 0
+      - text: 'Cross-region backup and restore'
+    correct: 2
+    devilsAdvocate:
+      prompt: 'Your backups land in another region nightly, but nobody has ever rebuilt the stack from code. Is the 1-day RTO real?'
+      options:
+        - 'Not until a timed restore drill has met it'
+        - 'Yes, since the backups exist off-region'
+      correct: 0
+      explanation: 'An untested restore is a hope. Missing infrastructure code, quota or secrets turn a 1-day plan into a week; only a drill measures the real RTO.'
+    microExplanation: 'Pick the cheapest strategy that meets RPO and RTO. A day of downtime and 12 hours of loss is exactly what backup and restore offers, at a fraction of the cost of a running standby.'
+    referenceAnchor: the-four-dr-strategies
+
+  - id: strat-2
+    subskill: dr-strategies
+    angle: connect
+    difficulty: standard
+    type: choice
+    prompt: 'Moving from pilot light to warm standby mainly shortens which part of recovery?'
+    options:
+      - text: 'Promoting the replicated database'
+        misconceptionTag: promotion-step
+        followUp:
+          prompt: 'Both strategies already replicate the database. What is off in pilot light?'
+          options:
+            - 'The application servers'
+            - 'The replication stream'
+          correct: 0
+      - text: 'Starting and scaling the app servers'
+      - text: 'Shrinking replication lag to zero'
+        misconceptionTag: standby-fixes-rpo
+        followUp:
+          prompt: 'Does running servers in the standby change how fast data replicates?'
+          options:
+            - 'No, the lag stays the same'
+            - 'Yes, it becomes synchronous'
+          correct: 0
+    correct: 1
+    microExplanation: 'Pilot light keeps data replicated but compute off, so recovery waits on booting servers. Warm standby already runs a small fleet, so it only scales up, cutting RTO from tens of minutes to minutes.'
+    referenceAnchor: the-four-dr-strategies
+
+  # --- failover-mechanics ---
+  - id: fail-1
+    subskill: failover-mechanics
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Peak load is 5,000 writes/s and async cross-region lag is 3 seconds when the primary region dies. About how many committed writes are lost?'
+    answer: 15000
+    unit: 'writes'
+    tolerance: 0.1
+    misconceptions:
+      - min: 0
+        max: 10
+        tag: async-loses-nothing
+        followUp:
+          prompt: 'Writes committed on the primary but not yet shipped: where are they after it dies?'
+          options:
+            - 'Stuck in the dead region'
+            - 'Already on the standby'
+          correct: 0
+      - min: 1500
+        max: 2000
+        tag: unit-slip
+        followUp:
+          prompt: 'How many writes happen in 3 seconds at 5,000 per second?'
+          options:
+            - '15,000'
+            - '1,667'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'The lost window is the lag. What do you multiply it by?'
+      options:
+        - 'The write rate'
+        - 'The DNS TTL'
+      correct: 0
+    microExplanation: 'Async lag is the RPO: 5,000 writes/s × 3 s = 15,000 writes never reached the standby. Alarm on lag so it stays inside the target.'
+    referenceAnchor: active-passive
+
+  - id: fail-2
+    subskill: failover-mechanics
+    angle: predict
+    difficulty: hard
+    type: choice
+    prompt: 'The primary region was only unreachable for 4 minutes. You promoted the standby at minute 3 and did not fence. What happens at minute 4?'
+    options:
+      - text: 'The old primary steps down on its own'
+        misconceptionTag: auto-step-down
+        followUp:
+          prompt: 'From its own view, did the old primary ever learn it was replaced?'
+          options:
+            - 'No, it still thinks it leads'
+            - 'Yes, the standby told it'
+          correct: 0
+      - text: 'Both accept writes and the data diverges'
+      - text: 'Writes simply resume on the old primary'
+        misconceptionTag: ignore-promotion
+        followUp:
+          prompt: 'Is the promoted standby still taking writes too?'
+          options:
+            - 'Yes, so there are two writers'
+            - 'No, it reverts automatically'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Why not fail over automatically the instant health checks fail, to cut RTO?'
+      options:
+        - 'A false alarm then costs the lag window and risks split brain'
+        - 'Automatic failover is not supported by Route 53 health checks'
+      correct: 0
+      explanation: 'Route 53 can fail over automatically, but a blip that triggers promotion loses unreplicated writes and can leave two primaries. Many teams automate the steps and keep a human on the regional trigger.'
+    microExplanation: 'Without fencing, a primary that comes back still accepts writes while the promoted standby does too: split brain. Revoke its write access before or as you promote.'
+    referenceAnchor: active-passive
+
+  - id: fail-3
+    subskill: failover-mechanics
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Route 53 fails the record over to us-west-2. Why do some clients keep hitting the dead region for minutes?'
+    options:
+      - text: 'Route 53 updates its own servers slowly'
+        misconceptionTag: route53-slow
+        followUp:
+          prompt: 'Where is the old answer still held: Route 53, or resolvers and clients?'
+          options:
+            - 'Resolvers and clients'
+            - 'Route 53 itself'
+          correct: 0
+      - text: 'Resolvers cache the old answer and connections persist'
+      - text: 'Health checks must fail for a full hour first'
+        misconceptionTag: hour-detection
+        followUp:
+          prompt: 'With checks every 30 s and 3 failures to trip, how long is detection?'
+          options:
+            - 'About 90 seconds'
+            - 'About an hour'
+          correct: 0
+    correct: 1
+    microExplanation: 'DNS answers are cached for the TTL, some resolvers keep them longer, and long-lived connections never re-resolve. Use a short TTL such as 60 s, or anycast via Global Accelerator, and count the tail in RTO.'
+    referenceAnchor: active-passive
+
+  - id: fail-4
+    subskill: rpo-rto
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'Failover steps take: detection 2 min, decision 4 min, promotion 1 min, scale-up 8 min, DNS 1 min. Is the RTO target of 15 minutes met? Enter the total in minutes.'
+    answer: 16
+    unit: 'minutes'
+    tolerance: 0.03
+    misconceptions:
+      - min: 8
+        max: 9
+        tag: only-largest-step
+        followUp:
+          prompt: 'Do the steps run one after another, or all at once?'
+          options:
+            - 'One after another, so add them'
+            - 'All at once, so take the max'
+          correct: 0
+      - min: 14
+        max: 15
+        tag: dropped-dns
+        followUp:
+          prompt: 'Is service back for users before DNS points them at the new region?'
+          options:
+            - 'No, DNS counts toward RTO'
+            - 'Yes, DNS is excluded'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'RTO is the sum of the sequential steps. What is 2 + 4 + 1 + 8 + 1?'
+      options:
+        - '16'
+        - '14'
+      correct: 0
+    microExplanation: '2 + 4 + 1 + 8 + 1 = 16 minutes, one over target. Scale-up dominates, so a larger warm standby fleet is the cheapest lever to get back under 15.'
+    referenceAnchor: worked-example
+
+  # --- active-active-writes ---
+  - id: aa-1
+    subskill: active-active-writes
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'A social app goes active-active in the EU and US. Most conflicts come from users editing their own profile. Simplest safe design?'
+    options:
+      - text: 'Give each user a home region for writes'
+      - text: 'Let any region write and merge on read'
+        misconceptionTag: merge-myth
+        followUp:
+          prompt: 'Do multi-writer stores usually merge concurrent updates, or drop one?'
+          options:
+            - 'Drop one'
+            - 'Merge both'
+          correct: 0
+      - text: 'Make all writes synchronous across regions'
+        misconceptionTag: sync-everything
+        followUp:
+          prompt: 'What does every write then pay?'
+          options:
+            - 'A cross-region round trip'
+            - 'Nothing extra'
+          correct: 0
+    correct: 0
+    devilsAdvocate:
+      prompt: 'A European user travels to New York. Does home-region partitioning now break them?'
+      options:
+        - 'No, writes are forwarded home at some extra latency'
+        - 'Yes, their data must migrate to the US region first'
+      correct: 0
+      explanation: 'The nearest region serves reads and forwards writes to the home region. A traveller pays a cross-ocean hop on writes; data only moves if they relocate for good.'
+    microExplanation: 'Partitioning by home region means each item has exactly one writer region, so conflicts cannot happen. It is the most common active-active design and also helps data residency.'
+    referenceAnchor: active-active
+
+  - id: aa-2
+    subskill: active-active-writes
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A bank needs RPO zero for multi-region writes. What does Spanner or CockroachDB charge for that?'
+    options:
+      - text: 'Last writer wins on concurrent updates'
+        misconceptionTag: lww-for-consensus
+        followUp:
+          prompt: 'Does last writer wins lose an update?'
+          options:
+            - 'Yes, one silently vanishes'
+            - 'No, both are kept'
+          correct: 0
+      - text: 'A cross-region round trip on every write'
+      - text: 'Nightly reconciliation between regions'
+        misconceptionTag: batch-reconcile
+        followUp:
+          prompt: 'If regions reconcile nightly, could a crash lose today''s writes?'
+          options:
+            - 'Yes, so RPO is not zero'
+            - 'No, RPO stays zero'
+          correct: 0
+    correct: 1
+    microExplanation: 'Consensus commits only when a quorum of regions agrees, so no committed write is lost. The price is at least one cross-region round trip, tens of milliseconds, on every commit.'
+    referenceAnchor: active-active
+
+  # --- backups-and-readiness ---
+  - id: bak-1
+    subskill: backups-and-readiness
+    angle: predict
+    difficulty: easy
+    type: choice
+    prompt: 'An engineer runs DROP TABLE orders on the primary. Aurora Global Database replicates to two regions. Five seconds later?'
+    options:
+      - text: 'The secondaries still have the table'
+        misconceptionTag: replication-is-backup
+        followUp:
+          prompt: 'Aurora global lag is under a second. Is a DROP replicated like any write?'
+          options:
+            - 'Yes, it is replicated'
+            - 'No, DDL is skipped'
+          correct: 0
+      - text: 'Every region has lost the table'
+      - text: 'Aurora blocks the drop in other regions'
+        misconceptionTag: replica-guard
+        followUp:
+          prompt: 'Can a read-only secondary refuse a change from its primary?'
+          options:
+            - 'No, it applies it'
+            - 'Yes, it can refuse'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Point-in-time backups run every few seconds. Why still schedule restore drills?'
+      options:
+        - 'Only a real restore proves data and RTO are usable'
+        - 'Drills are needed to keep the backups from expiring'
+      correct: 0
+      explanation: 'Backups can be corrupt, incomplete or too slow to restore. Restoring into a fresh account and checking the data is the only proof.'
+    microExplanation: 'Replication copies mistakes as faithfully as good writes. Only point-in-time backups, kept apart from production, let you restore to the moment before the drop.'
+    referenceAnchor: backups-still-matter
+
+  - id: bak-2
+    subskill: backups-and-readiness
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'Spot the flaw: "Our standby database is replicated, so failover is ready." The team never deployed anything else to the standby.'
+    options:
+      - text: 'Replication should be synchronous to be ready'
+        misconceptionTag: sync-equals-ready
+        followUp:
+          prompt: 'If data is perfect but no container images exist there, can the app start?'
+          options:
+            - 'No, it still fails'
+            - 'Yes, it starts'
+          correct: 0
+      - text: 'Secrets, images, DNS and quota may be missing'
+      - text: 'The standby should have its own separate schema'
+        misconceptionTag: separate-schema
+        followUp:
+          prompt: 'Would a different schema make promotion easier or harder?'
+          options:
+            - 'Harder'
+            - 'Easier'
+          correct: 0
+    correct: 1
+    microExplanation: 'Failover also needs secrets, images, certificates, DNS records and quota in the second region, and no hidden single-region dependency. Deploy both regions from the same pipeline and test it.'
+    referenceAnchor: what-else-must-be-in-the-second-region
+
+teachIt:
+  rpo-rto:
+    prompt: 'Explain RPO and RTO, and why you ask for them before choosing a DR design.'
+    rubric:
+      - 'RPO is acceptable data loss measured in time'
+      - 'RTO is acceptable downtime'
+      - 'Tighter targets cost more, so they pick the strategy'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"RPO and RTO always match, so one number covers both data and downtime."'
+        - '"RPO bounds the data you may lose; RTO bounds how long you may be down."'
+        - '"Tighter RPO and RTO cost more, so set them per system from business need."'
+      correct: 0
+      explanation: 'RPO and RTO are independent: frequent backups give a small RPO yet a rebuild can still take hours.'
+  dr-strategies:
+    prompt: 'Explain the four DR strategies and what each runs in the second region.'
+    rubric:
+      - 'Backup and restore keeps only backups; cheap and slow'
+      - 'Pilot light keeps data live; warm standby runs a small full copy'
+      - 'Active-active serves traffic everywhere at the highest cost'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Pilot light runs a scaled-down fleet that only needs to grow on failover."'
+        - '"Pilot light keeps replicated data live with app servers off or minimal."'
+        - '"Warm standby runs everything at small scale and scales up on failover."'
+      correct: 0
+      explanation: 'A running scaled-down fleet is warm standby; pilot light keeps the data live but compute off.'
+  failover-mechanics:
+    prompt: 'Explain what sets RPO and RTO in active-passive failover, and how split brain is avoided.'
+    rubric:
+      - 'Async replication lag is the RPO'
+      - 'RTO is the sum of detect, decide, promote, scale and DNS steps'
+      - 'Fence the old primary before or as you promote the standby'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Promote first; an old primary that returns will notice and stop by itself."'
+        - '"Fence the old primary by revoking its writes, then promote the standby."'
+        - '"Whatever had not replicated when the primary died is lost: that is RPO."'
+      correct: 0
+      explanation: 'A returning primary still believes it leads, so without fencing both accept writes and diverge.'
+  active-active-writes:
+    prompt: 'Explain three ways to handle writes in active-active and what each costs.'
+    rubric:
+      - 'Home region per user avoids conflicts entirely'
+      - 'Multi-writer with last writer wins silently drops one update'
+      - 'Global consensus gives RPO zero at a cross-region round trip per write'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"DynamoDB global tables merge concurrent writes, so balances stay right."'
+        - '"Last writer wins keeps one concurrent update and silently drops the other."'
+        - '"Consensus across regions commits only when a quorum of regions agrees."'
+      correct: 0
+      explanation: 'Global tables use last writer wins by default, which loses one of two concurrent debits.'
+  backups-and-readiness:
+    prompt: 'Explain why replication is not a backup, and what makes a standby region actually ready.'
+    rubric:
+      - 'Replication copies mistakes such as a dropped table'
+      - 'Point-in-time backups plus tested restores protect data'
+      - 'Secrets, images, DNS, certificates and quota must exist in both regions'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"A replica in another region doubles as our backup against bad migrations."'
+        - '"Replicas copy a dropped table within seconds, so keep point-in-time backups."'
+        - '"Deploy both regions from one pipeline so the standby has what it needs."'
+      correct: 0
+      explanation: 'A bad migration replicates to every region, so only backups kept apart from production can undo it.'
+
+capstone:
+  title: 'DR plan for a ticketing platform on AWS'
+  scenario: 'A ticketing platform runs in us-east-1 on Aurora PostgreSQL with an ECS fleet behind an ALB. The business sets RPO 5 seconds and RTO 15 minutes. Peak load is 3,000 writes/s, and a regional outage last year took the site down for 6 hours.'
+  subskills:
+    [rpo-rto, dr-strategies, failover-mechanics, active-active-writes, backups-and-readiness]
+  stages:
+    - type: choice
+      prompt: 'Which strategy is the cheapest that meets RPO 5 s and RTO 15 min?'
+      options:
+        - 'Cross-region backup and restore'
+        - 'Warm standby with Aurora Global Database'
+        - 'Active-active with multi-writer tables'
+      correct: 1
+      explanation: 'Backups miss both targets; active-active overshoots the RTO and adds write conflicts. Aurora Global Database lags under a second, and a running small fleet can scale up within 15 minutes.'
+    - type: numeric
+      prompt: 'During failover, lag is 1.5 s at 3,000 writes/s. How many writes are lost?'
+      answer: 4500
+      unit: 'writes'
+      tolerance: 0.1
+      explanation: '3,000 × 1.5 = 4,500 writes, inside the 5 s RPO. Reconcile purchases against the payment provider afterwards.'
+    - type: numeric
+      prompt: 'Detection takes 1.5 min, the decision 3 min, promotion 1 min, scale-up 7 min and DNS 1 min. What is the total RTO in minutes?'
+      answer: 13.5
+      unit: 'minutes'
+      tolerance: 0.05
+      explanation: '1.5 + 3 + 1 + 7 + 1 = 13.5 minutes, inside 15 with little margin. Scale-up dominates, so a larger standby fleet is the cheapest lever.'
+    - type: choice
+      prompt: 'A week later a migration corrupts the seats table and replicates everywhere. What recovers it?'
+      options:
+        - 'Fail over to the us-west-2 secondary'
+        - 'Point-in-time restore to just before it'
+        - 'Raise the Route 53 health check interval'
+      correct: 1
+      explanation: 'The secondary has the same corruption. A point-in-time restore from backups kept apart from production is the only way back.'

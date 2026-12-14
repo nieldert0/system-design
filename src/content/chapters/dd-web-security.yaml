@@ -1,0 +1,283 @@
+id: dd-web-security
+title: Web Application Attacks & API Abuse
+recap:
+  - title: Injection is fixed by separating code from data
+    summary: Parameterized queries send SQL text and values on separate channels, so no payload can change the query's structure. Identifiers such as ORDER BY columns cannot be bound, so map them through a fixed allowlist instead of escaping.
+  - title: XSS is fixed at output, contained by CSP
+    summary: Encode for the exact context (HTML body, attribute, JS string, URL) at render time, and ship a strict nonce-based CSP so injected script without the nonce never runs. HttpOnly hides the cookie from script but not the session's authority.
+  - title: CSRF and CORS are about who may send and who may read
+    summary: SameSite cookies and synchronizer tokens stop cross-site writes; GET must never mutate state. CORS only relaxes reads, so reflecting any Origin with credentials allowed hands authenticated responses to every site.
+  - title: Authorization belongs in every query
+    summary: BOLA happens when an endpoint trusts an object id. Scope every lookup by the authenticated tenant or owner, and bind request bodies to explicit allowlisted DTOs so clients cannot over-post fields like role or is_admin.
+  - title: Tokens and APIs fail at the edges
+    summary: Pin the JWT algorithm server-side, treat kid as untrusted input, and never put secrets in claims. Cap GraphQL depth, cost and batch size, avoid backtracking regexes, and validate redirect URIs by exact match.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why does a prepared statement stop `' OR 1=1 --` where a quote-escaping helper may not?
+    options:
+      - The value is sent apart from the SQL text, so it can never become query syntax
+      - The driver strips SQL keywords such as OR and UNION from bound parameter values
+      - The database caches the plan, so a second query shape is rejected as a mismatch
+      - Bound values are hex-encoded by the driver, which hides quotes from the parser
+    correct: 0
+    explanation: >
+      With a prepared statement the query structure is parsed before any value arrives, and the
+      value travels as data, so no character in it can alter syntax. Escaping helpers fail on
+      charset tricks, numeric contexts with no quotes, and forgotten call sites. Keyword stripping
+      is not what drivers do and would break legitimate data anyway.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Sortable admin table
+    scenarioContext: >
+      An endpoint builds `SELECT * FROM orders ORDER BY ${req.query.sort}`. The team already uses
+      bound parameters for every WHERE value and wants to fix this line the same way.
+    prompt: What is the correct fix for the sort column?
+    options:
+      - "Bind sort as a parameter, like the WHERE values, with a ? placeholder"
+      - "Escape quotes in sort and wrap it in single quotes before concatenating it"
+      - "Map sort through a fixed allowlist of column names, rejecting anything else"
+      - "Block sort values containing spaces, semicolons or SQL comment markers like --"
+    correct: 2
+    explanation: >
+      Placeholders bind values, not identifiers, so binding the column either errors or sorts by a
+      constant string. An allowlist that maps user input to known column names is the only safe
+      option. Blocklisting spaces and semicolons fails because payloads like `(CASE WHEN ...)`
+      need neither, enabling boolean-based blind injection through the sort.
+
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    prompt: A stored-XSS bug exists but the session cookie is HttpOnly. What can the attacker still do?
+    options:
+      - Nothing; HttpOnly blocks script from making any credentialed request
+      - Read the cookie through document.cookie once the page fully loads
+      - Send same-origin fetch calls that ride the cookie and act as the victim
+      - Only deface the page, because XSS cannot reach any server-side API at all
+    correct: 2
+    explanation: >
+      HttpOnly hides the cookie value from JavaScript, so it cannot be exfiltrated the way a
+      localStorage token can. But the injected script runs on the site's origin, so the browser
+      attaches the cookie to its fetch calls and the attacker can change email, transfer funds or
+      read API data. HttpOnly limits theft, not abuse in place.
+
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: Which CSP setup actually stops injected inline scripts on a page with a stored XSS?
+    options:
+      - "script-src 'self' 'unsafe-inline' plus an X-XSS-Protection: 1 header"
+      - "script-src 'nonce-r4nd0m' 'strict-dynamic' with a fresh nonce per response"
+      - "script-src * so only scripts loaded over HTTPS are allowed to execute"
+      - "default-src 'self' while keeping inline onclick event handlers for legacy widgets"
+    correct: 1
+    explanation: >
+      A per-response nonce means only script tags the server rendered carry a valid token, so an
+      injected `<script>` lacks it and is blocked; strict-dynamic lets trusted scripts load their
+      dependencies. Adding unsafe-inline disables exactly the protection you need, and
+      X-XSS-Protection is a deprecated filter browsers have removed.
+
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Logout link that does too much
+    scenarioContext: >
+      The app exposes `GET /account/delete?confirm=1` behind a session cookie set with
+      SameSite=Lax. A forum lets users post images by URL.
+    prompt: Why is this endpoint still exploitable?
+    options:
+      - Lax cookies ride top-level GET navigations, so a link can trigger the delete
+      - Lax cookies are sent on every cross-site subresource request, including images
+      - SameSite is ignored for cookies that were set without the Secure attribute
+      - Browsers treat a forum hosted on HTTPS as same-site with every other site
+    correct: 0
+    explanation: >
+      Lax withholds the cookie on cross-site subresources like img tags but sends it on top-level
+      GET navigations, so a posted link or a window.open still deletes the account. The real bug is
+      a state-changing GET; it must be POST with a CSRF token. The image vector alone is blocked by
+      Lax, which is why the second option is wrong.
+
+  - id: q06
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A 6-digit SMS OTP lives 10 minutes and the API allows 5 guesses per OTP before locking it.
+      An attacker requests a fresh OTP and burns 5 guesses each time. How many OTP cycles are
+      needed on average (expected) to hit one, given 1,000,000 equally likely codes?
+    answer: 200000
+    unit: cycles
+    tolerance: 2000
+    explanation: >
+      Each cycle tries 5 of the 1,000,000 codes against a freshly drawn OTP, so the success chance
+      per cycle is 5 / 1,000,000 and the expected number of cycles is 1,000,000 / 5 = 200,000. The
+      per-code lockout alone is not enough; also cap OTP issuance per account per day.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: "`GET /api/invoices/9f1c...` returns any invoice whose UUID you know. What is the fix?"
+    options:
+      - Switch to longer UUIDv4 ids so invoice ids can no longer be guessed
+      - Scope the query by the caller's tenant, such as WHERE tenant_id = ?
+      - Rate limit the endpoint so enumerating invoice ids takes far too long
+      - Encrypt ids in URLs so users cannot copy them into another account
+    correct: 1
+    explanation: >
+      This is Broken Object Level Authorization: possession of an id is treated as permission. Ids
+      leak through emails, logs, referers and shared links, so unguessable ids are not access
+      control. Every lookup must filter by the authenticated owner or tenant. Rate limits slow
+      enumeration but do nothing about an id that was simply leaked.
+
+  - id: q08
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Profile update grants admin
+    scenarioContext: >
+      `PATCH /me` runs `User.update(req.user.id, req.body)`. A tester sends
+      `{"name":"Al","role":"admin"}` and gets an admin session.
+    prompt: What is the right structural fix?
+    options:
+      - Delete role from req.body with a denylist before passing it to the ORM
+      - Mark role as hidden in the API docs so clients do not know it is writable
+      - Bind the body to a DTO that lists only name, avatar and other safe fields
+      - Validate that the role string is one of the enum values the app supports
+    correct: 2
+    explanation: >
+      Mass assignment happens when request JSON is spread straight into a model. An explicit
+      allowlisted DTO means new sensitive columns are unwritable by default. A denylist fails as
+      soon as someone adds is_verified or tenant_id to the model. Enum validation still lets any
+      user pick admin, since admin is a valid role.
+
+  - id: q09
+    kind: edge-case
+    difficulty: hard
+    prompt: "An API returns `Access-Control-Allow-Origin: <request Origin>` plus `Allow-Credentials: true`. Impact?"
+    options:
+      - None, because browsers refuse credentials whenever the origin is reflected
+      - Only GET reads leak; any POST is blocked by the CORS preflight anyway
+      - Any website a user visits can read that user's authenticated API data
+      - Only subdomains of the API's own site can read the responses it returns
+    correct: 2
+    explanation: >
+      Reflecting the Origin is equivalent to trusting every site, and with credentials allowed the
+      browser attaches cookies and lets the attacker's page read the response body. Browsers only
+      reject the literal `*` with credentials, which is why developers reflect instead. The fix is
+      an exact allowlist of trusted origins.
+
+  - id: q10
+    kind: mcq
+    difficulty: hard
+    prompt: An RS256 API verifies with `jwt.verify(token, publicKeyPem)` and no algorithm list. The attack?
+    options:
+      - Sign an HS256 token using the public key PEM as the HMAC secret
+      - Brute force the RSA private key from several captured signatures
+      - Replay an expired token, since exp is not checked by verify here
+      - Swap the payload and keep the original signature from a real token
+    correct: 0
+    explanation: >
+      If the library picks the algorithm from the token header, an attacker sets alg to HS256 and
+      signs with the public key bytes as the HMAC key, which the server then uses to verify. The
+      fix is to pin algorithms to RS256 on the server. Reusing an old signature over a new payload
+      fails because the signature covers the payload.
+
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    prompt: "A JWT header carries `\"kid\": \"../../dev/null\"` and the server reads the key file by kid. Result?"
+    options:
+      - The verifier rejects it, since a kid must always be a base64url string
+      - The key becomes empty, so a token HMAC-signed with an empty key passes
+      - Only the token's header is affected; its signature is still checked
+      - The server falls back to its default key, which keeps the token safe
+    correct: 1
+    explanation: >
+      Using kid to build a file path or SQL query turns it into an injection point. Pointing it at
+      /dev/null yields an empty key, and the attacker signs with that same empty secret, so the
+      signature verifies. kid must be looked up in a fixed key map. The header is not separately
+      trusted; the signature check itself is what gets subverted.
+
+  - id: q12
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: GraphQL login endpoint
+    scenarioContext: >
+      Login attempts are limited to 10 HTTP requests per minute per IP. An attacker sends one
+      request containing 500 aliased `login(email, password)` mutations.
+    prompt: What does this reveal, and what fixes it?
+    options:
+      - Nothing; one request is one attempt, so the rate limit still holds here
+      - Aliases are cached, so only the first mutation actually reaches the resolver
+      - Limit HTTP body size to 1 KB so that multi-operation documents cannot parse
+      - Limits must count resolver calls, so cap aliases and rate limit per account
+    correct: 3
+    explanation: >
+      Batching and aliasing pack many operations into one HTTP request, so a per-request limit
+      lets 500 password guesses through as one. Count cost or operations per request and rate
+      limit sensitive resolvers per target account. A body size cap is brittle and blocks
+      legitimate queries while small alias batches still fit.
+
+  - id: q13
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A password-reset token is built from 16 random characters drawn from a 62-symbol alphabet
+      (a-z, A-Z, 0-9). How many bits of entropy does it carry (round to the nearest whole bit)?
+    answer: 95
+    unit: bits
+    tolerance: 1
+    explanation: >
+      Each symbol carries log2(62) = 5.954 bits, and 16 of them give 95.3 bits. That is well above
+      the roughly 64 bits needed to defeat online guessing, but only if a CSPRNG picks each symbol.
+      Math.random or a timestamp seed collapses the real entropy far below the alphabet math.
+
+  - id: q14
+    kind: edge-case
+    difficulty: standard
+    prompt: "A sign-up regex `^(a+)+$` meets input `aaaaaaaaaaaaaaaaaaaaaaaaaaaa!`. What happens?"
+    options:
+      - It fails fast at the bang, since the anchor stops the scan at that point
+      - The engine backtracks exponentially and pins a CPU core for seconds
+      - The engine caches the failed prefix, so retries cost linear time only
+      - It matches, because the nested group also accepts trailing punctuation
+    correct: 1
+    explanation: >
+      Nested quantifiers let a backtracking engine split the run of a's in 2^n ways before it
+      concludes no match, so a 30-char input can stall a Node event loop. Rewrite to `^a+$`, cap
+      input length, or use a linear engine like RE2. Backtracking engines do not memoize failed
+      prefixes, which is why the caching option is wrong.
+
+  - id: q15
+    kind: mcq
+    difficulty: standard
+    prompt: An OAuth server validates redirect_uri with `startsWith("https://app.example.com")`. The risk?
+    options:
+      - None; the scheme and host are both fixed by the prefix check already
+      - Only http downgrades, which HSTS on the app domain already blocks
+      - The code is sent to a path the app does not route, so it just 404s
+      - A host like app.example.com.evil.io passes and receives the auth code
+    correct: 3
+    explanation: >
+      A prefix match accepts app.example.com.evil.io and app.example.com@evil.io, so the
+      authorization code lands on an attacker host. Redirect URIs must be exact-matched against
+      registered values. A 404 on an unrouted path would be harmless, but here the host itself is
+      attacker-controlled.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A WAF blocks an IP after 20 failed logins per hour. An attacker sprays one common password
+      across accounts using 400 proxy IPs for 6 hours, staying just under the block. How many
+      accounts can be tried?
+    answer: 45600
+    unit: accounts
+    tolerance: 0
+    explanation: >
+      Staying under 20 failures means 19 attempts per IP per hour, so 400 IPs give 7,600 per hour
+      and 45,600 over 6 hours, one per account. Per-IP thresholds miss spraying because each
+      account sees one failure. Detect by global failure rate per password and add breached-
+      password checks and MFA.

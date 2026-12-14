@@ -1,0 +1,243 @@
+id: ch-09
+title: AWS Network Services
+recap:
+  - title: Subnet math loses five
+    summary: AWS reserves the network address, router, DNS, a future address and broadcast in every subnet, so usable hosts are 2^(32-n) - 5. Small subnets run out of IPs for EKS pods fast.
+  - title: NAT costs per gigabyte
+    summary: NAT Gateway bills hourly plus $0.045 per GB processed and is zonal. Gateway endpoints for S3 and DynamoDB are free and take that traffic off NAT entirely.
+  - title: Security Groups vs NACLs
+    summary: Security Groups are stateful, allow-only and attach to ENIs; NACLs are stateless, ordered and per subnet. Stateless means return traffic on ephemeral ports needs its own rule.
+  - title: Peering does not scale, TGW does
+    summary: Peering is non-transitive, so a full mesh needs n(n-1)/2 links. Transit Gateway is a hub with route tables; PrivateLink exposes one service one way, even across overlapping CIDRs.
+  - title: Edge choice depends on cacheability
+    summary: CloudFront caches HTTP at the edge with OAC to lock S3. Global Accelerator gives two static Anycast IPs and rides the AWS backbone for TCP and UDP that cannot be cached.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: NAT bill shock from S3
+    scenarioContext: >
+      Private-subnet Spark jobs read 200 TB per month from S3 in the same Region. The NAT Gateway line item is about $9,000 per month.
+    prompt: What is the cheapest fix that keeps the subnets private?
+    options:
+      - Add an S3 Interface Endpoint in every Availability Zone
+      - Add an S3 Gateway Endpoint to private route tables
+      - Replace the NAT Gateway with a self-managed NAT instance
+      - Move the Spark cluster to public subnets with public IPs
+    correct: 1
+    explanation: >
+      Gateway endpoints for S3 and DynamoDB cost nothing and route S3 traffic around NAT, eliminating the $0.045/GB processing charge. Interface endpoints work too but bill per hour per AZ plus $0.01/GB, so they are strictly worse for in-Region S3 at this volume.
+
+  - id: q02
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Responses vanish at the NACL
+    scenarioContext: >
+      A NACL allows inbound 443 and outbound 443 only. Clients reach the ALB, but every connection times out.
+    prompt: What is missing?
+    options:
+      - Outbound allow for ephemeral ports 1024-65535 to clients
+      - An inbound allow rule for ICMP so path MTU can be found
+      - A Security Group outbound rule for port 443 on the ALB
+      - An explicit deny rule so the default rule does not apply
+    correct: 0
+    explanation: >
+      NACLs are stateless, so return traffic to client ephemeral ports must be allowed explicitly. Security Groups are stateful and already allow responses; the ALB's SG outbound rule is irrelevant to replies.
+
+  - id: q03
+    kind: mcq
+    difficulty: standard
+    prompt: Why can't VPC A reach VPC C through a peered VPC B?
+    options:
+      - B's Security Groups block forwarded traffic by default
+      - Peering supports only two VPCs in the same account
+      - The A to C traffic needs a NAT Gateway inside VPC B
+      - Peering is non-transitive; routes never pass through B
+    correct: 3
+    explanation: >
+      VPC peering deliberately does not forward traffic between peers, regardless of route tables or SGs. You need direct A-C peering or a Transit Gateway hub; peering itself works across accounts and Regions.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: SaaS with overlapping CIDRs
+    scenarioContext: >
+      You sell an API to 300 customers. Many use 10.0.0.0/16, the same as your VPC, and want private access without exposing their networks.
+    prompt: What should you use?
+    options:
+      - Transit Gateway with a route table per customer
+      - VPC peering with each customer account in turn
+      - PrivateLink endpoint service behind an NLB
+      - Site-to-Site VPN per customer with static routes
+    correct: 2
+    explanation: >
+      PrivateLink places an interface endpoint with the customer's own IP in their VPC, so overlapping CIDRs never matter and access is one-way to your service. Peering and TGW route between networks, which fails on overlap and exposes far more than one API.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Why use a Route 53 Alias record instead of a CNAME for example.com?
+    options:
+      - Alias records resolve faster because they skip TTLs
+      - CNAMEs are not allowed at the zone apex; Alias is
+      - CNAMEs cannot point to resources in another Region
+      - Alias records support weighted routing; CNAMEs don't
+    correct: 1
+    explanation: >
+      DNS forbids a CNAME at the apex because it must coexist with SOA and NS records, while an Alias answers with the target's A/AAAA records directly, and queries to AWS targets are free. CNAMEs support weighted policies too, so that is not the difference.
+
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Single NAT takes down AZs
+    scenarioContext: >
+      Three private subnets in three AZs all route 0.0.0.0/0 to one NAT Gateway in us-east-1a. AZ 1a has an outage.
+    prompt: What is the right design?
+    options:
+      - One NAT Gateway per AZ, each subnet routing to its own
+      - One NAT Gateway in 1a with a standby in 1b for failover
+      - Turn on NAT Gateway Multi-AZ mode for automatic failover
+      - Route private subnets through the Internet Gateway instead
+    correct: 0
+    explanation: >
+      A NAT Gateway is zonal, so outbound access for all AZs dies with 1a. A NAT per AZ also avoids cross-AZ data charges; there is no Multi-AZ toggle for a public NAT Gateway.
+
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Cross-zone bill surprise
+    scenarioContext: >
+      An NLB spans 3 AZs with very uneven targets: 10 in 1a and 2 in each other AZ. Someone enables cross-zone load balancing.
+    prompt: What changes?
+    options:
+      - Nothing, since NLB always balances across zones by default
+      - Clients get new IPs because NLB EIPs move to the busiest AZ
+      - Connections become sticky to the AZ of the first request
+      - Load evens out, but cross-AZ data transfer is now billed
+    correct: 3
+    explanation: >
+      NLB has cross-zone off by default, so each AZ node sends only to its own targets; turning it on balances load but incurs inter-AZ data charges. ALB has it always on with no cross-zone charge, which is the common mix-up.
+
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: When is Global Accelerator the better fit than CloudFront?
+    options:
+      - A static website with images that rarely change
+      - An S3 bucket that must be reachable only from the CDN
+      - Non-HTTP UDP game traffic needing static Anycast IPs
+      - Edge functions rewriting headers on every request
+    correct: 2
+    explanation: >
+      Global Accelerator proxies TCP and UDP over the AWS backbone with two static Anycast IPs and fast regional failover, and it never caches. CloudFront wins for cacheable HTTP, OAC-protected S3 origins and edge functions.
+
+  - id: q09
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Mesh of 12 VPCs
+    scenarioContext: >
+      A company has 12 VPCs that all need any-to-any connectivity and expects 30 VPCs within a year.
+    prompt: What is the right network design?
+    options:
+      - Full-mesh VPC peering managed through Terraform modules
+      - Transit Gateway with VPC attachments and route tables
+      - PrivateLink endpoint services exposed by every VPC
+      - Shared VPC subnets for every team via AWS RAM sharing
+    correct: 1
+    explanation: >
+      Full mesh needs n(n-1)/2 peerings, 66 now and 435 at 30 VPCs, each with route entries. TGW scales as one attachment per VPC; PrivateLink is per service and one-way, not general routing.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: S3 bucket still public
+    scenarioContext: >
+      A team moved its S3 origin behind CloudFront but users can still fetch objects directly from the bucket URL.
+    prompt: What actually closes the bucket?
+    options:
+      - Bucket policy allowing only CloudFront via OAC SourceArn
+      - Enabling a CloudFront cache policy with signed URLs only
+      - Configuring the S3 bucket as a static website endpoint
+      - Adding a WAF web ACL on the CloudFront distribution
+    correct: 0
+    explanation: >
+      OAC signs origin requests, and the bucket policy must grant s3:GetObject only to cloudfront.amazonaws.com with the distribution's SourceArn, plus Block Public Access. WAF and signed URLs only govern the CloudFront path, not direct S3 access.
+
+  - id: q11
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Users routed to the far Region
+    scenarioContext: >
+      An app runs in us-east-1 and ap-southeast-1. Singapore users get routed to Virginia with a geolocation policy set only for the US.
+    prompt: Which Route 53 policy best minimizes latency for everyone?
+    options:
+      - Geolocation with a default record pointing to Virginia
+      - Weighted routing split 50/50 between the two Regions
+      - Failover routing with Singapore as the primary record
+      - Latency-based routing with health checks per Region
+    correct: 3
+    explanation: >
+      Latency routing picks the Region with the lowest measured latency from the resolver, and health checks drop a failed Region. Geolocation is for compliance or localization and needs a mapping for every location, otherwise traffic falls to the default.
+
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: What does a Gateway Load Balancer do that an NLB cannot?
+    options:
+      - Terminate TLS and route on HTTP host and path rules
+      - Assign static Elastic IPs per Availability Zone
+      - Transparently insert inline appliances using GENEVE
+      - Preserve the client source IP for TCP backends
+    correct: 2
+    explanation: >
+      GWLB is a bump-in-the-wire that sends all traffic through firewall or IDS fleets with GENEVE encapsulation and flow stickiness. NLB already offers static EIPs and source IP preservation; TLS and path routing are ALB features.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: EKS runs out of IPs
+    scenarioContext: >
+      EKS with the VPC CNI runs in /24 subnets. Nodes are healthy, yet new pods are stuck with "failed to assign an IP address".
+    prompt: What is the most likely cause and fix?
+    options:
+      - The kube-proxy iptables table is full; switch to IPVS mode
+      - Each pod takes a VPC IP; add secondary CIDRs or prefix mode
+      - CoreDNS lacks replicas; scale it with the cluster autoscaler
+      - Node SG blocks pod traffic; add a self-referencing rule
+    correct: 1
+    explanation: >
+      The VPC CNI gives every pod a real VPC IP and warm pools reserve extra, so a /24 with 251 usable addresses drains quickly. Add a secondary CIDR such as 100.64.0.0/16 with custom networking, or use prefix delegation.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      How many usable IP addresses does an AWS subnet with a /26 CIDR provide?
+    answer: 59
+    unit: IPs
+    tolerance: 0
+    explanation: >
+      2^(32-26) = 64 addresses minus the 5 AWS reserves (network, router, DNS, future use, broadcast) = 59 usable. Plan EKS subnets with this math, since each pod consumes one.
+
+  - id: q15
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      Twenty VPCs need full-mesh VPC peering. How many peering connections are required?
+    answer: 190
+    unit: connections
+    tolerance: 0
+    explanation: >
+      n(n-1)/2 = 20 x 19 / 2 = 190 connections, each needing route table entries both ways. A Transit Gateway needs only 20 attachments.
+
+  - id: q16
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Private instances pull 50 TB per month from S3 through a NAT Gateway at $0.045 per GB processed (1 TB = 1000 GB). What is the monthly processing charge in dollars?
+    answer: 2250
+    unit: USD
+    tolerance: 0
+    explanation: >
+      50,000 GB x $0.045 = $2,250 per month in processing alone, before hourly charges. An S3 Gateway endpoint makes this $0, since gateway endpoints are free.

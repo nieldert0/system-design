@@ -1,1 +1,1 @@
-export const SITE_NAME = 'System Design Notes';
+export const SITE_NAME = 'System Design Drills';

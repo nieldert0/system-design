@@ -1,0 +1,177 @@
+id: bonus-api-rate-limiter
+title: Design an API rate limiter
+recap:
+  - title: Check-and-increment must be one atomic step
+    summary: A GET then INCR from many gateway nodes races and over-admits; a Redis Lua script or INCR-then-compare makes the decision atomic on the shard that owns the key.
+  - title: Fixed windows allow a 2x burst at the boundary
+    summary: A client can spend its full quota in the last second of one window and again in the first second of the next; a sliding-window counter weights the previous window to smooth this at O(1) memory.
+  - title: Global quotas trade accuracy for latency
+    summary: Cross-region synchronous counting adds a WAN round trip per request, so most systems lease quota slices to each region and accept small overshoot.
+  - title: Failure policy is a product decision
+    summary: When the limiter store is down, fail-open protects availability and fail-closed protects the backend; pick per endpoint, and keep a local in-process fallback limit.
+  - title: Tell clients how to back off
+    summary: Return 429 with Retry-After and remaining-quota headers so well-behaved clients slow down instead of retrying immediately and amplifying the overload.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why do teams wrap the rate-limit check in a Redis Lua script instead of GET then SET?
+    options:
+      - The script runs atomically, so no two gateways read the same count
+      - Lua scripts are cached on replicas, so reads skip the primary
+      - Scripts batch keys across shards, so one call covers all regions
+      - Lua avoids TTL drift because expiry is computed on the client side
+    correct: 0
+    explanation: >
+      Redis executes a Lua script as one uninterruptible unit, so the read-compare-increment cannot interleave with another gateway's request. Replica caching is wrong: scripts that write must run on the primary, and cross-slot scripts fail in Redis Cluster.
+  - id: q02
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Boundary burst on fixed window
+    scenarioContext: >
+      Limit is 100 req/min with a fixed window. A scraper sends 100 requests at 12:00:59 and 100 more at 12:01:00, and the backend pages.
+    prompt: Which change stops this burst with the least memory per client?
+    options:
+      - Store every request timestamp in a sorted set and trim old ones
+      - Use a sliding-window counter weighting the prior window's count
+      - Shorten the window to one second and divide the quota by sixty
+      - Add a second fixed window offset by thirty seconds to the first
+    correct: 1
+    explanation: >
+      The sliding-window counter keeps two integers and estimates the rolling count, removing the 2x boundary spike at O(1) memory. A sorted-set log is exact but stores one entry per request, which is far costlier at 100 req/min per client.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Redis cluster goes dark
+    scenarioContext: >
+      The limiter's ElastiCache cluster fails over for 40 seconds. The API fronts a payment-authorization backend that tips over above 2x normal load.
+    prompt: What should the gateway do while the limiter store is unreachable?
+    options:
+      - Fail open globally, since dropping paid traffic costs more than risk
+      - Block every request with 503 until Redis confirms the new primary
+      - Fall back to a per-node in-memory limit sized to the node's share
+      - Queue requests in the gateway and replay them once Redis is back
+    correct: 2
+    explanation: >
+      A local token bucket sized to each node's share of the quota keeps the fragile backend protected without rejecting everyone. Blind fail-open is tempting for availability but lets a 2x surge reach a backend known to collapse at exactly that load.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Sizing the counter store
+    scenarioContext: >
+      10 million active API keys, each tracked with a sliding-window counter: two 8-byte counts plus about 64 bytes of key and Redis overhead.
+    prompt: Roughly how many MB of memory do the counters need?
+    answer: 800
+    unit: MB
+    tolerance: 0.15
+    explanation: >
+      Each key is roughly 16 bytes of counts plus 64 bytes of overhead, about 80 bytes, and 10M times 80 bytes is about 800 MB. The 80 MB answer forgets that per-key overhead dominates the tiny counters themselves.
+  - id: q05
+    kind: mcq
+    difficulty: hard
+    prompt: A global 1,000 req/s quota spans three regions. What keeps p99 latency low?
+    options:
+      - Lease quota slices to each region and rebalance them every second
+      - Route every check to one home region holding the global counter
+      - Use DynamoDB global tables with strongly consistent counter writes
+      - Count locally and reconcile hourly, refunding any overshoot later
+    correct: 0
+    explanation: >
+      Leasing slices lets each region decide locally and only sync allocations periodically, bounding overshoot to one lease interval. A single home region is exact but adds a cross-region round trip to every request, which is the latency you were trying to avoid.
+  - id: q06
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Retry storm after throttling
+    scenarioContext: >
+      Mobile clients get 429s during a sale and immediately retry in tight loops, tripling request volume against the gateway.
+    prompt: What is the most effective server-side response change?
+    options:
+      - Return 503 so clients treat it as an outage and stop retrying
+      - Send 429 with Retry-After and rate-limit headers clients can honor
+      - Silently drop throttled requests so clients wait for a timeout
+      - Return 200 with an empty body so the client sees no error state
+    correct: 1
+    explanation: >
+      Retry-After tells compliant clients exactly when to come back, turning tight loops into spaced retries. A 503 is tempting but many SDKs retry 5xx aggressively with no hint of when, which makes the storm worse.
+  - id: q07
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: One tenant melts one shard
+    scenarioContext: >
+      A single tenant sends 80k req/s. All its counter updates hash to one Redis shard whose CPU hits 100% while others idle.
+    prompt: How do you relieve the hot counter shard?
+    options:
+      - Move that tenant's key to a larger node type in the same cluster
+      - Raise the tenant's limit so fewer requests are rejected and retried
+      - Split the key into N sub-counters and give each a slice of the quota
+      - Replace Redis INCR with a DynamoDB atomic counter on the same key
+    correct: 2
+    explanation: >
+      Splitting into sub-counters spreads writes across shards, with each holding quota divided by N, so no single shard sees all 80k ops. Moving to DynamoDB keeps one partition key hot and hits its per-partition write ceiling instead.
+  - id: q08
+    kind: mcq
+    difficulty: standard
+    prompt: Why is a token bucket often preferred over a leaky bucket for public APIs?
+    options:
+      - It needs no shared state, so each gateway node can enforce it alone
+      - It guarantees a perfectly constant outflow rate to the backend
+      - It never rejects requests, because excess calls wait in a queue
+      - It permits short bursts up to bucket size while capping the average
+    correct: 3
+    explanation: >
+      A token bucket lets clients burst up to the bucket capacity while refill rate caps the long-run average, matching bursty real clients. Constant outflow is the leaky bucket's property, which smooths traffic but adds queueing delay.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Sliding counter estimate
+    scenarioContext: >
+      Limit 100/min. The previous minute saw 80 requests, the current minute has 30 so far, and we are 15 seconds into it.
+    prompt: What does the sliding-window counter estimate as the current rate?
+    answer: 90
+    unit: req/min
+    tolerance: 0.05
+    explanation: >
+      The estimate is 30 + 80 times 0.75 = 90, because 75% of the previous window still overlaps the rolling minute. Answering 110 adds the full previous count, ignoring that only part of it falls inside the window.
+  - id: q10
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Limits drift across gateways
+    scenarioContext: >
+      Each of 50 gateway pods keeps a local token bucket of limit/50. After autoscaling to 120 pods, customers exceed contracts by 2.4x.
+    prompt: What is the root cause of the overshoot?
+    options:
+      - Token refill uses wall clocks that drift between autoscaled pods
+      - Per-pod shares were fixed at deploy time and not resized on scale
+      - The load balancer pins each client to one pod via sticky sessions
+      - New pods start with full buckets, so each scale event adds bursts
+    correct: 1
+    explanation: >
+      Each pod still grants limit/50, so 120 pods admit 2.4 times the contract, exactly the observed ratio. Full initial buckets do add a burst, but that is a one-time spike, not a sustained 2.4x overshoot.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Limiting by IP behind NAT
+    scenarioContext: >
+      An enterprise customer's 5,000 employees share one egress IP and keep hitting a 100 req/min per-IP limit on the login page.
+    prompt: What key should the limiter use for authenticated endpoints?
+    options:
+      - The X-Forwarded-For header value supplied by the client request
+      - The source IP combined with the User-Agent string of the browser
+      - The API key or user ID, with IP limits kept only for unauthenticated
+      - A hash of the TLS session ID so each connection gets its own quota
+    correct: 2
+    explanation: >
+      Identity-based keys give each user their own quota regardless of shared NAT, while IP limits still guard unauthenticated paths. IP plus User-Agent seems finer-grained, but corporate fleets share browser builds, so the collision remains.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Where should a rate limiter sit to shed abusive traffic most cheaply?
+    options:
+      - Inside each microservice so limits match the service's capacity
+      - In the database proxy, since that is the scarcest shared resource
+      - In the client SDK so requests are never sent when over quota
+      - At the API gateway or edge, before requests reach app servers
+    correct: 3
+    explanation: >
+      Rejecting at the edge spends the least compute per abusive request and protects every service behind it. Per-service limits are still useful for capacity, but abusive traffic has already consumed TLS, routing, and auth by then.

@@ -1,0 +1,500 @@
+module: aws-messaging-and-ops
+
+subskills:
+  - id: sqs-queues
+    title: SQS queues, visibility and DLQs
+    intro: 'SQS Standard gives near-unlimited throughput with at-least-once delivery and best-effort order; FIFO gives ordered, exactly-once processing per MessageGroupId at 300 msg/s (3,000 with batching, more in high-throughput mode). A received message hides for the visibility timeout, so long jobs must extend it (heartbeat) or it is redelivered. Long polling cuts empty receives, and a dead-letter queue catches poison pills after maxReceiveCount attempts.'
+  - id: sns-and-eventbridge
+    title: SNS fan-out vs EventBridge routing
+    intro: 'SNS pushes each message to every subscriber with low latency; SNS → one SQS queue per consumer gives each consumer its own durability, retries and pace. Subscription filter policies drop irrelevant messages at the topic. EventBridge routes events by content across AWS, SaaS and custom buses, adds a schema registry and archive/replay, but with higher latency and lower default throughput than SNS.'
+  - id: step-functions-orchestration
+    title: Step Functions Standard vs Express
+    intro: 'Standard workflows run up to a year, execute each step exactly once, keep a full audit history and support Saga compensations and .waitForTaskToken callbacks for human or external steps. Express workflows run up to 5 minutes, at-least-once, at very high rates (100k+/s) and cost far less per transition. Pick by duration, semantics and volume.'
+  - id: observability-cw-xray
+    title: CloudWatch, X-Ray and CloudTrail
+    intro: 'CloudWatch holds metrics, logs and alarms; the Embedded Metric Format turns structured log lines into metrics without PutMetricData calls. X-Ray traces one request across services by propagating a trace ID and sampling a fraction of requests. CloudTrail is the API audit log (who changed this IAM policy or bucket), not application telemetry.'
+  - id: iam-kms-secrets
+    title: IAM, KMS and secrets
+    intro: 'Workloads get IAM roles with short-lived STS credentials, never static access keys. Policy evaluation starts at deny, an explicit Deny always wins, and SCPs and permission boundaries cap what any Allow can grant. KMS uses envelope encryption: a data key encrypts the data and KMS encrypts the data key, and caching data keys avoids KMS throttling and cost. Secrets Manager rotates secrets automatically; Parameter Store is cheaper config with no built-in rotation.'
+
+diagnostic:
+  - id: diag-1
+    difficulty: easy
+    subskills: [sqs-queues]
+    prompt: 'A worker takes 4 minutes per message, but the queue visibility timeout is 30 seconds. What do you observe?'
+    options:
+      - 'Messages are deleted before the worker finishes'
+      - 'The same message is processed by several workers'
+      - 'The queue rejects new sends until work completes'
+      - 'Messages go straight to the dead-letter queue'
+    correct: 1
+  - id: diag-2
+    difficulty: standard
+    subskills: [sns-and-eventbridge]
+    prompt: 'An OrderPlaced event must reach billing, email and analytics, each retrying at its own pace. What is the standard AWS pattern?'
+    options:
+      - 'One SQS queue that all three services poll'
+      - 'SNS topic fanning out to one SQS queue each'
+      - 'Three direct HTTP calls from the order service'
+      - 'A CloudWatch alarm that triggers each service'
+    correct: 1
+  - id: diag-3
+    difficulty: standard
+    subskills: [observability-cw-xray]
+    prompt: 'Security asks who removed an S3 bucket policy yesterday. Where do you look?'
+    options:
+      - 'X-Ray service map for the bucket'
+      - 'CloudWatch metrics for the bucket'
+      - 'CloudTrail management event history'
+      - 'The application access logs in Logs'
+    correct: 2
+  - id: diag-4
+    difficulty: hard
+    subskills: [step-functions-orchestration, iam-kms-secrets]
+    prompt: 'A loan workflow waits up to 10 days for a human approval and must never charge twice. Which choice fits?'
+    options:
+      - 'Express workflow polling a DynamoDB flag'
+      - 'Standard workflow using .waitForTaskToken'
+      - 'Lambda sleeping in a retry loop for days'
+      - 'SQS delay queue holding the approval step'
+    correct: 1
+
+probes:
+  # --- sqs-queues ---
+  - id: sqs-1
+    subskill: sqs-queues
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'Bank transfers for the same account must apply in order, but different accounts can run in parallel. Which SQS setup fits?'
+    options:
+      - text: 'Standard queue with a sequence number in each body'
+        misconceptionTag: standard-for-order
+        followUp:
+          prompt: 'Does a Standard queue guarantee delivery order or single delivery?'
+          options:
+            - 'Neither, both are best-effort'
+            - 'Yes, both are guaranteed'
+          correct: 0
+      - text: 'FIFO queue with MessageGroupId set to the account ID'
+      - text: 'FIFO queue with one shared MessageGroupId for all'
+        misconceptionTag: single-group
+        followUp:
+          prompt: 'With one group ID, how many messages can be in flight at once?'
+          options:
+            - 'One group processes serially'
+            - 'All of them in parallel'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A teammate says: "FIFO is exactly-once, so our consumer does not need to be idempotent." Is that safe?'
+      options:
+        - 'No: dedup only covers 5 minutes and side effects can still repeat'
+        - 'Yes: FIFO guarantees the handler runs exactly once forever'
+      correct: 0
+      explanation: 'FIFO deduplicates sends within a 5-minute window and will redeliver if visibility expires before delete. A handler that crashes after charging but before deleting runs again. Idempotency keys are still required.'
+    microExplanation: 'FIFO orders within a MessageGroupId and parallelises across groups. Using the account ID as the group keeps each account ordered while many accounts proceed at once.'
+
+  - id: sqs-2
+    subskill: sqs-queues
+    angle: flaw
+    difficulty: standard
+    type: choice
+    prompt: 'One malformed message crashes the consumer every time. Spot the flaw in "we just let SQS keep retrying it".'
+    options:
+      - text: 'SQS deletes the message after the first failure anyway'
+        misconceptionTag: auto-delete
+        followUp:
+          prompt: 'When does SQS delete a message?'
+          options:
+            - 'Only when the consumer deletes it'
+            - 'After any failed receive'
+          correct: 0
+      - text: 'It retries forever and burns workers; add a DLQ'
+      - text: 'Retries are fine as long as long polling is on'
+        misconceptionTag: polling-fixes-poison
+        followUp:
+          prompt: 'Does long polling change how often a bad message is received?'
+          options:
+            - 'No, it only cuts empty receives'
+            - 'Yes, it skips bad messages'
+          correct: 0
+    correct: 1
+    microExplanation: 'A poison pill reappears after every visibility timeout until retention expires. A redrive policy with maxReceiveCount moves it to a dead-letter queue where it can be inspected and replayed.'
+
+  - id: sqs-3
+    subskill: sqs-queues
+    angle: apply
+    difficulty: standard
+    type: numeric
+    prompt: 'A FIFO queue without high-throughput mode handles 300 API calls/s, and each SendMessageBatch carries 10 messages. What is the maximum message rate per second?'
+    answer: 3000
+    unit: 'msg/s'
+    tolerance: 0.05
+    misconceptions:
+      - min: 290
+        max: 310
+        tag: ignored-batching
+        followUp:
+          prompt: 'The 300 limit counts API calls. How many messages does one batch call carry?'
+          options:
+            - 'Up to 10'
+            - 'Exactly 1'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Multiply the call rate by what?'
+      options:
+        - 'Messages per batch'
+        - 'Number of groups'
+      correct: 0
+    microExplanation: '300 calls/s × 10 messages per batch = 3,000 msg/s. High-throughput FIFO raises the ceiling further by partitioning on MessageGroupId.'
+
+  # --- sns-and-eventbridge ---
+  - id: fan-1
+    subskill: sns-and-eventbridge
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'Why put an SQS queue between SNS and each consumer instead of subscribing Lambdas directly?'
+    options:
+      - text: 'SNS cannot invoke Lambda functions directly'
+        misconceptionTag: sns-no-lambda
+        followUp:
+          prompt: 'Is Lambda a supported SNS subscription protocol?'
+          options:
+            - 'Yes, it is supported'
+            - 'No, it is not'
+          correct: 0
+      - text: 'Each consumer buffers, retries and replays alone'
+      - text: 'SQS makes delivery faster than SNS push'
+        misconceptionTag: queue-is-faster
+        followUp:
+          prompt: 'Does adding a hop reduce or add latency?'
+          options:
+            - 'It adds a little latency'
+            - 'It removes latency'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'Someone argues: "Just use EventBridge for everything; it routes better than SNS." When does SNS still win?'
+      options:
+        - 'Latency-sensitive, very high-volume fan-out to many subscribers'
+        - 'Whenever events come from SaaS partners or need replay'
+      correct: 0
+      explanation: 'EventBridge adds content routing, schemas, SaaS sources and archive/replay, at higher latency and lower default throughput. SNS is the cheap, fast, high-volume fan-out primitive.'
+    microExplanation: 'The queue absorbs bursts and outages per consumer: a slow analytics service backs up its own queue without blocking billing, and failed messages land in its own DLQ.'
+
+  - id: fan-2
+    subskill: sns-and-eventbridge
+    angle: apply
+    difficulty: hard
+    type: choice
+    prompt: 'After a bug, you need to re-process the last 3 days of OrderPlaced events through a fixed consumer. Which service gives this out of the box?'
+    options:
+      - text: 'SNS with a filter policy on order type'
+        misconceptionTag: sns-replay
+        followUp:
+          prompt: 'Does SNS keep messages after delivery?'
+          options:
+            - 'No, it does not store them'
+            - 'Yes, for 14 days'
+          correct: 0
+      - text: 'An SQS queue with a 3-day retention set'
+        misconceptionTag: sqs-replay
+        followUp:
+          prompt: 'What happens to an SQS message once it is processed and deleted?'
+          options:
+            - 'It is gone for good'
+            - 'It can be read again'
+          correct: 0
+      - text: 'EventBridge archive and replay on the bus'
+    correct: 2
+    microExplanation: 'EventBridge archives can store matching events and replay a time range to a bus. SNS does not store messages, and SQS deletes them after processing.'
+
+  # --- step-functions-orchestration ---
+  - id: sfn-1
+    subskill: step-functions-orchestration
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'You process 200,000 IoT events per second; each is a 3-step transform finishing in under 2 seconds, and duplicates are harmless. Which workflow type?'
+    options:
+      - text: 'Standard, for exactly-once and full history'
+        misconceptionTag: standard-at-volume
+        followUp:
+          prompt: 'At 200k/s, what does per-transition Standard pricing do to the bill?'
+          options:
+            - 'It explodes the cost'
+            - 'It stays about the same'
+          correct: 0
+      - text: 'Express, short and at-least-once is fine'
+      - text: 'Standard with .waitForTaskToken per event'
+        misconceptionTag: callback-misuse
+        followUp:
+          prompt: 'Is anyone external approving these events?'
+          options:
+            - 'No, it is pure compute'
+            - 'Yes, a human signs off'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'A step inside an Express workflow charges a card. Is at-least-once acceptable?'
+      options:
+        - 'Only with an idempotency key on the payment call'
+        - 'Yes, Express never actually runs a step twice'
+      correct: 0
+      explanation: 'Express may re-run steps. Either use Standard for side-effecting steps or make the downstream call idempotent.'
+    microExplanation: 'Express suits high-volume, short, idempotent work and is far cheaper per transition. Standard is for long-running, exactly-once, auditable flows.'
+
+  - id: sfn-2
+    subskill: step-functions-orchestration
+    angle: connect
+    difficulty: hard
+    type: choice
+    prompt: 'A trip booking reserves a flight, a hotel and a car. The car step fails after flight and hotel succeed. How does a Step Functions Saga handle it?'
+    options:
+      - text: 'Roll back all three in one distributed transaction'
+        misconceptionTag: two-phase-commit
+        followUp:
+          prompt: 'Do the airline and hotel APIs share one database transaction?'
+          options:
+            - 'No, they are separate systems'
+            - 'Yes, one shared transaction'
+          correct: 0
+      - text: 'A Catch runs cancel-hotel, then cancel-flight steps'
+      - text: 'Retry the car step forever until it succeeds'
+        misconceptionTag: retry-forever
+        followUp:
+          prompt: 'What if no cars are available at all?'
+          options:
+            - 'Retries never succeed'
+            - 'Retries eventually win'
+          correct: 0
+    correct: 1
+    microExplanation: 'A Saga replaces one atomic transaction with local steps plus compensating actions. Step Functions models this with Catch branches that undo completed steps in reverse.'
+
+  # --- observability-cw-xray ---
+  - id: obs-1
+    subskill: observability-cw-xray
+    angle: apply
+    difficulty: standard
+    type: choice
+    prompt: 'p99 latency on checkout jumped from 200 ms to 2 s. Six services are involved. Which tool finds the slow hop fastest?'
+    options:
+      - text: 'CloudTrail events filtered by the checkout API'
+        misconceptionTag: cloudtrail-telemetry
+        followUp:
+          prompt: 'Does CloudTrail record your app''s internal calls between services?'
+          options:
+            - 'No, only AWS API calls'
+            - 'Yes, every request'
+          correct: 0
+      - text: 'X-Ray traces showing per-segment durations'
+      - text: 'A CloudWatch CPU alarm on each service host'
+        misconceptionTag: cpu-only
+        followUp:
+          prompt: 'Is a slow hop always CPU-bound?'
+          options:
+            - 'No, it may wait on I/O'
+            - 'Yes, always CPU'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'You sample 5% of traces. A rare error hits 1 in 100,000 requests. What do you risk?'
+      options:
+        - 'Most occurrences go untraced; add a rule to sample errors'
+        - 'Nothing; sampling never drops failed requests'
+      correct: 0
+      explanation: 'Sampling is random by default. Raise sampling for specific routes, or rely on error metrics and logs, to catch rare failures.'
+    microExplanation: 'X-Ray propagates a trace ID across services and shows where time is spent per segment. Metrics tell you that latency rose; traces tell you where.'
+
+  - id: obs-2
+    subskill: observability-cw-xray
+    angle: explain
+    difficulty: standard
+    type: choice
+    prompt: 'A Lambda emits a custom latency metric with a synchronous PutMetricData call per invocation. Why switch to the Embedded Metric Format?'
+    options:
+      - text: 'Metrics come from logs with no extra API call'
+      - text: 'It makes metrics visible in CloudTrail too'
+        misconceptionTag: emf-trail
+        followUp:
+          prompt: 'Is CloudTrail a metrics store?'
+          options:
+            - 'No, it is an audit log'
+            - 'Yes, for custom metrics'
+          correct: 0
+      - text: 'PutMetricData cannot record any latency'
+        misconceptionTag: emf-only-latency
+        followUp:
+          prompt: 'Can PutMetricData record any numeric value?'
+          options:
+            - 'Yes, any number'
+            - 'No, only counts'
+          correct: 0
+    correct: 0
+    microExplanation: 'EMF writes structured JSON to logs and CloudWatch extracts metrics asynchronously, removing per-invocation API latency and throttling risk.'
+
+  # --- iam-kms-secrets ---
+  - id: iam-1
+    subskill: iam-kms-secrets
+    angle: predict
+    difficulty: standard
+    type: choice
+    prompt: 'A role policy allows s3:* on a bucket. The account SCP denies s3:DeleteObject. What happens when the role deletes an object?'
+    options:
+      - text: 'Allowed, because the role policy grants s3:*'
+        misconceptionTag: allow-wins
+        followUp:
+          prompt: 'In IAM evaluation, what beats any Allow?'
+          options:
+            - 'An explicit Deny'
+            - 'A broader Allow'
+          correct: 0
+      - text: 'Denied, because explicit Deny always wins'
+      - text: 'Allowed only from the account root user'
+        misconceptionTag: root-bypass
+        followUp:
+          prompt: 'Do SCPs restrict the root user of a member account?'
+          options:
+            - 'Yes, they do'
+            - 'No, root is exempt'
+          correct: 0
+    correct: 1
+    devilsAdvocate:
+      prompt: 'An engineer says: "We just give EC2 an access key in an env var; it is easier than roles." What is the decisive objection?'
+      options:
+        - 'Static keys leak and never expire; roles give rotating STS keys'
+        - 'Env vars are slower to read than the instance metadata service'
+      correct: 0
+      explanation: 'Long-lived keys end up in logs, images and repos. Instance and execution roles hand out temporary credentials that rotate automatically.'
+    microExplanation: 'Evaluation starts at implicit deny; an Allow grants only if no explicit Deny, SCP or permission boundary blocks it. Explicit Deny always wins.'
+
+  - id: iam-2
+    subskill: iam-kms-secrets
+    angle: apply
+    difficulty: hard
+    type: numeric
+    prompt: 'A service encrypts 6,000 objects per second, calling KMS GenerateDataKey for each. With data key caching, one key is reused for 1,000 objects. How many KMS calls per second remain?'
+    answer: 6
+    unit: 'calls/s'
+    tolerance: 0.1
+    misconceptions:
+      - min: 5900
+        max: 6100
+        tag: no-caching
+        followUp:
+          prompt: 'If each key covers 1,000 objects, do you still need one call per object?'
+          options:
+            - 'No, one per 1,000'
+            - 'Yes, one per object'
+          correct: 0
+    defaultFollowUp:
+      prompt: 'Divide 6,000 objects/s by what?'
+      options:
+        - 'Objects per cached key'
+        - 'Seconds in a minute'
+      correct: 0
+    microExplanation: '6,000 ÷ 1,000 = 6 calls/s, far below KMS request quotas and cost. Envelope encryption plus caching keeps KMS off the hot path; cap reuse to limit blast radius.'
+
+teachIt:
+  sqs-queues:
+    prompt: 'Explain how SQS visibility timeout, retries and DLQs work together when a consumer fails.'
+    rubric:
+      - 'A received message is hidden for the visibility timeout, not deleted'
+      - 'If not deleted in time it reappears and is retried (at-least-once)'
+      - 'After maxReceiveCount the message moves to a dead-letter queue'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Receiving hides the message; only an explicit delete removes it, and repeated failures go to the DLQ."'
+        - '"Receiving removes the message, so a crash loses it unless the DLQ caught it first."'
+      correct: 1
+      explanation: 'Receive does not delete. A crashed consumer simply lets the message reappear after the visibility timeout.'
+  sns-and-eventbridge:
+    prompt: 'Explain when you would choose SNS fan-out to SQS versus EventBridge.'
+    rubric:
+      - 'SNS + SQS for fast, high-volume fan-out with per-consumer buffering'
+      - 'EventBridge for content-based routing, SaaS sources and schemas'
+      - 'EventBridge archive and replay; SNS stores nothing'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"SNS is the fast fan-out primitive; EventBridge adds rich routing and replay at higher latency."'
+        - '"SNS keeps every message for 14 days, so it can replay just like EventBridge."'
+      correct: 1
+      explanation: 'SNS does not persist messages; retention and replay come from SQS or EventBridge archives.'
+  step-functions-orchestration:
+    prompt: 'Explain how you choose between Standard and Express Step Functions workflows.'
+    rubric:
+      - 'Standard: up to a year, exactly-once steps, full audit history'
+      - 'Express: up to 5 minutes, at-least-once, very high rate, cheap'
+      - 'Callbacks and Sagas with human steps need Standard'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Use Express for short, idempotent, high-volume work and Standard for long, auditable flows."'
+        - '"Use Express for multi-day approvals because it is cheaper per transition."'
+      correct: 1
+      explanation: 'Express workflows stop at 5 minutes; multi-day waits need Standard.'
+  observability-cw-xray:
+    prompt: 'Explain the different jobs of CloudWatch, X-Ray and CloudTrail.'
+    rubric:
+      - 'CloudWatch: metrics, logs and alarms on system health'
+      - 'X-Ray: distributed traces showing where request time goes'
+      - 'CloudTrail: audit of AWS API calls, not app telemetry'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"Alarms fire from CloudWatch, traces explain the slow hop, CloudTrail shows who changed config."'
+        - '"CloudTrail captures every request to our API, so it replaces app logs and tracing."'
+      correct: 1
+      explanation: 'CloudTrail records AWS control and data plane API calls, not requests flowing through your application.'
+  iam-kms-secrets:
+    prompt: 'Explain how a Lambda should get database credentials and encrypt data at scale.'
+    rubric:
+      - 'Execution role with temporary STS credentials, no static keys'
+      - 'Secrets Manager with automatic rotation for the DB password'
+      - 'KMS envelope encryption with data key caching to limit calls'
+    flawCheck:
+      prompt: 'Which explanation is flawed?'
+      options:
+        - '"The role fetches a rotated secret, and data keys from KMS encrypt payloads locally."'
+        - '"Each record is sent straight to KMS Encrypt, since KMS has no request limits."'
+      correct: 1
+      explanation: 'KMS has request quotas and per-call cost; envelope encryption encrypts locally with data keys.'
+
+capstone:
+  title: 'Order pipeline from monolith to event-driven on AWS'
+  scenario: 'An e-commerce monolith calls billing, email and analytics synchronously inside the checkout request. Black Friday traffic reaches 5,000 orders/s, a slow email provider stalls checkouts, and audit wants a full record of each fulfilment.'
+  subskills:
+    [
+      sqs-queues,
+      sns-and-eventbridge,
+      step-functions-orchestration,
+      observability-cw-xray,
+      iam-kms-secrets,
+    ]
+  stages:
+    - type: choice
+      prompt: 'Day 0: how do you stop a slow email provider from stalling checkout?'
+      options:
+        - 'Publish OrderPlaced to SNS, one SQS queue per consumer'
+        - 'Raise the checkout HTTP timeout to 60 seconds'
+        - 'Call the email provider from a second thread'
+      correct: 0
+      explanation: 'Fan-out via SNS to per-consumer queues decouples checkout from every downstream service and lets each one retry independently.'
+    - type: numeric
+      prompt: 'Each email worker sends 50 emails/s. At 5,000 orders/s, how many workers keep the email queue from growing?'
+      answer: 100
+      unit: 'workers'
+      tolerance: 0.1
+      explanation: '5,000 ÷ 50 = 100 workers; scale on ApproximateAgeOfOldestMessage to keep backlog bounded.'
+    - type: choice
+      prompt: 'Day N: fulfilment spans payment, warehouse and courier, may wait days, and needs an audit trail. What orchestrates it?'
+      options:
+        - 'Express workflow with retries on each step'
+        - 'Standard workflow with Saga compensations'
+        - 'A chain of SQS queues between Lambdas'
+      correct: 1
+      explanation: 'Standard workflows run up to a year with exactly-once steps and full history; Catch branches compensate failed steps.'

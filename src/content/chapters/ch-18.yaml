@@ -1,0 +1,224 @@
+id: ch-18
+title: Designing an Online Game Leaderboard & Scaling on AWS
+recap:
+  - title: Sorted sets replace ORDER BY OFFSET
+    summary: Redis ZADD, ZINCRBY and ZREVRANK are O(log N), while ranking with ORDER BY score OFFSET on millions of rows scans and sorts on every request.
+  - title: Encode tie-breaks into the score
+    summary: Pack score and an inverted timestamp into one double so earlier achievers rank higher, staying inside the 53-bit integer precision of IEEE-754.
+  - title: Ingestion must be idempotent
+    summary: A DynamoDB conditional write on match_id gates ZINCRBY, so retried or duplicated match events never double-count a player's score.
+  - title: Sharding trades exact rank for scale
+    summary: Hash shards make top-K a cheap scatter-gather, but exact global rank needs score-range buckets or summed per-shard counts.
+  - title: Scale by bottleneck, not by fashion
+    summary: Go from one EC2 box to RDS, a stateless Multi-AZ ALB tier, ElastiCache, then RDS Proxy, adding DynamoDB or sharding only when data proves it.
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Rank query melts RDS
+    scenarioContext: |
+      With 10M players, "my rank" runs SELECT COUNT(*) WHERE score > mine on RDS MySQL. p99 reaches 4 seconds and CPU sits at 95% during events.
+    prompt: What is the right fix?
+    options:
+      - Keep rankings in an ElastiCache sorted set and call ZREVRANK
+      - Add a B-tree index on score and keep running the same COUNT query
+      - Add RDS read replicas and route every rank query to the replicas
+      - Precompute every rank in a nightly batch job into a rank column
+    correct: 0
+    explanation: |
+      A skip-list-backed sorted set returns a rank in O(log N), while an index still counts millions of entries per query. Replicas multiply the same expensive scan, and nightly ranks are stale during the live events that matter.
+  - id: q02
+    kind: mcq
+    difficulty: hard
+    prompt: Why is composite score = score * 1e10 + (MAX_TS - ts) risky?
+    options:
+      - Redis sorted sets reject any score values above 2^32 in magnitude
+      - Values beyond 2^53 lose integer precision as IEEE-754 doubles
+      - Inverting the timestamp ranks later achievers above earlier ones
+      - ZREVRANGE ignores the fractional part of large composite scores
+    correct: 1
+    explanation: |
+      Redis scores are doubles, exact only up to 2^53 (about 9e15); a score of 1e6 times 1e10 already overflows, so ties silently collapse. Use second-resolution offsets from a season epoch and bound the score range so the product fits.
+  - id: q03
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Retried match double-counts
+    scenarioContext: |
+      The match service retries a timed-out SQS-triggered Lambda. Some players get the same match score added twice via ZINCRBY.
+    prompt: What makes ingestion safe?
+    options:
+      - Replace ZINCRBY with ZADD so duplicate writes just overwrite score
+      - Switch the queue to SQS FIFO and rely on its deduplication window
+      - Conditional put of match_id in DynamoDB before running ZINCRBY
+      - Lower the Lambda timeout so that retries never overlap in flight
+    correct: 2
+    explanation: |
+      A DynamoDB put with attribute_not_exists(match_id) admits exactly one processor per match, which then increments. ZADD overwrites cumulative totals with one match's points, and FIFO dedup only covers five minutes of identical sends.
+  - id: q04
+    kind: mcq
+    difficulty: standard
+    prompt: How should "players ranked just above and below me" be served?
+    options:
+      - ZRANGEBYSCORE around my score using a fixed ±100 point window
+      - Fetch the full top 10k list and slice around my position locally
+      - SQL query with ORDER BY score LIMIT 11 OFFSET my rank minus five
+      - ZREVRANK for my rank, then ZREVRANGE from rank-5 to rank+5
+    correct: 3
+    explanation: |
+      Two O(log N + 11) calls return exactly 11 neighbors. A fixed score window returns zero or thousands of players depending on density, and fetching 10k entries fails for anyone ranked below it.
+  - id: q05
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Friend leaderboard is slow
+    scenarioContext: |
+      Each friend leaderboard calls ZSCORE once per friend over the network. Users with 300 friends see 150 ms responses.
+    prompt: What is the best improvement?
+    options:
+      - Fetch all friend scores in one ZMSCORE call and sort in the app
+      - Maintain a separate sorted set per user containing only friends
+      - Cache each friend leaderboard in CloudFront for about 60 seconds
+      - Store friend scores inside a DynamoDB GSI keyed by friend group
+    correct: 0
+    explanation: |
+      ZMSCORE (or a pipeline) collapses 300 round trips into one, and sorting 300 items in memory is trivial. Per-user friend sets multiply every score update by friend count, a write fan-out problem.
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Exact rank across shards
+    scenarioContext: |
+      Players are hash-sharded across 8 Redis primaries. Top 100 works, but a player's exact global rank is now wrong.
+    prompt: How do you get an exact global rank?
+    options:
+      - Return the player's rank on their own shard multiplied by eight
+      - Sum ZCOUNT of scores above theirs across all eight shards
+      - Rebuild a global sorted set on one node every ten minutes
+      - Route all rank queries to the shard holding the highest scores
+    correct: 1
+    explanation: |
+      Each shard counts members with higher scores in O(log N), and summing gives the exact global rank. Multiplying a local rank assumes uniform distributions, and a periodic global rebuild reintroduces the single-node limit plus staleness.
+  - id: q07
+    kind: mcq
+    difficulty: hard
+    prompt: What is a cost of sharding the leaderboard by score range?
+    options:
+      - Top-K needs a scatter-gather across every shard on each request
+      - ZREVRANK stops working because members span several sorted sets
+      - Players move between shards as scores change, and top shards run hot
+      - Redis Cluster refuses keys that share a single hash tag value
+    correct: 2
+    explanation: |
+      Range buckets make global rank a prefix sum of higher buckets plus a local rank, but rising players migrate between shards and the elite bucket is read hardest. Hash sharding, not range sharding, is the one that needs scatter-gather top-K.
+  - id: q08
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Season rollover at midnight
+    scenarioContext: |
+      A season ends at 00:00 UTC. The team plans to DEL the 30M-member key and restart, but must keep final standings for rewards.
+    prompt: What is the safest approach?
+    options:
+      - Run DEL on the key at midnight once a snapshot RDB has been taken
+      - Rename the key to a dated name and keep it in Redis indefinitely
+      - Copy rankings row by row into RDS during the midnight cutover
+      - Write to a new season key; archive the old one to S3, then UNLINK
+    correct: 3
+    explanation: |
+      Versioned keys like lb:s12 let writes switch instantly; the old key is exported to S3 or DynamoDB for rewards, then freed asynchronously with UNLINK. DEL on a huge sorted set blocks the single-threaded server, and keeping old seasons wastes RAM.
+  - id: q09
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Lambda connection storm
+    scenarioContext: |
+      Score-ingest Lambdas scale to 2,000 concurrent executions during a tournament and RDS PostgreSQL hits max_connections, failing writes.
+    prompt: What is the targeted fix?
+    options:
+      - Put RDS Proxy in front to pool and multiplex the DB connections
+      - Double the RDS instance class so max_connections is much higher
+      - Open a new connection per invocation and close it at the end
+      - Switch the whole score store to DynamoDB before the tournament
+    correct: 0
+    explanation: |
+      RDS Proxy pools connections across Lambda bursts and absorbs spikes without changing the data model. A bigger instance buys a little headroom at high cost, and a database migration is far too large a fix for a connection-count problem.
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: What is the right first step when a Day-0 single-EC2 game backend slows?
+    options:
+      - Migrate everything to DynamoDB and Lambda for unlimited scaling
+      - Measure the bottleneck, then split out the database to RDS first
+      - Introduce Redis Cluster sharding to prepare for future growth
+      - Deploy to three regions behind Route 53 latency-based routing
+    correct: 1
+    explanation: |
+      Moving the database to managed RDS separates state from the app tier, enabling backups and a stateless app layer behind an ALB. Jumping to sharding or multi-region adds complexity before any measured need.
+  - id: q11
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Failover loses recent scores
+    scenarioContext: |
+      An ElastiCache primary fails and a replica is promoted. The last two seconds of ZINCRBY updates vanish from the leaderboard.
+    prompt: What is the right durability posture?
+    options:
+      - Enable AOF fsync always on ElastiCache to eliminate any data loss
+      - Use WAIT on every ZINCRBY so writes reach all replicas first
+      - Treat DynamoDB as source of truth and replay recent events to Redis
+      - Accept it, since Redis replication is synchronous during failover
+    correct: 2
+    explanation: |
+      Async replication means promoted replicas can miss recent writes, so a durable event log or score table lets you replay the gap. WAIT improves odds but still is not strong consistency, and Redis replication is async, not sync.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Why use ZINCRBY instead of read-modify-write with ZSCORE then ZADD?
+    options:
+      - ZADD cannot change a member's score once it has been inserted
+      - ZINCRBY automatically deduplicates retries that share a match_id
+      - ZSCORE is O(N) and becomes too slow on 10M-member sorted sets
+      - ZINCRBY is atomic, so concurrent updates never overwrite
+    correct: 3
+    explanation: |
+      Two workers that read 100, add points and write back race and lose one update; ZINCRBY applies the delta atomically on the server. It does not dedupe retries, which still needs the match_id gate.
+  - id: q13
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Top-100 hot key
+    scenarioContext: |
+      Every page load calls ZREVRANGE 0 99 on one cluster key. That shard's CPU hits 90% while other shards idle at 10%.
+    prompt: What is the best fix?
+    options:
+      - Cache the top-100 response for a second or two in app memory
+      - Reshard the cluster so the leaderboard key spans more hash slots
+      - Add more shards so the key's CPU load spreads across the cluster
+      - Switch from ZREVRANGE to ZSCAN to reduce per-call work on Redis
+    correct: 0
+    explanation: |
+      One key lives in one slot, so resharding or adding shards cannot split it; a short-TTL local or replica-read cache serves the identical top-100 cheaply. ZSCAN returns unordered results and does not answer a top-K query.
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: |
+      A sorted set holds 50M players. Each member costs about 100 bytes (ID, score, skip-list and hash overhead). How many GB of RAM does one copy need?
+    answer: 5
+    unit: GB
+    tolerance: 0.1
+    explanation: |
+      50,000,000 × 100 bytes = 5,000,000,000 bytes ≈ 5 GB. Add replicas and around 25% fragmentation headroom, and it still fits one node, so sharding is about throughput, not memory, at this size.
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: |
+      You encode score * 2^k + tiebreak, where tiebreak needs 25 bits (seconds in a ~1-year season). How many bits remain for the score within IEEE-754 exact-integer range?
+    answer: 28
+    unit: bits
+    tolerance: 0
+    explanation: |
+      Doubles represent integers exactly up to 2^53, so 53 − 25 = 28 bits, about 268M max score. Larger scores or millisecond tiebreaks would silently lose precision and corrupt tie ordering.
+  - id: q16
+    kind: numeric
+    difficulty: standard
+    prompt: |
+      Peak load is 200k score updates/s, and one Redis primary handles about 80k ZINCRBY/s with headroom. How many primary shards are needed at minimum?
+    answer: 3
+    unit: shards
+    tolerance: 0
+    explanation: |
+      200,000 / 80,000 = 2.5, rounded up to 3 primaries. Hash-shard by player and use scatter-gather for top-K; a single key cannot be split, so updates must spread across per-shard keys.

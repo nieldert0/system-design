@@ -12,6 +12,7 @@ import Boxes from '@lucide/svelte/icons/boxes';
 import Lock from '@lucide/svelte/icons/lock';
 import InfinityIcon from '@lucide/svelte/icons/infinity';
 import Briefcase from '@lucide/svelte/icons/briefcase';
+import Cloud from '@lucide/svelte/icons/cloud';
 import Layers from '@lucide/svelte/icons/layers';
 
 const icons: Record<string, Component> = {
@@ -26,6 +27,7 @@ const icons: Record<string, Component> = {
   architecture: Boxes,
   security: Lock,
   devops: InfinityIcon,
+  'aws-services': Cloud,
   'case-studies': Briefcase,
 };
 

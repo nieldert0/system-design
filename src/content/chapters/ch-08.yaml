@@ -1,0 +1,243 @@
+id: ch-08
+title: Architectural Designs and Patterns
+recap:
+  - title: Retries multiply load
+    summary: Every retry layer multiplies traffic on the failing tier. Exponential backoff with full jitter, a retry budget, and a circuit breaker keep a brownout from becoming an outage.
+  - title: Exactly-once is idempotency plus dedup
+    summary: Networks deliver at least once, so side effects must be keyed. An idempotency key stored with the result, and kept longer than the retry window, makes duplicates harmless.
+  - title: Never dual-write
+    summary: Writing the database and the broker separately loses events on partial failure. A transactional outbox, relayed by polling or CDC, makes the event commit with the state change.
+  - title: Sagas trade isolation for availability
+    summary: 2PC blocks when the coordinator dies holding locks; sagas commit locally and undo with compensations. Put non-compensatable steps, like sending money out, last.
+  - title: Quorums and DR tiers are arithmetic
+    summary: 2f+1 nodes tolerate f failures, so even cluster sizes buy nothing. Backup-restore, pilot light, warm standby and active-active trade cost for lower RPO and RTO.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Retry storm after brownout
+    scenarioContext: >
+      Gateway, BFF and service each retry 3 times on timeout. The database slows to 2 s per query and traffic to it rises about 60x.
+    prompt: What is the root fix?
+    options:
+      - Raise all timeouts to 5 s so fewer requests time out at all
+      - Retry at one layer only, with jittered backoff and a budget
+      - Add read replicas so the database absorbs the retried load
+      - Switch retries to a fixed 100 ms delay to space them evenly
+    correct: 1
+    explanation: >
+      Three layers of 3 retries compound to 4^3 = 64 attempts per user request, which is the 60x amplification. Retrying only at one layer, with a budget capping retries to ~10% of traffic, bounds it; longer timeouts just hold connections and threads longer.
+
+  - id: q02
+    kind: mcq
+    difficulty: standard
+    prompt: Why prefer full jitter over plain exponential backoff?
+    options:
+      - It spreads clients so retries stop arriving in waves
+      - It guarantees each retry happens before the client timeout
+      - It lowers the maximum delay so recovery is detected sooner
+      - It makes retries deterministic, which simplifies debugging
+    correct: 0
+    explanation: >
+      Plain exponential backoff keeps clients that failed together synchronized, so they retry together in spikes. Full jitter, sleep = random(0, base x 2^n), decorrelates them and AWS measurements show it cuts total work and completion time.
+
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Duplicate charge after timeout
+    scenarioContext: >
+      A client times out on POST /charge and retries with the same idempotency key 26 hours later from an offline queue. The server keeps keys for 24 hours.
+    prompt: What happens?
+    options:
+      - The payment provider rejects it as a duplicate anyway
+      - The server returns the cached response from the first call
+      - The request fails because the key format is now stale
+      - The key has expired, so the customer is charged twice
+    correct: 3
+    explanation: >
+      Dedup only works while the key is remembered; retries arriving after the window are new requests. The retention window must exceed the longest client retry horizon, or offline queues must expire their requests first.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Order saved, event missing
+    scenarioContext: >
+      The service commits an order to Aurora, then publishes OrderPlaced to Kafka. The pod is killed between the two steps; inventory never reserves stock.
+    prompt: Which design removes this failure class?
+    options:
+      - Publish to Kafka first, then commit the order to Aurora
+      - Wrap the Aurora commit and Kafka publish in a try/finally
+      - Write the event to an outbox table in the same transaction
+      - Use Kafka transactions so the produce is atomic on its own
+    correct: 2
+    explanation: >
+      The outbox row commits atomically with the order, and a relay or Debezium CDC publishes it at least once. Publishing first just flips the bug into events for orders that never committed; Kafka transactions are atomic only across Kafka, not Aurora.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: What is the core operational risk of two-phase commit?
+    options:
+      - It cannot guarantee atomicity across more than two nodes
+      - Participants block holding locks if the coordinator dies
+      - It needs synchronized clocks across every participant
+      - It only works when all participants use the same engine
+    correct: 1
+    explanation: >
+      After voting yes, a participant cannot decide alone, so a coordinator crash leaves it holding locks until recovery. That availability hit is why microservices usually choose sagas; 2PC needs no clocks and works across heterogeneous XA resources.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Saga step can't undo
+    scenarioContext: >
+      A travel saga books a flight, sends a confirmation email, charges the card, then books the hotel. The hotel step fails.
+    prompt: What is the design flaw?
+    options:
+      - The email can't be undone and runs before a risky step
+      - The saga should run inside one distributed 2PC transaction
+      - Choreography is required because orchestration can't undo
+      - The card charge should be compensated before the flight
+    correct: 0
+    explanation: >
+      Compensations are semantic undos, and an email cannot be unsent; such pivot or non-compensatable steps go after every step that may still fail. Reverse-order compensation is right, but the real bug is ordering the irreversible side effect too early.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: When does saga orchestration beat choreography?
+    options:
+      - Two services exchanging a single event with no compensations
+      - Teams that want zero shared components between their services
+      - Workloads where adding any central service is a hard no-go
+      - Long branching flows that must be visible in one place
+    correct: 3
+    explanation: >
+      An orchestrator such as Step Functions makes long, branching flows and their compensations explicit and observable. Choreography is fine for short flows but hides the process across event handlers as it grows.
+
+  - id: q08
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Read model shows stale balance
+    scenarioContext: >
+      A CQRS system writes events to DynamoDB and projects to OpenSearch via streams. Users deposit and immediately see the old balance.
+    prompt: What is the pragmatic fix?
+    options:
+      - Make the projection synchronous inside the write transaction
+      - Poll OpenSearch until the new balance appears, then respond
+      - Return the new state from the write path to the user
+      - Drop CQRS and serve every read from the event store itself
+    correct: 2
+    explanation: >
+      Read-your-writes can be satisfied by returning the command result, or tagging reads with a version and waiting only for that user. Synchronous projection couples the write path to the read store and kills the reason for CQRS.
+
+  - id: q09
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Old events, new schema
+    scenarioContext: >
+      An event-sourced aggregate has 4 years of AddressChanged v1 events. v2 splits address into street and city fields.
+    prompt: What is the standard way to handle replay?
+    options:
+      - Rewrite every stored event in place to the new v2 schema
+      - Upcast v1 events to v2 on read; store stays immutable
+      - Delete v1 events and rebuild from the latest snapshot only
+      - Branch on version in every handler that reads the events
+    correct: 1
+    explanation: >
+      Upcasters translate old payloads at load time, keeping the log immutable and the domain code on one version. Rewriting history destroys the audit trail and risks corrupting the source of truth; scattering version checks rots handlers.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: What is the main argument for Kappa over Lambda architecture?
+    options:
+      - One stream codebase; reprocess by replaying the log
+      - Batch views are always more accurate than streaming views
+      - It removes the need to retain raw events for long periods
+      - Streaming engines cannot do historical recomputation at all
+    correct: 0
+    explanation: >
+      Lambda maintains the same logic twice, in batch and speed layers, and they drift. Kappa keeps a single streaming job and recomputes by replaying the log, which in turn requires long log retention, not less.
+
+  - id: q11
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Four-node cluster split
+    scenarioContext: >
+      A 4-node Raft cluster is split 2 and 2 across AZs by a network partition.
+    prompt: What happens to writes?
+    options:
+      - Both sides elect a leader and accept conflicting writes
+      - The side with the older leader keeps accepting writes
+      - The side with the lowest node IDs wins the election
+      - Neither side has 3 votes, so no leader and writes stop
+    correct: 3
+    explanation: >
+      Raft needs a majority of 3 of 4, which neither half has, so the cluster is unavailable but safe from split brain. A 4-node cluster tolerates only 1 failure, the same as 3 nodes, so even sizes add cost without resilience.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Clock jumps backward
+    scenarioContext: >
+      A Snowflake-style ID generator's host clock steps back 50 ms after an NTP correction.
+    prompt: What should the generator do?
+    options:
+      - Keep issuing IDs with the earlier timestamp and new sequence
+      - Reset the sequence to zero and continue as normal
+      - Refuse or wait until the clock passes the last timestamp
+      - Switch to random UUIDs until the clock settles again
+    correct: 2
+    explanation: >
+      Reusing earlier timestamps risks duplicate IDs once the sequence space overlaps, and breaks time ordering. The safe choice is to wait out small regressions and fail loudly on large ones; using slew-only time sync helps too.
+
+  - id: q13
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Picking a DR tier
+    scenarioContext: >
+      A payments API needs RTO of 10 minutes and RPO under 1 minute, but the budget cannot cover a second full-size region.
+    prompt: Which strategy fits best?
+    options:
+      - "Pilot light: data replicated, compute built on failover"
+      - "Warm standby: scaled-down live stack with async replication"
+      - Backup and restore from cross-region snapshots each hour
+      - Active-active across both regions at full production scale
+    correct: 1
+    explanation: >
+      Warm standby runs a small but live stack that scales up quickly, meeting a 10-minute RTO with replication for low RPO. Pilot light has the data but must provision compute on failover, which often blows past 10 minutes; active-active breaks the budget.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A Raft cluster must tolerate 2 simultaneous node failures. What is the minimum number of nodes?
+    answer: 5
+    unit: nodes
+    tolerance: 0
+    explanation: >
+      Tolerating f failures needs 2f + 1 nodes: 2 x 2 + 1 = 5, so a majority of 3 survives. Six nodes would still only tolerate 2, since the quorum rises to 4.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      Exponential backoff with base 100 ms and cap 10 s. What is the maximum sleep in milliseconds before the 6th retry (attempt n = 5, sleep = base x 2^n)?
+    answer: 3200
+    unit: ms
+    tolerance: 0
+    explanation: >
+      100 ms x 2^5 = 3200 ms, under the 10 s cap. With full jitter the actual sleep is uniform in [0, 3200] ms, so the average is 1.6 s and clients spread out.
+
+  - id: q16
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A Snowflake ID uses 12 sequence bits per millisecond per worker. How many IDs per second can one worker issue at most?
+    answer: 4096000
+    unit: IDs/s
+    tolerance: 0
+    explanation: >
+      12 bits give 2^12 = 4096 IDs per millisecond, times 1000 ms = 4,096,000 per second. Above that the worker must wait for the next millisecond, which is also how it handles bursts.

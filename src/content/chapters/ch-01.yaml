@@ -1,0 +1,278 @@
+id: ch-01
+title: System Design Trade-offs and Guidelines
+recap:
+  - title: Fan-out turns p99 into the median
+    summary: A request that waits on N parallel backends is as slow as the slowest one, so with 100 calls the per-call p99 is hit on most requests. Hedging, timeouts, and fewer hops matter more than tuning the average.
+  - title: Series multiplies, parallel compounds
+    summary: Dependencies in series multiply availabilities (three 99.9% tiers give about 99.7%), while redundant replicas multiply failure probabilities. Correlated failures break the parallel math, so independence is the real assumption.
+  - title: PACELC is the everyday trade-off
+    summary: CAP only describes behaviour during a partition; PACELC adds that without one you still choose latency or consistency. DynamoDB defaults to eventual reads for latency, Spanner pays commit-wait latency for external consistency.
+  - title: Consistency models are client promises
+    summary: Linearizability gives one real-time order, causal keeps cause before effect, and read-your-writes only protects a single session. Pick the weakest model that keeps the user-visible invariant true.
+  - title: Latency explodes past the utilization knee
+    summary: Little's Law (L = λW) ties concurrency to throughput and latency, and queueing delay grows like 1/(1−ρ). Running a tier near 90% utilization buys throughput at the cost of exploding tail latency.
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Search page p99 regression
+    scenarioContext: >
+      A search API fans out to 100 shards in parallel and waits for all. Each shard
+      has p50 of 5 ms and p99 of 120 ms; page p99 jumped after adding shards.
+    prompt: What is the most effective first fix for the page-level tail?
+    options:
+      - Send a hedged request to a replica once a shard passes its p95
+      - Double each shard's instance size to bring the shard p50 below 3 ms
+      - Raise the client timeout so slow shards return instead of erroring
+      - Add a read-through cache in front of the aggregator for every query
+    correct: 0
+    explanation: >
+      With 100 parallel shards, the chance at least one hits its own p99 is 1 − 0.99^100 ≈ 63%,
+      so the shard tail becomes the page median. Hedging after p95 cuts that tail cheaply;
+      bigger instances lower the median but leave the GC or queueing stalls that create the tail.
+
+  - id: q02
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A request passes through an ALB (99.99%), an app tier (99.9%), and a single RDS
+      instance (99.95%) in series. What is end-to-end availability, in percent (2 decimals)?
+    answer: 99.84
+    unit: '%'
+    tolerance: 0.01
+    explanation: >
+      Series availability multiplies: 0.9999 × 0.999 × 0.9995 ≈ 0.99840, or 99.84%.
+      That is about 14 hours of downtime a year, worse than any single component, which is why
+      every hop you add to the critical path lowers the ceiling.
+
+  - id: q03
+    kind: mcq
+    difficulty: hard
+    prompt: Two app servers at 99% each sit behind a load balancer. Why can real availability fall short of 99.99%?
+    options:
+      - They share an AZ, deploy pipeline, and config, so failures correlate
+      - The load balancer health check adds latency that counts against the SLO
+      - Parallel availability is additive, so two 99% nodes only give 99.5%
+      - Each node must handle the full load, which halves the throughput budget
+    correct: 0
+    explanation: >
+      1 − 0.01² = 99.99% assumes independent failures. A shared AZ, a bad deploy, or a poisoned
+      config takes both down at once, so redundancy only pays when failure domains are separate;
+      the additive claim is simply wrong math.
+
+  - id: q04
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Lost cart under partition
+    scenarioContext: >
+      A shopping cart on a leaderless, quorum-based store (N=3, W=1, R=1) keeps
+      accepting writes on both sides of a network partition between AZs.
+    prompt: When the partition heals, what is the real risk the team must design for?
+    options:
+      - Reads are blocked until a new leader is elected across the healed AZs
+      - Concurrent versions conflict and last-write-wins drops cart items
+      - Writes on the minority side are rolled back by the consensus protocol
+      - The store loses durability because W=1 skips the write-ahead log fsync
+    correct: 1
+    explanation: >
+      An AP store with W=1 accepts divergent writes, so siblings must be merged on heal.
+      Last-write-wins by timestamp silently discards one side's items; a union merge or CRDT keeps them.
+      There is no leader or consensus rollback in a leaderless quorum design.
+
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Under PACELC, which classification best fits DynamoDB with default reads?
+    options:
+      - PC/EC, since every item is replicated synchronously across three AZs
+      - PA/EL, since it stays available and defaults to eventual reads
+      - PC/EL, since partitions block writes but normal reads favour latency
+      - PA/EC, since it stays available but strongly consistent reads are default
+    correct: 1
+    explanation: >
+      DynamoDB favours availability and serves eventually consistent reads by default, trading
+      consistency for latency in the normal case (EL). Strongly consistent reads are opt-in and cost
+      twice the RCUs; synchronous AZ replication of the write does not make default reads consistent.
+
+  - id: q06
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Profile edit disappears
+    scenarioContext: >
+      A user updates their display name, the API writes to the primary, then redirects to a
+      profile page that reads from an async read replica with 800 ms of lag.
+    prompt: What is the narrowest guarantee that fixes the complaint without slowing everyone?
+    options:
+      - Linearizable reads routed to the primary for every profile request
+      - Causal consistency enforced across every user and every object type
+      - Read-your-writes, pinning that session to the primary briefly
+      - Synchronous replication to all replicas before acknowledging the write
+    correct: 2
+    explanation: >
+      The bug is a user not seeing their own write, which read-your-writes fixes by pinning only
+      that session (or comparing an LSN) for a few seconds. Linearizable reads for all traffic overload
+      the primary and slow readers who never wrote anything.
+
+  - id: q07
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A service handles 2,000 requests/s with mean latency of 50 ms. By Little's Law, how many
+      requests are in flight on average?
+    answer: 100
+    unit: requests
+    tolerance: 0
+    explanation: >
+      L = λ × W = 2,000/s × 0.05 s = 100 concurrent requests. That is the floor for connection pool
+      and thread sizing; if latency doubles under load, concurrency doubles too even at the same throughput.
+
+  - id: q08
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Queue at 92% utilization
+    scenarioContext: >
+      A payment worker pool runs at 92% CPU. Average latency is fine at 40 ms but p99
+      swings to 2 s during small traffic bursts.
+    prompt: What explains the swings and the right capacity response?
+    options:
+      - The JVM heap is undersized; raise it so GC pauses stop at peak load
+      - Network jitter dominates; move the workers into a cluster placement group
+      - The DB is the bottleneck; add a read replica to spread the query load
+      - Queueing delay grows like 1/(1−ρ); add capacity to run near 60–70%
+    correct: 3
+    explanation: >
+      Near ρ = 0.92, waiting time is about 12× service time and small bursts blow the tail up.
+      Provisioning headroom keeps ρ below the knee; GC tuning helps only if pauses are the cause,
+      which the CPU-bound queueing profile does not suggest.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Which fallacy of distributed computing does a chatty microservice with 40 sequential RPCs violate most?
+    options:
+      - Topology doesn't change, since service discovery hides the moving hosts
+      - The network is secure, since each hop is another surface for interception
+      - Latency is zero, since sequential round trips add up linearly
+      - Transport cost is zero, since serializing payloads burns CPU on each call
+    correct: 2
+    explanation: >
+      Forty sequential calls at even 2 ms each add 80 ms before any work happens, which is the
+      latency-is-zero fallacy. Serialization cost is real but small next to round trips; batching or
+      parallelising the calls attacks the dominant term.
+
+  - id: q10
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Retry storm after blip
+    scenarioContext: >
+      A 3-tier call chain retries 3 times at each tier with no jitter. A 10-second database
+      brownout turns into a 20-minute outage.
+    prompt: Why did the outage outlast the brownout by so much?
+    options:
+      - Retries multiply per tier, so the DB sees up to 64× load as it recovers
+      - Connection pools leaked during the brownout and were never released
+      - Health checks marked all app nodes unhealthy and the ASG kept cycling
+      - The DB entered crash recovery and had to replay its whole redo log
+    correct: 0
+    explanation: >
+      Each tier making 4 attempts compounds to 4³ = 64 attempts per user request, which keeps the
+      recovering database saturated. Retry budgets at one layer, exponential backoff with jitter, and
+      circuit breakers stop the amplification; pool leaks would not scale with the retry count.
+
+  - id: q11
+    kind: mcq
+    difficulty: hard
+    prompt: Why does ZooKeeper reject writes on a minority side during a partition?
+    options:
+      - Followers lose their session leases and must rebuild them from snapshot
+      - ZAB needs a majority quorum to commit, so it picks C over A
+      - Writes on the minority side are buffered and replayed after healing
+      - Minority nodes switch to read-only to avoid exceeding their disk quota
+    correct: 1
+    explanation: >
+      ZooKeeper is CP: ZAB commits only with a majority acknowledgement, so the minority cannot
+      make progress. Buffering and replaying writes would let two sides diverge, which defeats the
+      point of a coordination service used for locks and leader election.
+
+  - id: q12
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Sizing a photo upload service
+    scenarioContext: >
+      10 M daily active users upload 2 photos a day at 2 MB each; traffic peaks at 3× the
+      daily average. Storage keeps 3 replicas.
+    prompt: Which estimate is closest for peak ingress bandwidth?
+    options:
+      - About 460 MB/s, since 40 TB/day over 86,400 s, times 3 for replicas
+      - About 4.2 GB/s, since 3 replicas and 3× peak both multiply ingress
+      - About 1.4 Gbps, since 40 TB a day is 3.7 Gbps averaged over a full day
+      - About 1.4 GB/s, since 40 TB a day is 463 MB/s average, times 3× peak
+    correct: 3
+    explanation: >
+      20 M photos × 2 MB = 40 TB/day ≈ 463 MB/s average; the 3× peak gives about 1.4 GB/s of
+      client ingress. Replication is internal traffic and does not raise ingress, so multiplying by
+      replicas too double-counts it.
+
+  - id: q13
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Leader lease with clock skew
+    scenarioContext: >
+      A system grants a 10 s leader lease based on wall-clock time. An NTP step moves one
+      node's clock back 4 s while it is leader.
+    prompt: What failure becomes possible?
+    options:
+      - The cluster deadlocks because no node can renew the expired lease
+      - Followers reject heartbeats and trigger an endless election loop
+      - Two nodes act as leader at once and accept conflicting writes
+      - The lease renews too early and floods the coordinator with traffic
+    correct: 2
+    explanation: >
+      The skewed leader believes its lease runs 4 s longer than everyone else does, so a new
+      leader can be elected while the old one still writes. Fencing tokens checked by storage, plus
+      monotonic clocks for lease timing, prevent the split-brain write.
+
+  - id: q14
+    kind: mcq
+    difficulty: standard
+    prompt: Why does Google Spanner wait out TrueTime uncertainty before committing?
+    options:
+      - It must flush the Paxos log to disk in every replica's local region
+      - It needs time for clients to cache the commit timestamp they receive
+      - It batches writes from many clients to amortise cross-region latency
+      - It guarantees external consistency so commit order matches real time
+    correct: 3
+    explanation: >
+      Commit-wait of about ε ensures no later transaction can get an earlier timestamp, giving
+      external consistency (linearizability) globally. It is the EC side of PACELC; batching is a
+      throughput optimisation, not the reason for the wait.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A page fans out to 50 independent backends in parallel. Each has a 1% chance of
+      exceeding 200 ms. What percent of page loads exceed 200 ms (1 decimal)?
+    answer: 39.5
+    unit: '%'
+    tolerance: 0.2
+    explanation: >
+      P(all fast) = 0.99^50 ≈ 0.605, so 1 − 0.605 ≈ 39.5% of pages are slow. A tail that looks
+      rare per call becomes common for the page, which is why fan-out services set per-call latency
+      budgets at p99.9 or tighter.
+
+  - id: q16
+    kind: mcq
+    difficulty: standard
+    prompt: Which design best keeps a checkout flow available when the recommendations service fails?
+    options:
+      - Retry recommendations with exponential backoff until they respond
+      - Call recommendations synchronously but raise its replica count
+      - Make recommendations optional with a short timeout and a fallback
+      - Move recommendations into the checkout service's own process
+    correct: 2
+    explanation: >
+      Taking a non-critical dependency off the critical path with a timeout and a fallback means its
+      failure degrades the page instead of breaking checkout. More replicas still leave checkout in
+      series with the dependency, so the multiplicative availability math still applies.

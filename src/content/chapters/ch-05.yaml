@@ -1,0 +1,274 @@
+id: ch-05
+title: Load Balancing and Rate Limiting
+recap:
+  - title: L4 balances connections, L7 balances requests
+    summary: NLB picks a target per TCP connection, so long-lived gRPC/HTTP2 connections pin to one backend; ALB
+      parses each request and can spread streams, route by path and terminate TLS.
+  - title: Health checks must test only the instance
+    summary: A /healthz that probes a shared dependency fails every target at once when that dependency blips, and
+      the balancer evicts the whole fleet; check local liveness and degrade on dependencies.
+  - title: Deploys need draining and slow start
+    summary: Deregistration delay lets in-flight requests finish, and slow-start ramps cold targets instead of
+      handing them a full share before JIT, pools and caches warm up.
+  - title: Limiter algorithms trade memory for accuracy
+    summary: Fixed windows allow 2x bursts at boundaries, sliding logs are exact but store every timestamp,
+      sliding counters approximate cheaply, token bucket permits bursts and leaky bucket smooths output.
+  - title: Distributed limits need atomic state and a failure policy
+    summary: Read-then-write counters race across nodes, so use a Redis Lua script or INCR with expiry; decide
+      explicitly whether a limiter outage fails open (availability) or closed (protection).
+
+questions:
+  - id: q01
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: gRPC hot spot behind NLB
+    scenarioContext: >
+      Ten gRPC servers sit behind an NLB. After scaling from 6 to 10 targets, the 4 new instances stay near
+      idle while the original 6 run at 85% CPU for hours.
+    prompt: What explains the imbalance?
+    options:
+      - NLB cross-zone balancing is off, so new AZ targets get no new traffic
+      - NLB balances per TCP connection and HTTP/2 clients reuse a connection
+      - NLB health checks mark new targets unhealthy until their TLS warms up
+      - gRPC servers reject new streams once their max concurrent limit is hit
+    correct: 1
+    explanation: >
+      gRPC multiplexes all calls over long-lived HTTP/2 connections, and an L4 balancer only chooses a target
+      at connect time, so existing clients stay pinned. Use ALB with gRPC support, client-side balancing, or
+      MaxConnectionAge to force periodic reconnection; cross-zone settings would not leave same-AZ targets
+      idle.
+
+  - id: q02
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Fleet-wide 503 storm
+    scenarioContext: >
+      Every target's /healthz runs SELECT 1 on the shared Aurora writer. During a 30-second Aurora failover
+      the ALB marks all targets unhealthy and returns 503 for every request.
+    prompt: What is the right health-check design?
+    options:
+      - Increase the unhealthy threshold so failover finishes before eviction
+      - Point /healthz at an Aurora reader endpoint instead of the writer node
+      - Check local process liveness only and degrade on dependency failures
+      - Disable health checks and rely on Auto Scaling to replace bad nodes
+    correct: 2
+    explanation: >
+      Health checks should answer "is this instance broken?", not "is a shared dependency up?", because a
+      shared failure evicts everything at once. Raising thresholds only delays the same cliff, and readers can
+      fail over too.
+
+  - id: q03
+    kind: edge-case
+    difficulty: standard
+    prompt: What does ALB do when every target in a group is unhealthy?
+    options:
+      - Returns 503 to all clients until at least one target passes checks
+      - Routes to all targets anyway, failing open on health checks
+      - Sends traffic to the most recently healthy target only
+      - Queues requests in the balancer until a target recovers
+    correct: 1
+    explanation: >
+      ALB fails open: with zero healthy targets it routes to all of them, assuming the check itself is wrong.
+      That softens the /healthz-on-shared-DB disaster but means health checks cannot be your only safety net.
+
+  - id: q04
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Latency spike on every deploy
+    scenarioContext: >
+      A JVM service behind ALB shows p99 jumping from 80 ms to 2 s for about a minute after each rolling
+      deploy, and some clients see connection resets.
+    prompt: Which pair of settings addresses both symptoms?
+    options:
+      - Enable sticky sessions and increase the idle timeout to 10 minutes
+      - Lower the health-check interval and raise the healthy threshold to 10
+      - Switch to least outstanding requests and enable cross-zone balancing
+      - Use slow-start for new targets and a deregistration delay for old ones
+    correct: 3
+    explanation: >
+      Cold JVMs get a full traffic share before JIT and pools warm up, so slow-start ramps them in. Resets
+      come from killing targets with in-flight requests; deregistration delay drains them first. Least
+      outstanding requests helps, but still floods a newly registered target.
+
+  - id: q05
+    kind: edge-case
+    difficulty: standard
+    prompt: What breaks when an instance with sticky sessions (ALB cookie) dies?
+    options:
+      - Users on it lose in-memory sessions and get rebalanced, logged out
+      - The ALB keeps sending those users to the dead target until expiry
+      - All sticky users across the fleet are reshuffled to new instances
+      - The ALB returns 502 for those users until the stickiness cookie expires
+    correct: 0
+    explanation: >
+      ALB reroutes stuck users to a healthy target, but state held only in that instance's memory is gone.
+      Stickiness is a performance hint, not a durability strategy; externalize sessions to ElastiCache or
+      DynamoDB.
+
+  - id: q06
+    kind: mcq
+    difficulty: hard
+    prompt: Why is power-of-two-choices preferred over global least-connections in large fleets?
+    options:
+      - It needs no per-backend state, so balancers stay entirely stateless
+      - It routes by request cost, so expensive calls never share a backend
+      - It guarantees perfectly even load across all servers at every moment
+      - It avoids herding onto the same idle server when load info is stale
+    correct: 3
+    explanation: >
+      With many balancers and stale counts, least-connections sends everyone to the same apparently idle
+      server. Sampling two at random and taking the less loaded one gets most of the benefit while breaking
+      that synchronization.
+
+  - id: q07
+    kind: mcq
+    difficulty: standard
+    prompt: When must you choose NLB over ALB?
+    options:
+      - When you need path-based routing to different microservice pools
+      - When you need to authenticate users through Cognito at the balancer
+      - When clients need static IPs per AZ or end-to-end TLS passthrough
+      - When you need to rewrite HTTP headers before they reach the targets
+    correct: 2
+    explanation: >
+      NLB provides static or Elastic IPs per AZ and can pass TLS straight through to targets for allow-listing
+      and end-to-end encryption. Path routing, Cognito auth and header actions are L7 features only ALB
+      provides.
+
+  - id: q08
+    kind: edge-case
+    difficulty: hard
+    prompt: A fixed-window limiter allows 100 req/min. What is the worst-case burst in any 60 s span?
+    options:
+      - 100 requests, since each window is enforced independently and exactly
+      - 200 requests, sent at the end of one window and start of the next
+      - 150 requests, because the window resets halfway through the minute
+      - 101 requests, because only the first boundary request slips through
+    correct: 1
+    explanation: >
+      A client can send 100 at 0:59 and 100 at 1:00, so 200 in two seconds while each window looks compliant.
+      Sliding windows or a token bucket bound this boundary burst.
+
+  - id: q09
+    kind: mcq
+    difficulty: standard
+    prompt: Why do teams replace a sliding-window log with a sliding-window counter?
+    options:
+      - The log stores every timestamp, so memory grows with the request rate
+      - The counter is exact, while the log only approximates the window rate
+      - The log cannot be implemented in Redis without a separate sorted set
+      - The counter supports bursts, while the log enforces strictly smooth output
+    correct: 0
+    explanation: >
+      A log keeps one entry per request per client, which is expensive at high limits. The counter weights the
+      previous window's count by overlap, trading a small approximation error for O(1) memory.
+
+  - id: q10
+    kind: mcq
+    difficulty: standard
+    prompt: When is a leaky bucket a better fit than a token bucket?
+    options:
+      - When clients deserve to spend unused capacity in a short burst
+      - When per-user quotas must reset at the top of every calendar hour
+      - When a fragile downstream needs a constant, smoothed outflow rate
+      - When you must count requests across many nodes without shared state
+    correct: 2
+    explanation: >
+      Leaky bucket drains a queue at a fixed rate, protecting downstreams that cannot absorb spikes. Token
+      bucket deliberately allows bursts up to bucket size, which is right for user-facing APIs and wrong here.
+
+  - id: q11
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Limit exceeded by 3x
+    scenarioContext: >
+      Twelve API pods enforce 1,000 req/min per key using GET count, check, then SET count+1 on Redis. Under
+      load, keys routinely get 3,000 req/min through.
+    prompt: Which fix makes the per-key limit hold across all pods?
+    options:
+      - Use Redis transactions with MULTI/EXEC around the GET and the SET
+      - Pin each API key to one pod with consistent hashing on the ALB
+      - Divide the limit by twelve and enforce it locally in each pod
+      - Run the check and increment as one atomic Lua script on Redis
+    correct: 3
+    explanation: >
+      Concurrent pods read the same count before anyone writes, so the check is non-atomic. A Lua script (or
+      INCR then compare) runs atomically on Redis. MULTI/EXEC alone cannot branch on the GET result, and
+      per-pod splits fail when traffic is uneven.
+
+  - id: q12
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Limiter Redis goes down
+    scenarioContext: >
+      The rate-limiter Redis cluster becomes unreachable. The public API serves checkout and also absorbs a
+      credential-stuffing attack on /login.
+    prompt: Which failure policy is most defensible?
+    options:
+      - Fail closed everywhere, since unmetered traffic is never acceptable
+      - Fail open everywhere, since availability always outranks protection
+      - Fail open on checkout, fail closed or local-limit on /login
+      - Return 429 to all clients until the Redis cluster recovers fully
+    correct: 2
+    explanation: >
+      The choice is per endpoint: blocking checkout costs revenue, while opening /login hands attackers a free
+      window. A local in-memory fallback limit is a good middle ground for sensitive routes.
+
+  - id: q13
+    kind: mcq
+    difficulty: hard
+    prompt: Why do large APIs often use local per-node limits synced periodically instead of Redis per call?
+    options:
+      - Local limits are exact, while Redis counters drift under high load
+      - Redis cannot hold per-key counters for millions of distinct clients
+      - Local counters remove the Redis round-trip from every request path
+      - Syncing counters is required for token bucket but not fixed windows
+    correct: 2
+    explanation: >
+      Calling Redis on every request adds latency and makes Redis a hot, critical dependency. Local counters
+      reconciled every few hundred ms trade slight overshoot for speed and resilience.
+
+  - id: q14
+    kind: numeric
+    difficulty: standard
+    prompt: >
+      A token bucket has capacity 500 and refills at 50 tokens/s. A client idle long enough to fill the bucket
+      then sends as fast as possible for 10 s. How many requests are allowed in those 10 s?
+    answer: 1000
+    unit: requests
+    tolerance: 0.01
+    explanation: >
+      Allowed = initial burst + refill over the period = 500 + 50 x 10 = 1,000. The bucket size sets the burst
+      and the refill rate sets the sustained ceiling.
+
+  - id: q15
+    kind: numeric
+    difficulty: hard
+    prompt: >
+      A sliding-window log keeps one 16-byte timestamp entry per request in a Redis sorted set, with about 48
+      bytes of overhead per entry. Limit is 1,000 req/min and 100,000 active clients are at the limit. How
+      many GB does the log consume? (1 GB = 10^9 bytes.)
+    answer: 6.4
+    unit: GB
+    tolerance: 0.05
+    explanation: >
+      Per entry = 16 + 48 = 64 bytes. Entries = 100,000 x 1,000 = 100 million. 100,000,000 x 64 = 6.4 GB. A
+      sliding-window counter needs two counters per client, about 100,000 x 2 x 64 bytes, roughly 13 MB.
+
+  - id: q16
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Weighted canary gone wrong
+    scenarioContext: >
+      An ALB listener sends 10% of traffic to a canary target group. Error rate is 4% on the canary, yet the
+      overall dashboard shows only a 0.4% rise and the alert never fires.
+    prompt: What is the operational lesson?
+    options:
+      - Weighted routing hides canary errors, so alarm per target group instead
+      - Weights apply per connection, so the canary actually got far less traffic
+      - ALB averages errors across groups, so the canary needs its own listener
+      - Canaries must start at 50% weight so errors move the overall metric
+    correct: 0
+    explanation: >
+      A 4% error rate on 10% of traffic dilutes to 0.4% overall, below fleet-wide thresholds. Alarm on the
+      canary target group's own HTTPCode_Target_5XX metrics and roll back automatically.

@@ -1,0 +1,177 @@
+id: bonus-typeahead
+title: Design typeahead autocomplete
+recap:
+  - title: Precompute top-K at every trie node
+    summary: Walking a prefix's whole subtree on each keystroke is too slow for short prefixes; storing the top-K completions at each node makes a lookup one walk down the prefix.
+  - title: Build offline, swap atomically
+    summary: Aggregate sampled query logs in batch jobs and publish a fresh trie snapshot, rather than mutating the serving trie on every search.
+  - title: Shard on prefix with care for skew
+    summary: Range-sharding by first characters keeps a prefix on one shard but skews heavily; split hot ranges by deeper prefixes instead of hashing whole queries.
+  - title: Most keystrokes never reach the server
+    summary: Client debouncing, browser caching, and CDN caching of short-prefix responses absorb the bulk of traffic before it hits the trie service.
+  - title: Filter before you serve
+    summary: Offensive, legally risky, and trending-abuse queries are removed in the build pipeline and with a fast blocklist at serve time, per locale.
+
+questions:
+  - id: q01
+    kind: mcq
+    difficulty: standard
+    prompt: Why store the top-K completions at each trie node instead of computing them on read?
+    options:
+      - Short prefixes have huge subtrees, so on-read traversal blows latency
+      - Precomputed lists compress better, so the trie fits in L1 CPU cache
+      - Storing them at nodes lets writes skip locking during live updates
+      - On-read ranking needs the full query log, which lives in cold storage
+    correct: 0
+    explanation: >
+      The prefix "a" may have millions of descendants, so ranking them per keystroke cannot meet a ~50 ms budget; precomputed lists make reads O(prefix length). Lock-free writes are not the point, since the serving trie is usually rebuilt offline rather than mutated.
+  - id: q02
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Trie writes stall reads
+    scenarioContext: >
+      The team updates trie frequencies synchronously on every search at 40k QPS. p99 suggestion latency climbs from 20 ms to 300 ms.
+    prompt: What architecture fixes this without losing freshness that matters?
+    options:
+      - Shard the trie further so each shard absorbs fewer synchronous writes
+      - Log searches, aggregate in batch, and swap in a rebuilt trie snapshot
+      - Move the trie into Redis sorted sets keyed by every possible prefix
+      - Add read replicas of the trie and send writes only to the primary
+    correct: 1
+    explanation: >
+      Decoupling writes into log aggregation and periodic snapshot swaps removes lock contention from the read path entirely. More shards reduce contention per shard but still put write work on every serving node's hot path.
+  - id: q03
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Prefix shard melts down
+    scenarioContext: >
+      Shards are split by first letter. The "s" shard serves 11% of traffic while "x" serves 0.1%, and the "s" fleet is at 95% CPU.
+    prompt: What is the best rebalancing approach?
+    options:
+      - Hash full query strings across shards so load spreads uniformly
+      - Give every shard the same capacity and rely only on fleet autoscaling
+      - Split heavy ranges by deeper prefixes like "sa"-"sh" using usage stats
+      - Replicate the full trie to every node and drop sharding entirely
+    correct: 2
+    explanation: >
+      Splitting by deeper prefixes based on traffic keeps each prefix lookup on one shard while evening out load. Hashing whole queries spreads load but scatters one prefix's completions everywhere, forcing a fan-out on every keystroke.
+  - id: q04
+    kind: numeric
+    difficulty: standard
+    scenarioTitle: Request volume from keystrokes
+    scenarioContext: >
+      50M daily users each run 10 searches a day, typing about 20 characters per search, with no debouncing.
+    prompt: Roughly what average QPS hits the suggestion service?
+    answer: 116000
+    unit: QPS
+    tolerance: 0.15
+    explanation: >
+      50M times 10 times 20 is 10 billion requests a day, divided by 86,400 seconds is about 116k QPS. The 1,200 QPS figure counts searches, not keystrokes, which is exactly why debouncing matters so much.
+  - id: q05
+    kind: mcq
+    difficulty: standard
+    prompt: Which client-side change cuts suggestion traffic most without hurting UX?
+    options:
+      - Debounce input by ~100 ms and cache responses per prefix locally
+      - Only send requests once the user has typed at least five characters
+      - Batch keystrokes and send one request when the user presses space
+      - Poll the server every second with the current input box contents
+    correct: 0
+    explanation: >
+      Debouncing skips intermediate keystrokes typed quickly, and a local prefix cache serves backspaces for free. A five-character minimum also cuts traffic but leaves users with no suggestions exactly when they help most.
+  - id: q06
+    kind: scenario
+    difficulty: hard
+    scenarioTitle: Offensive suggestion goes viral
+    scenarioContext: >
+      A coordinated campaign pushes an abusive phrase into the top-K for a celebrity's name. Screenshots trend within an hour.
+    prompt: What gives the fastest safe mitigation?
+    options:
+      - Trigger an emergency full trie rebuild with the phrase excluded
+      - Apply a serve-time blocklist filter that is hot-reloaded in seconds
+      - Lower the ranking weight of all queries containing the celebrity's name
+      - Purge CDN caches so the next build serves cleaner suggestions
+    correct: 1
+    explanation: >
+      A serve-time blocklist pushed via config takes effect in seconds without waiting on the pipeline. A full rebuild is the durable fix, but it takes hours and still leaves the phrase live meanwhile.
+  - id: q07
+    kind: edge-case
+    difficulty: standard
+    scenarioTitle: Stale trending results
+    scenarioContext: >
+      The trie rebuilds weekly. A breaking news event makes a new query 50x more popular, but it never appears in suggestions for days.
+    prompt: How do you surface trending queries without rebuilding the whole trie?
+    options:
+      - Shorten the weekly rebuild to hourly for the entire trie dataset
+      - Write each search directly into the serving trie as it happens
+      - Merge a small real-time trending layer with the batch trie results
+      - Raise K from 10 to 50 so newer queries still make it into the list
+    correct: 2
+    explanation: >
+      A small streaming layer computing recent spikes can be blended with batch top-K at serve time, giving freshness cheaply. Hourly full rebuilds of a multi-GB trie are expensive and still lag a fast-moving event.
+  - id: q08
+    kind: mcq
+    difficulty: hard
+    prompt: Why do suggestion responses for one- or two-character prefixes cache so well at the CDN?
+    options:
+      - They are personalized per user, so cache keys stay unique and safe
+      - Their top-K changes every second, so TTLs can be extremely short
+      - CDNs compress them better because short prefixes produce tiny JSON
+      - The prefix space is tiny and identical for everyone, so hit rate is high
+    correct: 3
+    explanation: >
+      There are only a few thousand short prefixes per locale, all requested constantly, so a CDN serves nearly all of them from cache. Personalization would do the opposite, fragmenting the key space and destroying hit rate.
+  - id: q09
+    kind: numeric
+    difficulty: hard
+    scenarioTitle: Trie memory sizing
+    scenarioContext: >
+      The trie has 100M nodes. Each stores top-10 completions as 8-byte query IDs, plus 40 bytes of node overhead.
+    prompt: Roughly how many GB of memory does the serving trie need?
+    answer: 12
+    unit: GB
+    tolerance: 0.15
+    explanation: >
+      Each node is 10 times 8 bytes plus 40 bytes, 120 bytes, and 100M nodes is about 12 GB, which fits a sharded in-memory fleet. Storing full strings instead of IDs is the 120 GB trap that pushes the design off memory.
+  - id: q10
+    kind: scenario
+    difficulty: standard
+    scenarioTitle: Mixed-language prefixes
+    scenarioContext: >
+      Japanese users type in romaji and expect kana and kanji suggestions; one global trie returns English results for them.
+    prompt: What is the right structural fix?
+    options:
+      - Translate every query into English before inserting it into the trie
+      - Build per-locale tries with input normalization and transliteration
+      - Rank results by global popularity so the best results win anywhere
+      - Detect language from the IP address and filter the global trie
+    correct: 1
+    explanation: >
+      Per-locale tries with normalization map romaji input to the completions those users actually search for. Filtering one global trie by IP still ranks with global counts and misses users traveling or on VPNs.
+  - id: q11
+    kind: edge-case
+    difficulty: hard
+    scenarioTitle: Snapshot swap spikes latency
+    scenarioContext: >
+      Each hour every node loads a new 12 GB trie snapshot. During loading, p99 rises from 15 ms to 900 ms and GC pauses spike.
+    prompt: Which rollout approach avoids the spike?
+    options:
+      - Load the new trie in the same heap, then flip a pointer when done
+      - Rebuild the trie in place incrementally on each live serving node
+      - Drain each node, load the snapshot off-heap or mmap, then re-add it
+      - Reduce snapshot frequency to daily so the spike happens less often
+    correct: 2
+    explanation: >
+      Draining nodes in rolling batches and loading via mmap avoids serving while the heap doubles and GC thrashes. A pointer flip in the same heap still requires holding two 12 GB tries at once, which is exactly what causes the GC storm.
+  - id: q12
+    kind: mcq
+    difficulty: standard
+    prompt: Why sample query logs before aggregating them for the trie?
+    options:
+      - Sampling removes offensive queries because they occur infrequently
+      - Sampling keeps per-user privacy by dropping all logged-in searches
+      - Sampling makes rare long-tail queries rank higher in top-K lists
+      - Top-K ranking only needs relative popularity, which a sample keeps
+    correct: 3
+    explanation: >
+      Popular queries stay popular in a 1-in-N sample, so the top-K at each node is preserved at a fraction of compute cost. Sampling does not filter offensive content; coordinated abuse can easily be frequent enough to survive.
